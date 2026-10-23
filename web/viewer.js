@@ -461,7 +461,7 @@ export class Viewer {
       heat: { quality: 30, displacement: 3, curvature: 50 }, aniso: 0, exposure: 0, ambient: 0.16, ground: 0.4, follow: true,
       lights: LIGHT_PRESETS.studio.lights.map((l) => ({ on: true, ...l })), caps: true, planeGizmo: true, lightGizmo: false,
       clip: [0, 1, 2].map((i) => ({ on: false, axis: ["x", "y", "z"][i], az: 0, el: 0, offset: 0, flip: false, slab: false, thick: 0.01 })),
-      box: { on: false, lo: [0.4, 0, 0.4], hi: [1, 0.5, 1] }, hiddenRegions: 0, faceGrid: false, normalGrid: false, gridLabels: true, eyesGrid: "grid",
+      box: { on: false, lo: [0.4, 0, 0.4], hi: [1, 0.5, 1] }, hiddenRegions: 0, faceGrid: false, normalGrid: false, gridLabels: true, eyesGrid: "grid", skin: true,
     };
     while (this.opts.lights.length < MAX_LIGHTS) this.opts.lights.push({ on: false, az: 0, el: 0, i: 0.5, k: 6500 });
     this.bounds = { lo: [-0.1, -0.1, -0.1], hi: [0.1, 0.1, 0.1], centre: [0, 0, 0], radius: 0.15 };
@@ -688,6 +688,25 @@ export class Viewer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.activeTexture(gl.TEXTURE0);
     return t;
+  }
+
+  setSkin(width, height, rgba) {
+    if (this.skinTex) this.gl.deleteTexture(this.skinTex);
+    this.skinTex = rgba ? this.materialTexture(width, height, rgba) : null;
+  }
+
+  drawSkin(p, lod) {
+    const gl = this.gl;
+    gl.uniform1i(p.u("matOn"), 1);
+    gl.uniform4fv(p.u("matCol"), [1, 1, 1, 1]);
+    gl.uniform1f(p.u("matRough"), 0.45);
+    gl.uniform1i(p.u("matGlass"), 0);
+    gl.uniform1i(p.u("matHasTex"), 1);
+    gl.activeTexture(gl.TEXTURE8);
+    gl.bindTexture(gl.TEXTURE_2D, this.skinTex);
+    gl.drawArrays(gl.TRIANGLES, 0, lod.tri * 3);
+    gl.uniform1i(p.u("matOn"), 0);
+    gl.activeTexture(gl.TEXTURE0);
   }
 
   drawParts(p, m, glass) {
@@ -1277,6 +1296,7 @@ export class Viewer {
       const lod = this.lodOf(m, st);
       this.bindMesh(mp, m, lod);
       if (lit && m.look) this.drawParts(mp, m, false);
+      else if (lit && m.kind === "head" && this.skinTex && this.opts.skin && lod.uv) this.drawSkin(mp, lod);
       else gl.drawArrays(gl.TRIANGLES, 0, lod.tri * 3);
     }
     if (lit && meshes.some((m) => m.look)) {

@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::error::{self, ApiError};
 use crate::tasks::api;
-use crate::{CommandDef, Ctx, Kind, anim, body, designer, eyes, grid, jobs, photo, photo_fit, photo_gate, project, registry, skin, wear, wizards};
+use crate::{CommandDef, Ctx, Kind, anim, body, designer, eyes, grid, jobs, photo, photo_fit, photo_gate, project, registry, skin, skin_work, wear, wizards};
 
 pub static REGISTRY: &[CommandDef] = &[
     CommandDef {
@@ -302,6 +302,15 @@ pub static REGISTRY: &[CommandDef] = &[
         input: skin::layers_input,
         output: skin::layers_output,
         run: skin::layers,
+    },
+    CommandDef {
+        name: "skin.preview",
+        kind: Kind::Query,
+        summary: "The albedo a character's skin (look and layers) paints on the game base, as RGBA bytes on the base's UVs, for a viewer: the base look composited with every layer's mask, as the studio previews it. The server keeps the last skin's work, so an edit repaints only what changed.",
+        limits: "Albedo only (no normal or roughness map), at a preview size (default 1024); export textures come from export-glb at the skin's own size.",
+        input: skin_work::preview_input,
+        output: skin_work::preview_output,
+        run: skin_work::preview,
     },
     CommandDef {
         name: "skin.landmarks",

@@ -12,7 +12,7 @@ use crate::render;
 use crate::viewer::Rect;
 use crate::world::World;
 
-pub const PREVIEW_SIZE: usize = 1024;
+pub const PREVIEW_SIZE: usize = gf_api::skin_work::PREVIEW_SIZE;
 pub const HISTORY_LIMIT: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

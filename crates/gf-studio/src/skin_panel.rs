@@ -4,7 +4,7 @@ use gf_core::skin_layers::{STYLES, SkinSpec};
 use gf_core::skin_texture as st;
 
 use crate::browse::{self, Pick};
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, tr_or, trf};
 use crate::skin::{Tool, new_layer};
 use crate::studio::Studio;
 use crate::viewer;
@@ -59,9 +59,11 @@ impl Studio<'_> {
         let mut id = self.world.skin.look_id.clone();
         ui.horizontal(|ui| {
             ui.label(tr("skin.look"));
-            egui::ComboBox::from_id_salt("skin_look").selected_text(id.clone()).show_ui(ui, |ui| {
+            let label = |id: &str| tr_or(&format!("skin.look.{id}"), id).to_string();
+            egui::ComboBox::from_id_salt("skin_look").selected_text(label(&id)).show_ui(ui, |ui| {
                 for l in st::looks() {
-                    ui.selectable_value(&mut id, l.id.clone(), l.id);
+                    let text = label(&l.id);
+                    ui.selectable_value(&mut id, l.id, text);
                 }
             });
         });

@@ -1,4 +1,9 @@
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+use serde_json::{Value, json};
 
 use gf_core::skin_authored::{self as sa, Grid, Images};
 use gf_core::skin_layers::{self as sl, SkinLayer, SkinSpec, Texel};
@@ -10,9 +15,15 @@ use gf_geom::Uv;
 use gf_geom::decimate::Decimated;
 use gf_io::store::Store;
 
+use crate::Ctx;
+use crate::commands::{obj, shape, text};
+use crate::error::ApiError;
 use crate::skin::{GRID_MM, parse_landmarks, stamp_images};
 
 const PAD: usize = 8;
+pub const PREVIEW_SIZE: usize = 1024;
+
+static PREVIEW: OnceLock<Mutex<Option<(String, SkinWork)>>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dirty {
@@ -253,5 +264,79 @@ impl SkinWork {
         let (w, h, rgba) = gf_io::png::decode_rgba(&bytes)?;
         self.images.insert(key, sa::Grey::from_rgba(w, h, &rgba, channel));
         Ok(())
+    }
+}
+
+pub fn preview_input() -> Value {
+    obj(
+        json!({"store": {"type": "string", "minLength": 1},
+               "game": {"type": "string", "minLength": 1, "description": "the game base whose UVs the texture follows"},
+               "skin": {"type": "object", "description": "a character spec's skin (look, landmarks, size, layers)"},
+               "size": {"type": "integer", "minimum": 256, "maximum": 2048, "description": "preview texture edge in pixels, default 1024"}}),
+        &["store", "game", "skin"],
+    )
+}
+
+pub fn preview_output() -> Value {
+    shape(json!({"size": {"type": "integer"}, "vertices": {"type": "integer"}, "albedo_rgba_u8_b64": {"type": "string"},
+                 "problems": {"type": "array", "items": {"type": "string"}}, "rebuilt": {"type": "boolean"}, "seconds": {"type": "number"}}))
+}
+
+pub fn preview(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
+    let started = Instant::now();
+    let spec: SkinSpec = serde_json::from_value(input["skin"].clone()).map_err(|e| ApiError::invalid(format!("skin: {e}")))?;
+    let size = input.get("size").and_then(Value::as_u64).map_or(PREVIEW_SIZE, |s| s as usize);
+    let (store_path, game) = (text(input, "store"), text(input, "game"));
+    let store = Store::open(Path::new(store_path)).map_err(ApiError::not_found)?;
+    let key = format!("{store_path}|{game}|{}|{size}", spec.landmarks);
+    let mut slot = PREVIEW.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|p| p.into_inner());
+    let cached = slot.take().filter(|(k, _)| *k == key).map(|(_, w)| w);
+    let rebuilt = cached.is_none();
+    let work = match cached {
+        Some(mut work) => work.sync(&store, &spec).map(|_| work),
+        None => {
+            let (manifest, mesh) = store.load_game(game).map_err(ApiError::not_found)?;
+            let (_, dense) = store.load_pack(&manifest.pack).map_err(ApiError::not_found)?;
+            SkinWork::new(&store, &spec, size, &dense.positions, &mesh)
+        }
+    }
+    .map_err(ApiError::invalid)?;
+    let out = json!({"size": work.size, "vertices": work.positions.len(), "albedo_rgba_u8_b64": crate::designer::base64(&work.albedo),
+                     "problems": spec.problems(), "rebuilt": rebuilt, "seconds": started.elapsed().as_secs_f64()});
+    *slot = Some((key, work));
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use serde_json::json;
+
+    use crate::error::Code;
+    use crate::{Ctx, call, error_code};
+
+    #[test]
+    fn preview_refuses_a_bad_skin_and_a_size_out_of_range() {
+        let ctx = Ctx { jobs_dir: std::env::temp_dir(), exe: PathBuf::from("x"), job_id: None, projects: std::env::temp_dir() };
+        let store = std::env::temp_dir().join("gf_skin_preview_test_store");
+        let base = json!({"store": store.display().to_string(), "game": "sha256:00"});
+        let mut bad = base.clone();
+        bad["skin"] = json!({"look": "not a look"});
+        let r = call(&ctx, "skin.preview", &bad);
+        assert_eq!(error_code(&r), Some(Code::InvalidInput), "{r}");
+        let mut big = base.clone();
+        big["skin"] = json!({});
+        big["size"] = json!(4096);
+        let r = call(&ctx, "skin.preview", &big);
+        assert_eq!(error_code(&r), Some(Code::InvalidInput), "{r}");
+    }
+
+    #[test]
+    fn every_skin_look_has_its_locale_label() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        let en: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{root}/web/locales/en.json")).unwrap()).unwrap();
+        let missing: Vec<String> = gf_core::skin_texture::looks().into_iter().map(|l| format!("skin.look.{}", l.id)).filter(|k| !en[k.as_str()].is_string()).collect();
+        assert!(missing.is_empty(), "missing in web/locales/en.json: {missing:?}");
     }
 }

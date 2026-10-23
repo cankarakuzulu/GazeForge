@@ -60,6 +60,7 @@ const D = {
   link: true, refSource: "start", extraStart: new Map(), extraSnap: new Map(), extraNeutral: new Map(), neutralQueued: false, lastTarget: -1, lastPick: null, tab: "shape", preset: "studio", theme: "dark",
   panelHooks: new Map(),
   grid: null, gridPromise: null, probe: null, probeMode: false, probeListeners: [], pinListeners: [], eyeListeners: [], eyeLooks: new Map(), eyeBaseKey: null,
+  skinListeners: [], skinStatus: { state: "none" }, skinHave: null, skinBusy: false, skinAgain: false,
   project: { name: null, doc: null, active: 0, savedSig: null, dirty: false, autosaved: false, saving: false, leaving: false, autosaves: 0, recovered: false, slotShared: false, slotLock: null },
 };
 window.gfDesigner = D;
@@ -1500,6 +1501,50 @@ function setBody(spec) {
   scheduleSettle();
 }
 
+function skinChanged() {
+  for (const cb of D.skinListeners) { try { cb(D.skinStatus); } catch (e) { console.error(e); } }
+}
+
+function setSkin(spec) {
+  if (spec) D.start.skin = JSON.parse(JSON.stringify(spec));
+  else delete D.start.skin;
+  scheduleDirty();
+  skinChanged();
+  refreshSkin();
+}
+
+async function refreshSkin() {
+  if (D.skinBusy) { D.skinAgain = true; return; }
+  const skin = D.start.skin ? JSON.parse(JSON.stringify(D.start.skin)) : null;
+  const key = skin ? JSON.stringify(skin) : null;
+  if (key === D.skinHave) return;
+  if (!skin) {
+    V.setSkin(0, 0, null);
+    D.skinHave = null;
+    D.skinStatus = { state: "none" };
+    skinChanged();
+    request(false);
+    return;
+  }
+  D.skinBusy = true;
+  D.skinStatus = { state: "busy" };
+  skinChanged();
+  try {
+    const r = await api("skin.preview", { store, game: D.base.game, skin });
+    if (r.vertices !== D.n) throw new Error(tr("skin.base_mismatch", { head: D.n, skin: r.vertices }));
+    V.setSkin(r.size, r.size, new Uint8Array(bytesOf(r.albedo_rgba_u8_b64)));
+    D.skinHave = key;
+    D.skinStatus = { state: "ready", problems: r.problems || [] };
+  } catch (e) {
+    D.skinStatus = { state: "error", error: e.message || String(e) };
+  } finally {
+    D.skinBusy = false;
+    skinChanged();
+    request(false);
+    if (D.skinAgain) { D.skinAgain = false; refreshSkin(); }
+  }
+}
+
 function setPose(id, positions) {
   if (positions == null) {
     D.poses.delete(id);
@@ -1545,6 +1590,9 @@ function makeApi(panelId) {
     eyes: { get: () => (D.eyeballs ? JSON.parse(JSON.stringify(D.eyeballs)) : null), set: setEyeballs, rig: () => D.eyerig, placed: () => D.eyesPlaced, hasEyes: () => !!D.eyeBase?.length,
             onChange: (cb) => { if (typeof cb === "function") D.eyeListeners.push(cb); } },
     body: { get: () => (D.start.body ? JSON.parse(JSON.stringify(D.start.body)) : null), set: setBody },
+    skin: { get: () => (D.start.skin ? JSON.parse(JSON.stringify(D.start.skin)) : null), set: setSkin, status: () => D.skinStatus, game: () => D.base.game,
+            shown: () => V.opts.skin !== false, show: (on) => { V.opts.skin = !!on; saveSettings(); request(false); },
+            onChange: (cb) => { if (typeof cb === "function") D.skinListeners.push(cb); } },
     panel: panelId,
   };
 }
@@ -2224,6 +2272,7 @@ async function main() {
   D.viewer = V;
   D.renderer = V.renderer;
   await loadScene();
+  if (D.start.skin) refreshSkin();
   buildRegions();
   applySettings(loadSettings());
   buildMacros();

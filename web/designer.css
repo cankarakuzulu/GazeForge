@@ -98,6 +98,11 @@ input[type=range] { accent-color: var(--accent); }
 .gf-wear-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .gf-wear-controls label { display: flex; align-items: center; gap: 4px; }
 .gf-wear-layer { width: 7.5em; }
+.gf-skin-row { padding: 3px 6px; border-radius: 4px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gf-skin-row:hover { background: var(--hover, rgba(127, 127, 127, 0.12)); }
+.gf-skin-row.sel { background: var(--accent-soft, rgba(80, 140, 255, 0.22)); }
+.gf-skin-problem { color: #e6783c; }
+.gf-skin .gf-wear-controls button.on { outline: 1px solid var(--accent, #5b8cff); }
 #macro-list .note { color: var(--muted); padding: 4px 0; }
 h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px; color: var(--muted); margin: 16px 0 6px; }
 label.line { display: grid; grid-template-columns: 1fr auto auto; gap: 6px; align-items: center; margin: 3px 0; }
