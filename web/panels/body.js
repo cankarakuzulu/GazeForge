@@ -606,4 +606,4 @@ function mount(root, api) {
   return {};
 }
 
-window.GF.registerPanel({ id: 'body', title: 'Body shape', order: 10, mount });
+window.GF.registerPanel({ id: 'body', title: 'Body shape, clothes and hair', order: 10, mount });

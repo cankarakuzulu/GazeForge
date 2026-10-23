@@ -1628,6 +1628,7 @@ async function loadPanels() {
   for (const def of defs) {
     const d = document.createElement("details");
     d.className = "panel";
+    d.dataset.panel = def.id;
     d.open = true;
     d.innerHTML = `<summary>${escapeHtml(tr(`panel.${def.id}`, null, def.title || def.id))}</summary><div class="panel-body"></div>`;
     box.appendChild(d);

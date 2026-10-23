@@ -384,7 +384,7 @@ gazeforge call body.import --input '{"mode":"mesh","obj":"body.obj","dense":"dat
   cut becomes the loop); `align` is `translate` (default), `similarity` or `none`; ring parameters come from arc length
   with the best start offset, then each ring vertex's closest seam point nearby.
 
-`character.stitch` (LOD0, unplaced head, for previews and the designer's Body panel) and `export-glb --body PACK` (every
+`character.stitch` (LOD0, unplaced head, for previews and the designer's Body mesh and neck seam panel) and `export-glb --body PACK` (every
 LOD, placed head) join them: the body's ring vertices are replaced by copies of the head's seam vertices, and every body
 triangle on the ring becomes a fan over the seam points between its two ring corners, so the seam has no cracks or
 T-junctions by construction. The body is then bent onto the head over a band. Controls: `blend_mm` (band width, default
@@ -493,7 +493,7 @@ is outer), and the body it covers is left out unless
 on the skin weights of the body beyond them, so a cuff follows a bent hand and a collar a turned head. `export-glb` writes every item textured (colour,
 normal, occlusion packed into the metallic-roughness texture; alpha cards as a mask) on every level of detail, decimated
 to the body's ratio (hair and beard cards kept whole, and thinned more gently on LOD1-3: `coarse_power`; at LOD4-5 the
-head gets the hair's colour painted where it covers the scalp: `scalp_cap`), and skinned with the body rig. The Body shape panel (studio and
+head gets the hair's colour painted where it covers the scalp: `scalp_cap`), and skinned with the body rig. The Body shape, clothes and hair panel (studio and
 browser) wears, hides, takes off, orders and sets the openings, coarse detail, far-level paint and physics of each item,
 with undo; the stitch preview draws them.
 
@@ -520,7 +520,7 @@ strand and point it reads is the one written, every point lies on the glb's card
 the cards match them in shape and colour. Limits: they are the cards' strands, layered like the cards (a layer's edge
 can show as a ledge where the card would fade out); where cards fan out wide over the crown, 20000 strands cover it
 more thinly than the painted cards (about 100000 come close); widths are fixed (0.08 mm at the root to 0.02 mm).
-In both Body shape panels a hair item has a **Strands** switch (undoable like every edit): the stitch preview then draws it as 4000 strands (ribbons 1.2 mm wide, in its average hair colour) in place of its cards, and `--strands` traces the items it is on (every hair when it is on for none). Hair can also be grown from scratch: `--groom GROOM.json` (format
+In both Body shape, clothes and hair panels a hair item has a **Strands** switch (undoable like every edit): the stitch preview then draws it as 4000 strands (ribbons 1.2 mm wide, in its average hair colour) in place of its cards, and `--strands` traces the items it is on (every hair when it is on for none). Hair can also be grown from scratch: `--groom GROOM.json` (format
 `gazeforge.groom/1`: strands, length, part left / right / centre / none, droop, curl, clumps, frizz, colour, seed) grows
 strands on the scalp of the character exported - roots sampled over the head's scalp region, so the same groom fits
 every head - combed away from the part, kept outside the head and body and off the face, and writes them into the
@@ -529,7 +529,7 @@ or up into a quiff (`direction`, `lift`), a ponytail (`tie` low or high), a stra
 `fringe_m`), face-framing layers (`frame_m`), a hairline set by the face's proportions (`forehead`), and ombre and
 highlights (`tip_colour`, `highlights`, `highlight_colour`); fourteen ready styles (short, bob, long, wavy, curly,
 ponytail, buzz cut, crop, undercut, quiff, slick back, bob with bangs, curtain bangs, long layers) set the cut in
-one step. A character can keep its groom (`body.groom` in the spec): both Body shape panels have a **Grown
+one step. A character can keep its groom (`body.groom` in the spec): both Body shape, clothes and hair panels have a **Grown
 hair** section to turn it on and set it, the stitch preview draws it, and an export with `--strands` grows it.
 A groom becomes game hair with `groom cards --store DIR --spec FILE --base BASE_OBJ [--groom GROOM.json]
 [--cards 600] [--atlas 1024]` (or the "Make game hair cards from a groom" task): its strands are grouped by shape,
@@ -872,8 +872,8 @@ with undo, the level-of-detail sizes through `call`) is the example.
 `mount` may return `{ getState(), setState(state) }` (or the definition may carry them; both optional): the page saves
 `getState()` (plain JSON) with the project and calls `setState(state)` after mounting when a project is opened. A state
 puts any file or folder path under `resources` (`{"body": "..."}`): the project keeps those as resources by identity and
-hands `setState` the paths found on load; any other text that looks like a local path blocks a portable export. The Body
-(`stitch.js`) and Face rig (`rig.js`) panels implement both. The Body panel runs `character.stitch` with its gates
+hands `setState` the paths found on load; any other text that looks like a local path blocks a portable export. The Body mesh and neck seam
+(`stitch.js`) and Face rig (`rig.js`) panels implement both. The Body mesh and neck seam panel runs `character.stitch` with its gates
 enforced: a stitch that fails them is drawn in red with the failed gates listed, never as a usable body; a head scale
 other than 1 shows the scaled head through `setPose`; while the character changes, the body is marked stale (or
 re-stitched after the settle when "Re-stitch after every change" is on). The Face rig panel drops its pose while a slider

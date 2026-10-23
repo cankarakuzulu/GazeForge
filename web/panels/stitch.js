@@ -343,4 +343,4 @@ function mount(root, api) {
   };
 }
 
-window.GF.registerPanel({ id: 'stitch', title: 'Body', order: 15, mount });
+window.GF.registerPanel({ id: 'stitch', title: 'Body mesh and neck seam', order: 15, mount });

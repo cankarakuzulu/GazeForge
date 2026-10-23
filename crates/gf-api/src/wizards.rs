@@ -141,7 +141,7 @@ fn create() -> Value {
 fn body() -> Value {
     json!({
         "id": "body", "title": "Import a body", "group": "Body", "developer": false,
-        "summary": "A body mesh made into a body pack the head stitches onto (the Body panel and an export with a body use it), and the MakeHuman targets that shape it with the character's macros and the Body shape panel.",
+        "summary": "A body mesh made into a body pack the head stitches onto (the Body mesh and neck seam panel and an export with a body use it), and the MakeHuman targets that shape it with the character's macros and the Body shape, clothes and hair panel.",
         "steps": [
             {"id": "import", "title": "Body", "command": "body.import",
              "help": "A MakeHuman body (exact) or any body mesh; the neck is cut where the head meets it. A MakeHuman body is refined by Catmull-Clark (subdivision levels) and each body level of detail is decimated from it: list one vertex count per head level of detail.",
@@ -158,7 +158,7 @@ fn body() -> Value {
              ],
              "shows": [{"kind": "report"}]},
             {"id": "targets", "title": "Targets", "command": "body.targets", "optional": true,
-             "help": "The MakeHuman targets on this body, so the macros shape it and the Body shape panel has its sliders; name the families to import (macrodetails and breast by default; add legs, arms, torso, hip, stomach, buttocks, pelvis, neck, hands, feet and genitals for the regional sliders). Put the reference in the spec's body.targets.",
+             "help": "The MakeHuman targets on this body, so the macros shape it and the Body shape, clothes and hair panel has its sliders; name the families to import (macrodetails and breast by default; add legs, arms, torso, hip, stomach, buttocks, pelvis, neck, hands, feet and genitals for the regional sliders). Put the reference in the spec's body.targets.",
              "fields": [hidden("store", "$import.input.store"), hidden("body", "$import.result.body"),
                         {"name": "targets", "label": "MakeHuman targets folder", "widget": "folder", "bind": "$import.input.targets", "common": true},
                         {"name": "families", "label": "Target families (JSON list)", "common": true}],
@@ -170,10 +170,10 @@ fn body() -> Value {
 fn wearable() -> Value {
     json!({
         "id": "wearable", "title": "Import a garment", "group": "Body", "developer": false,
-        "summary": "MakeHuman clothes, shoes, hats, hair or beards into the store, ready to wear in the Body shape panel.",
+        "summary": "MakeHuman clothes, shoes, hats, hair or beards into the store, ready to wear in the Body shape, clothes and hair panel.",
         "steps": [
             {"id": "import", "title": "Garment", "command": "wearable.import",
-             "help": "The path of a MakeHuman clothes file (.mhclo) on this machine, with its .obj, .mhmat and textures beside it; several separated by commas. The binding fits the garment to any shaped body; its hidden-vertex list says what body it covers. Wear it from the Body shape panel (Wearables).",
+             "help": "The path of a MakeHuman clothes file (.mhclo) on this machine, with its .obj, .mhmat and textures beside it; several separated by commas. The binding fits the garment to any shaped body; its hidden-vertex list says what body it covers. Wear it from the Body shape, clothes and hair panel (Wearables).",
              "fields": [
                  {"name": "store", "label": "Store folder", "widget": "folder", "bind": "$run.store", "common": true},
                  {"name": "mhclo", "label": "MakeHuman clothes file (.mhclo)", "common": true},
@@ -234,7 +234,7 @@ fn groom_cards() -> Value {
         "summary": "A groom (grown hair) turned into hair cards with a strand-painted texture and stored as a hair wearable, for every engine that takes meshes.",
         "steps": [
             {"id": "cards", "title": "Cards", "command": "groom.cards",
-             "help": "The groom is grown on the character's scalp and its strands are grouped into cards. Use a character with Grown hair turned on, or give a groom file. Wear the result from the Body shape panel: it follows every body shape like MakeHuman hair, thins over the levels of detail, and takes spring-bone physics. More cards cover the scalp better and cost more triangles. Paths are on this machine.",
+             "help": "The groom is grown on the character's scalp and its strands are grouped into cards. Use a character with Grown hair turned on, or give a groom file. Wear the result from the Body shape, clothes and hair panel: it follows every body shape like MakeHuman hair, thins over the levels of detail, and takes spring-bone physics. More cards cover the scalp better and cost more triangles. Paths are on this machine.",
              "fields": [
                  {"name": "store", "label": "Store folder", "widget": "folder", "bind": "$run.store", "common": true},
                  {"name": "spec", "label": "Character with the groom (spec)", "bind": "$run.spec", "common": true},
