@@ -255,7 +255,13 @@ async function context() {
       });
       canvas.addEventListener("webglcontextrestored", () => {
         D.contextRestored = (D.contextRestored || 0) + 1;
-        if (V) { V.restore(); request(true); }
+        if (V) {
+          V.restore();
+          D.eyeLooks.clear();
+          D.eyeBaseKey = null;
+          refreshEyes().catch((e) => toast(tr("designer.err.eyes", { error: e.message || e })));
+          request(true);
+        }
         setStatus("settled", tr("designer.status.context_restored"));
       });
       D.contextAttempts = attempt + 1;
@@ -1536,6 +1542,7 @@ async function refreshSkin() {
     D.skinHave = key;
     D.skinStatus = { state: "ready", problems: r.problems || [] };
   } catch (e) {
+    D.skinHave = undefined;
     D.skinStatus = { state: "error", error: e.message || String(e) };
   } finally {
     D.skinBusy = false;

@@ -544,6 +544,8 @@ export class Viewer {
         l.flags = this.tex("b1", l.tri, l.flagsCPU);
       }
     }
+    const s = this.skinCPU;
+    this.skinTex = s ? this.materialTexture(s.width, s.height, s.rgba) : null;
     this.labelKey = "";
   }
 
@@ -692,6 +694,7 @@ export class Viewer {
 
   setSkin(width, height, rgba) {
     if (this.skinTex) this.gl.deleteTexture(this.skinTex);
+    this.skinCPU = rgba ? { width, height, rgba } : null;
     this.skinTex = rgba ? this.materialTexture(width, height, rgba) : null;
   }
 

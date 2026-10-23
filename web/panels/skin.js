@@ -13,6 +13,7 @@ function el(tag, attrs, children) {
 }
 
 const copy = (x) => JSON.parse(JSON.stringify(x));
+const norm = (s) => (s ? { ...s, layers: (s.layers || []).map((l) => ({ ...l })) } : null);
 const toSrgb = (c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055);
 const toLinear = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
 const hex = (rgb) => '#' + rgb.map((c) => Math.round(Math.min(Math.max(toSrgb(c), 0), 1) * 255).toString(16).padStart(2, '0')).join('');
@@ -41,14 +42,14 @@ function mount(root, api) {
 
   function commit(next) {
     const prev = api.skin.get();
-    if (JSON.stringify(prev) === JSON.stringify(next)) return;
+    if (JSON.stringify(norm(prev)) === JSON.stringify(norm(next))) return;
     const label = tr('history.skin');
     api.skin.set(next);
     api.pushUndo({ label, undo: () => api.skin.set(prev), redo: () => api.skin.set(next) });
   }
 
   function edit(f) {
-    const spec = api.skin.get();
+    const spec = norm(api.skin.get());
     if (!spec) return;
     const next = copy(spec);
     f(next);
@@ -231,12 +232,21 @@ function mount(root, api) {
   }
 
   function render() {
+    const active = document.activeElement;
+    const focused = active && box.contains(active) ? active.dataset.skin : null;
     box.innerHTML = '';
     status = null;
+    try { build(); } finally {
+      const again = focused && box.querySelector(`[data-skin="${focused}"]`);
+      if (again && !again.disabled) again.focus();
+    }
+  }
+
+  function build() {
     if (loadError) { box.appendChild(el('div', { class: 'gf-body-note', text: tr('skin.failed', { error: loadError }) })); return; }
     if (!catalog) { box.appendChild(el('div', { class: 'gf-body-note', text: tr('skin.updating') })); return; }
-    const spec = api.skin.get();
-    shown = JSON.stringify(spec);
+    shown = JSON.stringify(api.skin.get());
+    const spec = norm(api.skin.get());
     if (!spec) { createUi(); return; }
     selected = Math.min(selected, Math.max(spec.layers.length - 1, 0));
     showStatus();

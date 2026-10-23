@@ -171,7 +171,7 @@ impl World {
             self.skin.pending = true;
             return;
         }
-        let existing = self.skin.work.take();
+        let existing = self.skin.work.take().filter(|w| w.landmarks_ref == spec.landmarks);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let out = (|| -> Result<SkinWork, String> {

@@ -53,6 +53,7 @@ struct LayerCache {
 
 pub struct SkinWork {
     pub size: usize,
+    pub landmarks_ref: String,
     pub map: TexelMap,
     pub positions: Vec<[f64; 3]>,
     pub normals: Vec<[f64; 3]>,
@@ -97,6 +98,7 @@ impl SkinWork {
         let pads = (0..size * size).filter(|&k| map.triangle[k] == NONE && map.source[k] != NONE).map(|k| (k as u32, map.source[k])).collect();
         let mut work = SkinWork {
             size,
+            landmarks_ref: skin.landmarks.clone(),
             positions,
             normals,
             triangles: mesh.triangles.clone(),
@@ -285,8 +287,11 @@ pub fn preview_output() -> Value {
 pub fn preview(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     let started = Instant::now();
     let spec: SkinSpec = serde_json::from_value(input["skin"].clone()).map_err(|e| ApiError::invalid(format!("skin: {e}")))?;
-    let size = input.get("size").and_then(Value::as_u64).map_or(PREVIEW_SIZE, |s| s as usize);
+    let size = input.get("size").and_then(Value::as_f64).map_or(PREVIEW_SIZE, |s| s as usize);
     let (store_path, game) = (text(input, "store"), text(input, "game"));
+    if !Path::new(store_path).join("game").is_dir() {
+        return Err(ApiError::not_found(format!("{store_path}: not a store (no game folder)")));
+    }
     let store = Store::open(Path::new(store_path)).map_err(ApiError::not_found)?;
     let key = format!("{store_path}|{game}|{}|{size}", spec.landmarks);
     let mut slot = PREVIEW.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|p| p.into_inner());
@@ -325,11 +330,17 @@ mod tests {
         bad["skin"] = json!({"look": "not a look"});
         let r = call(&ctx, "skin.preview", &bad);
         assert_eq!(error_code(&r), Some(Code::InvalidInput), "{r}");
-        let mut big = base.clone();
-        big["skin"] = json!({});
+        let mut good = base.clone();
+        good["skin"] = json!({"look": gf_core::skin_texture::look("medium-warm").unwrap(), "landmarks": "sha256:00"});
+        let mut big = good.clone();
         big["size"] = json!(4096);
         let r = call(&ctx, "skin.preview", &big);
         assert_eq!(error_code(&r), Some(Code::InvalidInput), "{r}");
+        assert!(r.to_string().contains("maximum"), "{r}");
+        let _ = std::fs::remove_dir_all(&store);
+        let r = call(&ctx, "skin.preview", &good);
+        assert_eq!(error_code(&r), Some(Code::NotFound), "{r}");
+        assert!(!store.exists(), "a missing store was created");
     }
 
     #[test]

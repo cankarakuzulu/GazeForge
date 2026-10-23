@@ -97,8 +97,10 @@ function mount(root, api) {
       const from = state.values[c.id];
       const to = Number(input.value);
       if (from === to) return;
+      const was = wanted;
       setValue(c.id, to);
-      api.pushUndo({ label: `${tr(`stitch.control.${c.id}`)} ${from} -> ${to}`, undo: () => setValue(c.id, from), redo: () => setValue(c.id, to) });
+      const now = wanted;
+      api.pushUndo({ label: `${tr(`stitch.control.${c.id}`)} ${from} -> ${to}`, undo: () => { setValue(c.id, from); wanted = was; }, redo: () => { setValue(c.id, to); wanted = now; } });
     });
     sliders[c.id] = { input, out };
     return el('label', { class: 'gf-stitch-row' }, [el('span', { text: tr(`stitch.control.${c.id}`) }), input, out]);
