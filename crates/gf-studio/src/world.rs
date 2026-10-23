@@ -332,7 +332,7 @@ impl World {
     fn extra_reference(&mut self, id: &str) {
         let name = self.extra_name(id);
         let Some(i) = self.extras.iter().position(|e| e.id == id) else { return };
-        if !self.extra_start.contains_key(&name) {
+        if self.extra_start.get(&name).is_none_or(|s| s.len() != self.extras[i].positions.len()) {
             self.extra_start.insert(name.clone(), self.extras[i].positions.clone());
         }
         let r = match self.ref_source {
@@ -954,6 +954,7 @@ impl World {
         self.state.vp[slot].mode = mode % MODES.len();
         if self.state.vp[slot].mode == DISPLACEMENT {
             self.want_reference();
+            self.extra_neutral_want();
         }
     }
 

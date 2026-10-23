@@ -874,7 +874,7 @@ async function ensureReference() {
     V.setReference(ref);
     if (D.refSource === "neutral") {
       const hook = D.panelHooks.get("stitch")?.neutral;
-      if (hook && [...V.meshes.values()].some(extraMeasured)) D.extraNeutral = await hook();
+      if (hook && [...V.meshes.values()].some(extraMeasured) && V.vp.some((s) => s.mode === MODE_INDEX.displacement)) D.extraNeutral = await hook();
     }
     if (D.refSource === "snapshot") D.extraSnap = new Map([...V.meshes.values()].filter(extraMeasured).map((m) => [m.key, m.cpuPos.slice()]));
     for (const m of V.meshes.values()) if (extraMeasured(m)) extraReference(m.id);
@@ -886,7 +886,7 @@ const extraMeasured = (m) => m.kind === "extra" && m.cpuPos;
 function extraReference(id) {
   const m = V.meshes.get(id);
   if (!m || !extraMeasured(m)) return;
-  if (!D.extraStart.has(m.key)) D.extraStart.set(m.key, m.cpuPos.slice());
+  if (D.extraStart.get(m.key)?.length !== m.cpuPos.length) D.extraStart.set(m.key, m.cpuPos.slice());
   const ref = D.refSource === "start" ? D.extraStart.get(m.key) : D.refSource === "snapshot" ? D.extraSnap.get(m.key) : D.extraNeutral.get(m.key);
   V.setReference(ref || null, id);
 }
@@ -1524,7 +1524,7 @@ function makeApi(panelId) {
     setExtraMesh: (id, spec) => {
       V.setExtra(String(id), spec || null);
       extraReference(String(id));
-      if (D.refSource === "neutral" && !D.neutralQueued) {
+      if (D.refSource === "neutral" && !D.neutralQueued && V.vp.some((s) => s.mode === MODE_INDEX.displacement)) {
         D.neutralQueued = true;
         setTimeout(() => { D.neutralQueued = false; ensureReference(); }, 0);
       }

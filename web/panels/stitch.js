@@ -293,12 +293,19 @@ function mount(root, api) {
     if (state.body) input.body = state.body;
     const key = JSON.stringify(input);
     if (neutralCache.key === key) return neutralCache.refs;
-    const m = mesh(await api.call('character.stitch', input), true);
-    const refs = new Map([['stitch-body', m.positions]]);
-    const keys = wearKeys(m.wearables);
-    m.wearables.forEach((w, i) => refs.set(`wear:${keys[i]}`, w.positions));
-    neutralCache = { key, refs };
-    return refs;
+    const pending = api.call('character.stitch', input).then((r) => {
+      const m = mesh(r, true);
+      const refs = new Map([['stitch-body', m.positions]]);
+      const keys = wearKeys(m.wearables);
+      m.wearables.forEach((w, i) => refs.set(`wear:${keys[i]}`, w.positions));
+      if (neutralCache.key === key) neutralCache.refs = refs;
+      return refs;
+    }, (e) => {
+      if (neutralCache.key === key) neutralCache = { key: null, refs: null };
+      throw e;
+    });
+    neutralCache = { key, refs: pending };
+    return pending;
   }
 
   return {

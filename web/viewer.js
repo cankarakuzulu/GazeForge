@@ -655,7 +655,7 @@ export class Viewer {
   setExtra(id, spec, kind = "extra") {
     const old = this.meshes.get(id);
     if (old && old.kind !== "head") this.keyVis.set(old.key, old.visible);
-    if (old && old.kind !== "head") { this.drop(old.chart); this.drop(old.pos); this.drop(old.nrm); for (const l of old.lods) { this.drop(l.idx); this.drop(l.verts); this.drop(l.uv); this.drop(l.flags); } this.meshes.delete(id); }
+    if (old && old.kind !== "head") { this.drop(old.ref); this.drop(old.chart); this.drop(old.pos); this.drop(old.nrm); for (const l of old.lods) { this.drop(l.idx); this.drop(l.verts); this.drop(l.uv); this.drop(l.flags); } this.meshes.delete(id); }
     if (!spec) return;
     const pos = spec.positions instanceof Float32Array ? spec.positions : Float32Array.from(spec.positions);
     const idx = spec.indices instanceof Uint32Array ? spec.indices : Uint32Array.from(spec.indices);

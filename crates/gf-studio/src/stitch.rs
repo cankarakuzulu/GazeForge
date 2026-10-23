@@ -276,11 +276,11 @@ impl World {
     }
 
     pub fn extra_neutral_want(&mut self) {
-        if self.ref_source != "neutral" || self.extra_neutral_job.is_some() || self.stitch.last.is_none() {
+        if self.ref_source != "neutral" || self.extra_neutral_job.is_some() || self.stitch.last.is_none() || !self.state.vp.iter().any(|v| v.mode == crate::viewer::DISPLACEMENT) {
             return;
         }
         let Some(s) = &self.session else { return };
-        if s.character.body.is_null() {
+        if s.character.body.is_null() && self.stitch.body.trim().is_empty() {
             return;
         }
         let mut body = s.character.body.clone();
