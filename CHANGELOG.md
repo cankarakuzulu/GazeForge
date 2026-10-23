@@ -273,6 +273,10 @@ open, with its last measurement, rather than left out.
 
 ### Changed
 
+- **Eyes by default.** A character with no eye model and no eyes file opens in both clients with medium brown
+  eyes that follow the sockets, part of the starting character (no undo step, not an unsaved change); saving writes
+  them. A project saved without eyes opens with them too. The CLI is unchanged: a spec without `eyeballs` still
+  builds without eyes.
 - **A hidden overlay stays hidden.** An overlay hidden in the visibility list (the stitch seam, the timeline's head
   path) stays hidden when it is drawn again, in both clients; Show all shows it.
 - **Equal layer depths: the later item is outer.** Two worn items with the same `layer` / `z_depth` were never layered
