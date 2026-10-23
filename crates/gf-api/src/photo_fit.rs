@@ -691,6 +691,10 @@ pub fn input() -> Value {
             photo::merged(
                 photo::store_props(),
                 json!({
+                    "game": {"type": "string", "minLength": 1, "description": "the game base (needed with macros)"},
+                    "macros": {"type": "object", "description": "the character's head macros as a spec carries them ({sliders, mode, head_scale}): the targets are fitted on top of the head these shape (age, gender, weight, ethnicity), and the fitted spec keeps them; needs game and macro"},
+                    "macro": {"type": "string", "description": "the macro definition file (macro.json) the macros use"},
+                    "body": {"type": "object", "description": "the character's body (a spec's body): with macros, the head is shaped as it is on that body (not pinned at the neck)"},
                     "views": {"type": "string", "description": "views.json from photo.views (default <run>/views.json)"},
                     "base_landmarks": {"type": "string", "description": "the base's landmark table, JSON {\"vertices\": {landmark index: dense vertex}} (default <run>/base_landmarks.json)"},
                     "rounds": {"type": "integer", "minimum": 2, "maximum": 30},
@@ -732,7 +736,16 @@ pub fn fit_photos(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
             let _ = std::fs::remove_file(run.join("base_landmarks.detected"));
         }
     }
-    let base = photo::load_base(input)?;
+    let mut base = photo::load_base(input)?;
+    let macros = match input.get("macros").filter(|m| !m.is_null()) {
+        Some(_) => {
+            let (shaped, spec) = crate::designer::macro_shaped_dense(input)?;
+            base.dense.positions = shaped;
+            base.tip = gates::nose_tip(&base.dense.positions);
+            spec.macros
+        }
+        None => None,
+    };
     photo::ensure_base_landmarks(input, &run, &base)?;
     let table_source = if photo::landmarks_detected(&run) { "detected" } else if opt(input, "base_landmarks").is_some() { "given" } else { "run" };
     let lm = photo::landmark_vertices(&run)?;
@@ -991,7 +1004,7 @@ pub fn fit_photos(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
         "targets": t, "nonzero": weights.len(), "at_1": w.iter().filter(|x| **x >= 1.0 - 1e-9).count(),
         "weights_in_bounds": w.iter().all(|x| (0.0..=1.0).contains(x)), "weight_min": w.iter().copied().fold(f64::INFINITY, f64::min),
         "weight_max": w.iter().copied().fold(f64::NEG_INFINITY, f64::max), "weights": weights,
-        "views": per_view, "cameras": cameras, "dropped_views": dropped, "leave_out": leave_out, "outline_regions": region_names,
+        "views": per_view, "cameras": cameras, "dropped_views": dropped, "leave_out": leave_out, "outline_regions": region_names, "macros": macros,
         "term_weights": {"landmarks": wl, "outline": wo, "prior": wprior, "symmetry": wsym, "ridge": ridge, "rounds": rounds, "pose_prior_deg": pose_sigma, "sparsity": sparsity, "extra_landmark_weight": extra_lm},
         "samples": {"prior": prior_rows.len(), "symmetry_pairs": sym_pairs.len()},
         "shell_gate": shell, "rounds": log, "term_scales": scales, "load_seconds": load_seconds, "seconds": started.elapsed().as_secs_f64(),
@@ -1116,7 +1129,7 @@ pub fn from_photos(ctx: &Ctx, input: &Value) -> Result<Value, ApiError> {
         dense_shell = step("2 mesh.multiview", photo::mesh(ctx, &mesh_in), t0)?;
     }
     let mut fit_in = input.get("fit_options").cloned().filter(Value::is_object).unwrap_or(json!({}));
-    for k in ["run", "store", "pack", "catalog", "base_landmarks"] {
+    for k in ["run", "store", "pack", "catalog", "base_landmarks", "python", "workers", "landmarker", "game", "macros", "macro", "body"] {
         if let Some(v) = input.get(k) {
             fit_in[k] = v.clone();
         }

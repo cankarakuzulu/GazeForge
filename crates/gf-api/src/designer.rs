@@ -1046,6 +1046,20 @@ pub fn macro_delta(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
               "seconds": started.elapsed().as_secs_f64()}))
 }
 
+pub(crate) fn macro_shaped_dense(input: &Value) -> Result<(Vec<[f64; 3]>, Spec), ApiError> {
+    let (loaded, _) = load(input)?;
+    let source = macro_source(input)?;
+    let mut only = json!({"store": text(input, "store"), "pack": text(input, "pack"), "catalog": text(input, "catalog"), "game": text(input, "game")});
+    for k in ["macros", "body"] {
+        if let Some(v) = input.get(k).filter(|v| !v.is_null()) {
+            only[k] = v.clone();
+        }
+    }
+    let spec = spec_of(&only, &loaded, source.as_ref())?;
+    let (dense, _) = loaded.evaluate_traced(&spec, source.as_ref())?;
+    Ok((dense, spec))
+}
+
 pub fn spec_from_input(input: &Value) -> Result<Spec, ApiError> {
     let (loaded, _) = load(input)?;
     let source = macro_source(input)?;

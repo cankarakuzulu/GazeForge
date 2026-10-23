@@ -1108,6 +1108,9 @@ pub fn from_photos_input() -> Value {
                 "other_profile": {"type": "string", "minLength": 1, "description": "direct fit only: a profile photo of the other side (left when profile_side is right); optional like the extras"},
                 "extras": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string", "minLength": 1}, "path": {"type": "string", "minLength": 1}}, "required": ["path"], "additionalProperties": false}, "description": "any number of extra views (three-quarters, slightly up or down): each is checked for quality and its pose is solved; one that fails its checks is dropped with a warning in the report (the front and the profile still gate strictly)"},
                 "fit_options": {"type": "object", "description": "fit.photos options (weights, rounds, focal_px, outline_regions, landmarks, prior_scope)"},
+                "macros": {"type": "object", "description": "direct fit only: the head macros ({sliders, mode, head_scale}) the targets are fitted on top of; the spec and glb keep them (needs macro)"},
+                "macro": {"type": "string", "description": "the macro definition file (macro.json); export-glb gets it too"},
+                "body": {"type": "object", "description": "direct fit only: the character's body; with macros the head is shaped as it is on that body, and the spec keeps it"},
                 "dense_shell": {"type": "boolean", "description": "direct fit only: also make a dense mesh from the front and profile (server + graph, or glb) and fit its outer shell as an extra surface term (fit.photos shell)"}
             })),
             merged(store_props(), base_table_prop()),
@@ -1224,13 +1227,18 @@ pub(crate) fn settle_export(ctx: &Ctx, input: &Value, run: &Path, spec_path: &Pa
             placement: gf_core::placement::DEFAULT.to_string(),
         },
         weights: weights_of(fitted),
-        macros: None,
+        macros: fitted.get("macros").filter(|m| !m.is_null()).map(|m| serde_json::from_value(m.clone())).transpose().map_err(|e| ApiError::internal(format!("fitted macros: {e}")))?,
         residual: None,
         eyeballs: None,
         skin: None,
-        body: None,
+        body: input.get("body").filter(|b| !b.is_null()).map(|b| serde_json::from_value(b.clone())).transpose().map_err(|e| ApiError::invalid(format!("body: {e}")))?,
     };
-    let (parametric, _) = ch::evaluate(&store, &spec, None).map_err(ApiError::invalid)?;
+    let source = match (spec.macros.is_some(), opt(input, "macro")) {
+        (true, Some(path)) => Some(ch::read_macro_definition(Path::new(path)).map_err(ApiError::invalid)?),
+        (true, None) => return Err(ApiError::invalid("macros need macro, the macro definition file")),
+        _ => None,
+    };
+    let (parametric, _) = ch::evaluate(&store, &spec, source.as_ref()).map_err(ApiError::invalid)?;
     let target = read_f64_points(&run.join("fitted_dense.npy"))?;
     let (reference, codec) = ch::capture_residual(&store, &parametric, &target, 5e-6).map_err(ApiError::internal)?;
     spec.residual = Some(reference);
@@ -1239,6 +1247,11 @@ pub(crate) fn settle_export(ctx: &Ctx, input: &Value, run: &Path, spec_path: &Pa
     cmd.arg("export-glb").arg("--store").arg(text(input, "store")).arg("--spec").arg(spec_path).arg("--out").arg(glb);
     if let Some(eyes) = opt(input, "eyes") {
         cmd.arg("--eyes").arg(eyes);
+    }
+    if spec.macros.is_some()
+        && let Some(path) = opt(input, "macro")
+    {
+        cmd.arg("--macro").arg(path);
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     crate::process::hide_window(&mut cmd);
