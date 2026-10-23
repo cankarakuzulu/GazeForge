@@ -441,10 +441,14 @@ function eyeNote() {
   $("eye-note").classList.toggle("hidden", hidden || !D.eyerig || !!opt("eyes") || !!D.eyeballs?.model);
 }
 
+function defaultEyeballs(before) {
+  const blank = () => ({ offset_mm: [0, 0, 0], rotation_deg: [0, 0, 0], scale: 1 });
+  return { follow: "makehuman-helper/1", rig: D.eyerig, model: { id: DEFAULT_EYE, radius_mm: 12 }, left: before?.left || blank(), right: before?.right || blank() };
+}
+
 function addEyes() {
   const before = D.eyeballs ? JSON.parse(JSON.stringify(D.eyeballs)) : null;
-  const blank = () => ({ offset_mm: [0, 0, 0], rotation_deg: [0, 0, 0], scale: 1 });
-  const after = { follow: "makehuman-helper/1", rig: D.eyerig, model: { id: DEFAULT_EYE, radius_mm: 12 }, left: before?.left || blank(), right: before?.right || blank() };
+  const after = defaultEyeballs(before);
   setEyeballs(after);
   pushUndo({ label: tr("eyes.undo_model", { name: tr(`eyes.model.${DEFAULT_EYE}`) }), undo: () => setEyeballs(before), redo: () => setEyeballs(after) });
 }
@@ -2196,6 +2200,10 @@ async function main() {
   D.start = sl.start;
   D.eyeballs = sl.start.eyeballs ?? null;
   D.eyerig = sl.eyerig ?? null;
+  if (!D.eyeballs && D.eyerig && !opt("eyes")) {
+    D.eyeballs = defaultEyeballs(null);
+    D.start.eyeballs = defaultEyeballs(null);
+  }
   D.categories = sl.categories;
   D.macros = sl.macros;
   const order = [...sl.targets].sort((a, b) => a.category.localeCompare(b.category) || a.id.localeCompare(b.id));

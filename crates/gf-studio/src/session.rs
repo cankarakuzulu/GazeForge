@@ -381,7 +381,13 @@ impl Session {
         if let Some(g) = game {
             input["game"] = json!(g);
         }
-        let sl = designer::sliders(&ctx, &input).map_err(err)?;
+        let mut sl = designer::sliders(&ctx, &input).map_err(err)?;
+        if sl["start"]["eyeballs"].is_null()
+            && eyes_file.is_none()
+            && let Some(rig) = sl["eyerig"].as_str().map(str::to_string)
+        {
+            sl["start"]["eyeballs"] = json!({"follow": er::FOLLOW_HELPER, "rig": rig, "model": {"id": gf_core::eye_inventory::DEFAULT_MODEL, "radius_mm": gf_api::eyes::DEFAULT_RADIUS_MM}});
+        }
         timings.insert("sliders_ms".into(), ms(t));
         let text = |k: &str| sl[k].as_str().unwrap_or_default().to_string();
         let (pack, catalog, game) = (text("pack"), text("catalog"), text("game"));

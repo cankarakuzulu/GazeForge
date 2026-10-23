@@ -22,7 +22,7 @@ const RIGHT_GROUP_WIDTH: f32 = 5.0 * 28.0 + 4.0 * 2.0;
 const CLIP_SLIDER_WIDTH: f32 = 230.0;
 const SIDE_FOOTER_PX: f32 = 300.0;
 const SIDE_PANELS_MIN_PX: f32 = 160.0;
-const DEFAULT_EYE: &str = "brown-medium";
+const DEFAULT_EYE: &str = gf_core::eye_inventory::DEFAULT_MODEL;
 
 pub struct UiState {
     pub keymap: Keymap,
