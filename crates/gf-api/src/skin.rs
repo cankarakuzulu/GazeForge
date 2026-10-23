@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
-use gf_core::skin_layers::{self as sl, SkinSpec};
-use gf_core::skin_texture::{self as st, SkinLook};
+use gf_core::skin_layers::{self as sl, SkinPhoto, SkinSpec};
+use gf_core::skin_texture::{self as st, SkinLook, SkinTextures};
 use gf_core::{game_mesh, skin_map, skin_regions};
 use gf_geom::decimate::Decimated;
 use gf_io::gltf;
@@ -69,6 +69,14 @@ pub fn read_landmarks(path: &Path, dense: &[[f64; 3]]) -> Result<BTreeMap<usize,
     parse_landmarks(&raw, dense).map_err(|e| ApiError::invalid(format!("{}: {e}", path.display())))
 }
 
+pub fn put_landmarks(store: &Store, path: &Path) -> Result<String, ApiError> {
+    let raw = std::fs::read(path).map_err(|e| ApiError::invalid(format!("{}: {e}", path.display())))?;
+    let v: Value = serde_json::from_slice(&raw).map_err(|e| ApiError::invalid(format!("{}: {e}", path.display())))?;
+    let table = v.get("vertices").ok_or_else(|| ApiError::invalid(format!("{}: no vertices table", path.display())))?;
+    let hex = store.put_bytes(&gf_core::hash::canonical_bytes(&json!({"vertices": table}))).map_err(ApiError::internal)?;
+    Ok(gf_core::hash::reference(&hex))
+}
+
 pub fn parse_landmarks(raw: &[u8], dense: &[[f64; 3]]) -> Result<BTreeMap<usize, [f64; 3]>, String> {
     let v: Value = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
     let table = v.get("vertices").and_then(Value::as_object).ok_or("no vertices table")?;
@@ -108,6 +116,100 @@ pub struct HeadSkin {
     pub positions: Vec<[f64; 3]>,
 }
 
+pub struct PhotoImages {
+    albedo: Vec<u8>,
+    normal: Option<Vec<u8>>,
+    orm: Option<Vec<u8>>,
+    pub report: Value,
+}
+
+pub fn resample(src: &[u8], from: usize, to: usize, srgb: bool) -> Vec<u8> {
+    if from == to {
+        return src.to_vec();
+    }
+    let lut: Vec<f32> = (0..256).map(|v| if srgb { st::to_linear(v as f32 / 255.0) } else { v as f32 / 255.0 }).collect();
+    let n = from.div_ceil(to).max(1);
+    let scale = from as f32 / to as f32;
+    let at = |x: usize, y: usize, c: usize| lut[src[(y * from + x) * 4 + c] as usize];
+    let mut out = vec![0u8; to * to * 4];
+    for y in 0..to {
+        for x in 0..to {
+            let mut sum = [0.0f32; 4];
+            for j in 0..n {
+                for i in 0..n {
+                    let u = ((x as f32 + (i as f32 + 0.5) / n as f32) * scale - 0.5).clamp(0.0, (from - 1) as f32);
+                    let v = ((y as f32 + (j as f32 + 0.5) / n as f32) * scale - 0.5).clamp(0.0, (from - 1) as f32);
+                    let (x0, y0) = (u.floor() as usize, v.floor() as usize);
+                    let (x1, y1) = ((x0 + 1).min(from - 1), (y0 + 1).min(from - 1));
+                    let (fx, fy) = (u - x0 as f32, v - y0 as f32);
+                    for (c, s) in sum.iter_mut().enumerate() {
+                        let top = at(x0, y0, c) * (1.0 - fx) + at(x1, y0, c) * fx;
+                        let bottom = at(x0, y1, c) * (1.0 - fx) + at(x1, y1, c) * fx;
+                        *s += top * (1.0 - fy) + bottom * fy;
+                    }
+                }
+            }
+            for (c, s) in sum.iter().enumerate() {
+                let m = s / (n * n) as f32;
+                let m = if srgb && c < 3 { st::to_srgb(m) } else { m };
+                out[(y * to + x) * 4 + c] = (m.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            }
+        }
+    }
+    out
+}
+
+pub fn load_photo(store: &Store, photo: &SkinPhoto, map: &skin_map::TexelMap, triangle_uvs: &[[gf_geom::Uv; 3]]) -> Result<PhotoImages, String> {
+    if let Some(game) = &photo.game {
+        let (_, theirs) = store.load_game(game).map_err(|e| format!("skin.photo.game: {e}"))?;
+        if theirs.triangle_uvs != triangle_uvs {
+            return Err(format!("skin.photo.game {game}: the photo images follow that game base's UVs, which are not the UVs of the game base being textured"));
+        }
+    }
+    let size = map.size;
+    let mut rows = Vec::new();
+    let mut load = |what: &str, reference: &str, srgb: bool| -> Result<Vec<u8>, String> {
+        let bytes = store.get_ref(reference).map_err(|e| format!("skin.photo.{what} {reference}: {e}"))?;
+        let (w, h, rgba) = gf_io::png::decode_rgba(&bytes).map_err(|e| format!("skin.photo.{what} {reference}: {e}"))?;
+        if w != h {
+            return Err(format!("skin.photo.{what} {reference} is {w} x {h}; a photo image must be square, on the game base's UVs"));
+        }
+        let mut out = resample(&rgba, w, size, srgb);
+        if w != size {
+            for k in 0..size * size {
+                let s = map.source[k];
+                if map.triangle[k] == skin_map::NONE && s != skin_map::NONE {
+                    let s = s as usize;
+                    out.copy_within(s * 4..s * 4 + 4, k * 4);
+                }
+            }
+        }
+        rows.push(json!({"image": what, "reference": reference, "size": w, "resampled_to": if w != size { Some(size) } else { None }}));
+        Ok(out)
+    };
+    let albedo = load("albedo", &photo.albedo, true)?;
+    let normal = photo.normal.as_deref().map(|r| load("normal", r, false)).transpose()?;
+    let orm = photo.orm.as_deref().map(|r| load("orm", r, false)).transpose()?;
+    photo.confidence.as_deref().map(|r| load("confidence", r, false)).transpose()?;
+    let blend = "none: skin.project already weighs the photos against the look by confidence, so the albedo is used as it is";
+    let report = json!({"images": rows, "size": size, "blend": blend, "game": photo.game});
+    Ok(PhotoImages { albedo, normal, orm, report })
+}
+
+pub fn apply_photo(tex: &mut SkinTextures, p: &PhotoImages) {
+    let n = tex.size * tex.size;
+    for k in 0..n {
+        tex.albedo[k * 4..k * 4 + 3].copy_from_slice(&p.albedo[k * 4..k * 4 + 3]);
+        tex.albedo[k * 4 + 3] = 255;
+        if let Some(normal) = &p.normal {
+            tex.normal[k * 3..k * 3 + 3].copy_from_slice(&normal[k * 4..k * 4 + 3]);
+        }
+        if let Some(orm) = &p.orm {
+            tex.orm[k * 3..k * 3 + 3].copy_from_slice(&orm[k * 4..k * 4 + 3]);
+        }
+    }
+}
+
 pub fn head_material(store: &Store, skin: &SkinSpec, dense: &[[f64; 3]], mesh: &Decimated) -> Result<(gltf::Material, Value, HeadSkin), String> {
     let started = Instant::now();
     let raw = store.get_ref(&skin.landmarks).map_err(|e| format!("skin.landmarks: {e}"))?;
@@ -117,6 +219,10 @@ pub fn head_material(store: &Store, skin: &SkinSpec, dense: &[[f64; 3]], mesh: &
     let regions = skin_regions::build(&positions, &normals, &mesh.triangles, &landmarks)?;
     let map = skin_map::build(&mesh.triangle_uvs, skin.size, PAD);
     let mut tex = st::generate(&map, &positions, &normals, &mesh.triangles, &mesh.triangle_uvs, &regions, &skin.look);
+    let photo = skin.photo.as_ref().map(|p| load_photo(store, p, &map, &mesh.triangle_uvs)).transpose()?;
+    if let Some(p) = &photo {
+        apply_photo(&mut tex, p);
+    }
     let (unlayered, unlayered_orm) = (tex.albedo.clone(), tex.orm.clone());
     let surface = sl::Surface { map: &map, positions: &positions, normals: &normals, triangles: &mesh.triangles, uvs: &mesh.triangle_uvs, regions: &regions, landmarks: &landmarks };
     let texels = sl::texels(&surface);
@@ -154,7 +260,7 @@ pub fn head_material(store: &Store, skin: &SkinSpec, dense: &[[f64; 3]], mesh: &
         double_sided: false,
         extension: Some(gltf::MaterialExtension { name: sl::EXTENSION, value: sl::extension(skin), textures: masks }),
     };
-    let report = json!({"look": skin.look.id, "size": skin.size, "layers": rows, "mask_textures": live.len().div_ceil(4),
+    let report = json!({"look": skin.look.id, "size": skin.size, "layers": rows, "photo": photo.map(|p| p.report), "mask_textures": live.len().div_ceil(4),
                         "covered_fraction": map.covered() as f64 / (skin.size * skin.size) as f64, "seconds": started.elapsed().as_secs_f64()});
     Ok((material, report, HeadSkin { map, albedo: unlayered, orm: unlayered_orm, positions }))
 }
@@ -216,8 +322,7 @@ pub fn landmarks(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     if let Some(missing) = sl::LANDMARKS.iter().find(|i| !table.contains_key(i)) {
         return Err(ApiError::invalid(format!("{}: landmark {missing} is missing; the skin layers need {:?}", path.display(), sl::LANDMARKS)));
     }
-    let hex = store.put_file(path).map_err(ApiError::internal)?;
-    Ok(json!({"landmarks": gf_core::hash::reference(&hex), "count": table.len()}))
+    Ok(json!({"landmarks": put_landmarks(&store, path)?, "count": table.len()}))
 }
 
 pub fn stamp_input() -> Value {
@@ -255,14 +360,17 @@ pub fn project_input() -> Value {
                "brows": {"enum": ["remove", "keep"], "description": "remove (default): the brows are not projected and the skin under them is filled; keep: they stay in the texture"},
                "size": {"type": "integer", "minimum": 256, "maximum": 8192},
                "name": {"type": "string", "minLength": 1, "description": "file prefix, default projected"},
-               "out": {"type": "string", "minLength": 1, "description": "folder for the PNGs"}})),
+               "out": {"type": "string", "minLength": 1, "description": "folder for the PNGs"},
+               "to_store": {"type": "boolean", "description": "also put the albedo, the confidence map and the landmark table into the store and return photo (what a spec's skin.photo takes) and skin (a whole spec skin: the fitted look, the landmarks, the size and photo)"},
+               "blend": {"type": "boolean", "description": "with to_store: photo also names the confidence map, kept for reference (the projected albedo already weighs the photos against the look by confidence, so it is used as it is either way)"}})),
         &["run", "store", "game", "out"],
     )
 }
 
 pub fn project_output() -> Value {
     shape(json!({"albedo": {"type": "string"}, "generated_albedo": {"type": "string"}, "confidence": {"type": "string"}, "look": {"type": "object"},
-                 "photos": {"type": "object"}, "fill": {"type": "object"}, "seconds": {"type": "number"}}))
+                 "photos": {"type": "object"}, "fill": {"type": "object"}, "seconds": {"type": "number"},
+                 "photo": {"type": "object"}, "skin": {"type": "object"}}))
 }
 
 fn write_png(path: &Path, size: usize, rgba: &[u8]) -> Result<String, ApiError> {
@@ -443,8 +551,28 @@ pub fn project(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     let conf_path = write_png(&out.join(format!("{name}.confidence.png")), size, &conf_png)?;
     let covered = map.covered().max(1) as f64;
     let photo_part = (0..n).filter(|&k| map.triangle[k] != skin_map::NONE).map(|k| conf[k] as f64).sum::<f64>() / covered;
+    let (mut photo, mut skin) = (Value::Null, Value::Null);
+    if input.get("to_store").and_then(Value::as_bool) == Some(true) {
+        if let Some(missing) = sl::LANDMARKS.iter().find(|i| !landmarks.contains_key(i)) {
+            return Err(ApiError::invalid(format!("{}: landmark {missing} is missing; a spec's skin needs {:?}", landmarks_path.display(), sl::LANDMARKS)));
+        }
+        let put = |path: &str| store.put_file(Path::new(path)).map(|h| gf_core::hash::reference(&h)).map_err(ApiError::internal);
+        let made = SkinPhoto {
+            albedo: put(&albedo_path)?,
+            normal: None,
+            orm: None,
+            confidence: if input.get("blend").and_then(Value::as_bool) == Some(true) { Some(put(&conf_path)?) } else { None },
+            game: Some(text(input, "game").to_string()),
+        };
+        let spec = SkinSpec { look: look.clone(), landmarks: put_landmarks(&store, &landmarks_path)?, size, layers: Vec::new(), photo: Some(made.clone()) };
+        if let Some(p) = spec.problems().first() {
+            return Err(ApiError::internal(format!("the projected skin is not a valid spec skin: {p}")));
+        }
+        photo = serde_json::to_value(&made).map_err(|e| ApiError::internal(e.to_string()))?;
+        skin = serde_json::to_value(spec.canonical()).map_err(|e| ApiError::internal(e.to_string()))?;
+    }
     Ok(json!({"albedo": albedo_path, "normal": normal_path, "orm": orm_path, "generated_albedo": generated_path, "confidence": conf_path,
-              "look": look, "photos": photos,
+              "look": look, "photos": photos, "photo": photo, "skin": skin,
               "fill": {"photo_share": photo_part, "mirrored_texels": mirrored, "tone_target_linear": target, "tone_fit_log_rms": err, "albedo_scale": "as photographed: the colour at the shading of the median forehead, cheek and nose texel",
                        "gain_vertices_known": known.iter().filter(|&&k| k).count(), "vertices": v},
               "seconds": started.elapsed().as_secs_f64()}))
@@ -481,4 +609,103 @@ pub fn generate(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     }
     Ok(json!({"look": look, "albedo": written["albedo"], "normal": written["normal"], "orm": written["orm"], "regions": written.get("regions"), "size": size,
               "covered_fraction": map.covered() as f64 / (size * size) as f64, "seconds": started.elapsed().as_secs_f64()}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gf_core::catalog::{BlobStore, GAME_FORMAT, GameManifest};
+    use gf_core::hash::reference;
+    use gf_geom::decimate::Stats;
+
+    const QUAD: [[[f32; 2]; 3]; 2] = [[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]], [[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]];
+
+    fn png(w: usize, h: usize, f: impl Fn(usize, usize) -> [u8; 4]) -> Vec<u8> {
+        let px: Vec<u8> = (0..w * h).flat_map(|k| f(k % w, k / w)).collect();
+        gf_io::png::rgba(w, h, &px).unwrap()
+    }
+
+    fn game(store: &Store, uvs: Vec<[[f32; 2]; 3]>) -> String {
+        let mesh = Decimated { kept: vec![0, 1, 2, 3], owner: vec![0, 1, 2, 3], triangles: vec![[0, 1, 2], [0, 2, 3]], triangle_uvs: uvs, stats: Stats::default() };
+        let mut arrays = BTreeMap::new();
+        for (name, bytes) in gf_io::game_base::npy_arrays(&mesh).unwrap() {
+            arrays.insert(name.to_string(), reference(&store.put(&bytes).unwrap()));
+        }
+        let m = GameManifest { format: GAME_FORMAT.into(), pack: reference(&"0".repeat(64)), vertices: 4, triangles: 2, arrays, lods: Vec::new(), build: json!({}) };
+        store.put_manifest("game", &m).unwrap()
+    }
+
+    fn look_tex(size: usize) -> SkinTextures {
+        SkinTextures { size, albedo: [100, 110, 120, 255].repeat(size * size), normal: [128, 128, 255].repeat(size * size), orm: [255, 140, 0].repeat(size * size) }
+    }
+
+    fn photo(albedo: String) -> SkinPhoto {
+        SkinPhoto { albedo, normal: None, orm: None, confidence: None, game: None }
+    }
+
+    #[test]
+    fn resampling_keeps_a_matching_size_and_averages_colour_in_linear_light() {
+        let src: Vec<u8> = [[0u8, 0, 0, 255], [255, 255, 255, 255], [255, 255, 255, 255], [0, 0, 0, 255]].concat();
+        assert_eq!(resample(&src, 2, 2, true), src);
+        let half = resample(&src, 2, 1, true);
+        let want = (st::to_srgb(0.5) * 255.0 + 0.5) as u8;
+        assert_eq!(half, vec![want, want, want, 255]);
+        assert_eq!(resample(&src, 2, 1, false)[0], 128);
+        let up = resample(&[10, 20, 30, 255], 1, 4, false);
+        assert!(up.chunks(4).all(|p| p == [10, 20, 30, 255]));
+    }
+
+    #[test]
+    fn a_photo_base_replaces_the_albedo_whatever_its_confidence_and_refuses_what_does_not_fit() {
+        let dir = std::env::temp_dir().join(format!("gf_skin_photo_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let size = 8;
+        let map = skin_map::build(&QUAD, size, 1);
+        let pattern = |x: usize, y: usize| [(x * 30) as u8, (y * 30) as u8, 200, 255];
+        let albedo = reference(&store.put(&png(size, size, pattern)).unwrap());
+        let images = load_photo(&store, &photo(albedo.clone()), &map, &QUAD).unwrap();
+        let mut tex = look_tex(size);
+        apply_photo(&mut tex, &images);
+        assert_eq!(tex.albedo, gf_io::png::decode_rgba(&png(size, size, pattern)).unwrap().2);
+        assert_eq!(tex.normal, look_tex(size).normal);
+        assert!(images.report["images"][0]["resampled_to"].is_null(), "{}", images.report);
+
+        let mut p = photo(albedo.clone());
+        for q in [0u8, 128, 255] {
+            p.confidence = Some(reference(&store.put(&png(size, size, |_, _| [q, q, q, 255])).unwrap()));
+            let mut tex = look_tex(size);
+            apply_photo(&mut tex, &load_photo(&store, &p, &map, &QUAD).unwrap());
+            assert_eq!(tex.albedo, gf_io::png::decode_rgba(&png(size, size, pattern)).unwrap().2, "confidence {q} must not blend a second time");
+        }
+
+        let mut with_maps = photo(albedo.clone());
+        with_maps.normal = Some(reference(&store.put(&png(size, size, |_, _| [1, 2, 3, 255])).unwrap()));
+        with_maps.orm = Some(reference(&store.put(&png(size, size, |_, _| [4, 5, 6, 255])).unwrap()));
+        let mut tex = look_tex(size);
+        apply_photo(&mut tex, &load_photo(&store, &with_maps, &map, &QUAD).unwrap());
+        assert_eq!(&tex.normal[..6], &[1, 2, 3, 1, 2, 3]);
+        assert_eq!(&tex.orm[..3], &[4, 5, 6]);
+
+        let big = reference(&store.put(&png(16, 16, |_, _| [40, 80, 160, 255])).unwrap());
+        let images = load_photo(&store, &photo(big), &map, &QUAD).unwrap();
+        assert_eq!(images.report["images"][0]["resampled_to"], json!(size), "{}", images.report);
+        assert_eq!(&images.albedo[..4], &[40, 80, 160, 255]);
+
+        let wide = reference(&store.put(&png(16, 8, |_, _| [0, 0, 0, 255])).unwrap());
+        let e = load_photo(&store, &photo(wide), &map, &QUAD).err().unwrap();
+        assert!(e.contains("square"), "{e}");
+        let e = load_photo(&store, &photo(reference(&"e".repeat(64))), &map, &QUAD).err().unwrap();
+        assert!(e.contains("skin.photo.albedo"), "{e}");
+
+        let mut bound = photo(albedo.clone());
+        bound.game = Some(game(&store, QUAD.to_vec()));
+        if let Err(e) = load_photo(&store, &bound, &map, &QUAD) {
+            panic!("{e}");
+        }
+        bound.game = Some(game(&store, vec![QUAD[1], QUAD[0]]));
+        let e = load_photo(&store, &bound, &map, &QUAD).err().unwrap();
+        assert!(e.contains("not the UVs"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

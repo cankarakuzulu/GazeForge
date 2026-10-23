@@ -161,7 +161,7 @@ impl World {
         let landmarks = env["result"]["landmarks"].as_str().unwrap_or_default().to_string();
         let before = self.skin.spec.take();
         self.skin_push_history(before);
-        self.skin.spec = Some(SkinSpec { look, landmarks, size: gf_core::skin_layers::DEFAULT_SIZE, layers: Vec::new() });
+        self.skin.spec = Some(SkinSpec { look, landmarks, size: gf_core::skin_layers::DEFAULT_SIZE, layers: Vec::new(), photo: None });
         self.skin.work = None;
         self.skin_write_character();
         self.skin_rebuild();

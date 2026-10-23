@@ -1076,9 +1076,10 @@ pub fn from_photos(ctx: &Ctx, input: &Value) -> Result<Value, ApiError> {
     let run = photo::run_dir(input)?;
     let started = Instant::now();
     let mut stages: Vec<Value> = Vec::new();
+    let stage_count = 6 + u64::from(input.get("project_skin").is_some());
     let mut step = |name: &str, out: Result<Value, ApiError>, t0: Instant| -> Result<Value, ApiError> {
         stages.push(json!({"stage": name, "seconds": t0.elapsed().as_secs_f64(), "ok": out.is_ok()}));
-        crate::jobs::progress("stages", stages.len() as u64, 6, &format!("finished {name}"));
+        crate::jobs::progress("stages", stages.len() as u64, stage_count, &format!("finished {name}"));
         let _ = write_json(&run.join("stages.json"), &json!({"stages": stages}));
         out.map_err(|e| {
             let mut details = if e.details.is_object() { e.details.clone() } else { json!({"detail": e.details.clone()}) };
@@ -1149,11 +1150,44 @@ pub fn from_photos(ctx: &Ctx, input: &Value) -> Result<Value, ApiError> {
             .details(json!({"stage": "4 fit.photos", "stages": stages, "shell_gate": fitted["shell_gate"], "fit": run.join("fit_photos.json").display().to_string()}))
             .hint("nothing was exported; raise sparsity or prior_weight in fit_options, or inspect fit_photos.json"));
     }
+    let mut projected = Value::Null;
+    let mut skin = None;
+    if let Some(options) = input.get("project_skin").filter(|v| v.is_object()) {
+        let mut p = options.clone();
+        for k in ["run", "store", "game", "python", "workers", "landmarker"] {
+            if let Some(v) = input.get(k) {
+                p[k] = v.clone();
+            }
+        }
+        if p.get("landmarks").is_none()
+            && let Some(b) = input.get("base_landmarks")
+        {
+            p["landmarks"] = b.clone();
+        }
+        if p.get("size").is_none()
+            && let Some(s) = input.get("texture_size")
+        {
+            p["size"] = s.clone();
+        }
+        p["out"] = json!(run.join("skin").join("projected").display().to_string());
+        p["to_store"] = json!(true);
+        let t0 = Instant::now();
+        let made = crate::skin::project(ctx, &p).and_then(|r| {
+            let spec: gf_core::skin_layers::SkinSpec = serde_json::from_value(r["skin"].clone()).map_err(|e| ApiError::internal(format!("skin.project's skin: {e}")))?;
+            Ok((r, spec))
+        });
+        let (r, spec) = match made {
+            Ok((r, spec)) => (Ok(r), Some(spec)),
+            Err(e) => (Err(e), None),
+        };
+        projected = step("6 skin.project", r, t0)?;
+        skin = spec;
+    }
     let name = opt(input, "name").unwrap_or("photo_character").to_string();
     let spec_path = run.join(format!("{name}.gfchar.json"));
     let glb = run.join(format!("{name}.glb"));
     let t0 = Instant::now();
-    let exported = step("8a character.settle + export-glb", photo::settle_export(ctx, input, &run, &spec_path, &glb, &name, &fitted), t0)?;
+    let exported = step("8a character.settle + export-glb", photo::settle_export(ctx, input, &run, &spec_path, &glb, &name, &fitted, skin), t0)?;
     let sheet_out = opt(input, "sheet").map(str::to_string).unwrap_or_else(|| run.join("review_sheet.png").display().to_string());
     let t0 = Instant::now();
     let quads = run.join("dense_quads.npy");
@@ -1171,6 +1205,17 @@ pub fn from_photos(ctx: &Ctx, input: &Value) -> Result<Value, ApiError> {
                         "fitted": {"nonzero": fitted["nonzero"], "views": fitted["views"], "shell_gate": fitted["shell_gate"], "weights_in_bounds": fitted["weights_in_bounds"]},
                         "export": exported, "review": reviewed,
                         "texture": "not projected: texture.project reads the mesh path's orthographic front and profile cameras"});
+    if !projected.is_null() {
+        report["texture"] = json!("the head's skin is skin.project's (see skin); texture.project is the mesh path's");
+        report["skin"] = json!({"albedo": projected["albedo"], "confidence": projected["confidence"], "photo": projected["photo"], "look": projected["look"]["id"],
+                                "fill": projected["fill"], "photos": projected["photos"]});
+        let share = projected["fill"]["photo_share"].as_f64().unwrap_or(0.0);
+        if share < 0.5 {
+            let mut warnings = report["warnings"].as_array().cloned().unwrap_or_default();
+            warnings.push(json!(format!("only {:.0} % of the head's skin comes from the photos; the rest is filled from the look (skin.photos says which views were not used and why)", share * 100.0)));
+            report["warnings"] = json!(warnings);
+        }
+    }
     if !dense_shell.is_null() {
         report["dense_shell"] = json!({"mesh": dense_shell, "fit": fitted["shell"]});
     }
@@ -1234,6 +1279,22 @@ mod tests {
         assert!(crate::schema::validate(&input(), &shell).is_empty());
         assert!(!crate::schema::validate(&input(), &json!({"run": "r", "store": "s", "pack": "p", "catalog": "c", "shell_regions": ["face"]})).is_empty());
         assert!(!crate::schema::validate(&views_input(), &json!({"run": "r", "photos": [{"name": "a", "path": "b", "role": "side"}, {"name": "c", "path": "d", "role": "front"}]})).is_empty());
+    }
+
+    #[test]
+    fn project_skin_is_checked_and_refused_on_the_mesh_path() {
+        let base = json!({"front": "f", "profile": "p", "run": "r", "store": "s", "pack": "p", "catalog": "c", "game": "g"});
+        let mut ok = base.clone();
+        ok["project_skin"] = json!({"look": "fair-elder", "blend": true, "size": 1024});
+        assert!(crate::schema::validate(&photo::from_photos_input(), &ok).is_empty());
+        let mut bad = base.clone();
+        bad["project_skin"] = json!({"looks": "fair-elder"});
+        assert!(!crate::schema::validate(&photo::from_photos_input(), &bad).is_empty());
+        let ctx = Ctx { jobs_dir: std::env::temp_dir(), exe: std::path::PathBuf::from("x"), job_id: None, projects: std::env::temp_dir() };
+        let mut mesh = ok.clone();
+        mesh["fit"] = json!("mesh");
+        let e = photo::from_photos(&ctx, &mesh).err().unwrap();
+        assert!(e.message.contains("project_skin needs the direct fit"), "{}", e.message);
     }
 
     #[test]

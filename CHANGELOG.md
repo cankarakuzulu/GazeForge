@@ -18,6 +18,18 @@ open, with its last measurement, rather than left out.
   its three textures bound (`clients/godot-addon/tests/body_skin_test.gd`). `skin.body` writes the body textures for
   any head albedo; `skin.preview` takes `body` and returns the body's albedo, and both clients draw the stitched body
   with it when "Show the skin" is on. Not yet: body hair, layers on the body.
+- **The face from photos reaches the glb and both clients.** A spec's skin takes an optional `photo` base: store
+  references to a projected albedo (and optionally normal, ORM and confidence images) on the game base's UVs, with the
+  game base they were made on. It replaces the look's base under the layers in `export-glb`, `skin.preview` and the
+  studio (`skin.project` already weighs the photos against the look by its confidence, so the albedo is used as
+  it is; a confidence image is kept for reference). Images must be square and in the
+  store; another size is resampled and reported; another game base's UVs are refused. `skin.project` gains
+  `to_store`, returning `photo` and a whole spec `skin`; `character.from_photos` (direct fit) gains
+  `project_skin`, which projects after the fit and exports the spec and glb with that skin. Both Skin panels say when a
+  skin has a photo base and keep it through edits and undo; the browser's look list shows a fitted look's name.
+  Measured on one photos run: the glb's base colour equals the projected albedo exactly; a spec without `photo` exports
+  the same glb bytes as before.
+
 - **A Skin panel in the browser.** Create a skin from the base's landmark table and a look, change the look and export
   size, add layers and presets, and edit a layer (live or baked, pattern, amount, second state, colour, seed, order,
   remove, clear its painted marks), each change an undo step; the head shows the skin in the lit render modes. The

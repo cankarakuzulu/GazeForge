@@ -826,6 +826,8 @@
  "skin.no_look": "No skin look named {look}",
  "skin.none": "No skin",
  "skin.paint_in_studio": "Brush and stamp painting are in the studio; here a layer's painted marks can be cleared.",
+ "skin.photo_base": "Base: the photos' projected albedo",
+ "skin.photo_base_blend": "Base: the photos' projected albedo, blended toward the look where the photos are unsure",
  "skin.pick_layer": "Select a layer first",
  "skin.preset.battle-worn": "Battle-worn",
  "skin.preset.field-grime": "Field grime",

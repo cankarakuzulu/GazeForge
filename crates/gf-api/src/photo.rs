@@ -1111,7 +1111,12 @@ pub fn from_photos_input() -> Value {
                 "macros": {"type": "object", "description": "direct fit only: the head macros ({sliders, mode, head_scale}) the targets are fitted on top of; the spec and glb keep them (needs macro)"},
                 "macro": {"type": "string", "description": "the macro definition file (macro.json); export-glb gets it too"},
                 "body": {"type": "object", "description": "direct fit only: the character's body; with macros the head is shaped as it is on that body, and the spec keeps it"},
-                "dense_shell": {"type": "boolean", "description": "direct fit only: also make a dense mesh from the front and profile (server + graph, or glb) and fit its outer shell as an extra surface term (fit.photos shell)"}
+                "dense_shell": {"type": "boolean", "description": "direct fit only: also make a dense mesh from the front and profile (server + graph, or glb) and fit its outer shell as an extra surface term (fit.photos shell)"},
+                "project_skin": {"type": "object", "additionalProperties": false,
+                                 "properties": {"look": {"type": "string", "minLength": 1}, "skin": {"type": "object"}, "brows": {"enum": ["remove", "keep"]},
+                                                "size": {"type": "integer", "minimum": 256, "maximum": 8192}, "blend": {"type": "boolean"},
+                                                "landmarks": {"type": "string", "minLength": 1}},
+                                 "description": "direct fit only: after the fit, run skin.project (these are its options; landmarks defaults to base_landmarks, then <run>/base_landmarks.json) and give the exported spec its skin (the fitted look, the landmarks, the projected albedo as skin.photo), so the glb carries the face from the photos"}
             })),
             merged(store_props(), base_table_prop()),
         ),
@@ -1122,6 +1127,9 @@ pub fn from_photos_input() -> Value {
 pub fn from_photos(ctx: &Ctx, input: &Value) -> Result<Value, ApiError> {
     if opt(input, "fit").unwrap_or("photos") == "photos" {
         return crate::photo_fit::from_photos(ctx, input);
+    }
+    if input.get("project_skin").is_some() {
+        return Err(ApiError::invalid("project_skin needs the direct fit (fit: photos): skin.project reads the fitted cameras in fit_photos.json"));
     }
     let run = run_dir(input)?;
     let started = Instant::now();
@@ -1189,7 +1197,7 @@ pub fn from_photos(ctx: &Ctx, input: &Value) -> Result<Value, ApiError> {
     let glb = run.join(format!("{name}.glb"));
     let exported = step(
         "8a character.settle + export-glb",
-        &mut || settle_export(ctx, input, &run, &spec_path, &glb, &name, &fitted),
+        &mut || settle_export(ctx, input, &run, &spec_path, &glb, &name, &fitted, None),
         &mut stages,
     )?;
     let mut tex_in = tools_only.clone();
@@ -1215,7 +1223,8 @@ pub fn from_photos(ctx: &Ctx, input: &Value) -> Result<Value, ApiError> {
     Ok(report)
 }
 
-pub(crate) fn settle_export(ctx: &Ctx, input: &Value, run: &Path, spec_path: &Path, glb: &Path, name: &str, fitted: &Value) -> Result<Value, ApiError> {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn settle_export(ctx: &Ctx, input: &Value, run: &Path, spec_path: &Path, glb: &Path, name: &str, fitted: &Value, skin: Option<gf_core::skin_layers::SkinSpec>) -> Result<Value, ApiError> {
     let store = Store::open(Path::new(text(input, "store"))).map_err(ApiError::not_found)?;
     let mut spec = Spec {
         format: FORMAT.into(),
@@ -1230,7 +1239,7 @@ pub(crate) fn settle_export(ctx: &Ctx, input: &Value, run: &Path, spec_path: &Pa
         macros: fitted.get("macros").filter(|m| !m.is_null()).map(|m| serde_json::from_value(m.clone())).transpose().map_err(|e| ApiError::internal(format!("fitted macros: {e}")))?,
         residual: None,
         eyeballs: None,
-        skin: None,
+        skin,
         body: input.get("body").filter(|b| !b.is_null()).map(|b| serde_json::from_value(b.clone())).transpose().map_err(|e| ApiError::invalid(format!("body: {e}")))?,
     };
     let source = match (spec.macros.is_some(), opt(input, "macro")) {

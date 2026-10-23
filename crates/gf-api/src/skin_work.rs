@@ -6,7 +6,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use gf_core::skin_authored::{self as sa, Grid, Images};
-use gf_core::skin_layers::{self as sl, SkinLayer, SkinSpec, Texel};
+use gf_core::skin_layers::{self as sl, SkinLayer, SkinPhoto, SkinSpec, Texel};
 use gf_core::skin_map::{NONE, TexelMap};
 use gf_core::skin_regions::Regions;
 use gf_core::skin_texture::{self as st, SkinLook, SkinTextures, to_linear, to_srgb};
@@ -64,6 +64,8 @@ pub struct SkinWork {
     texels: Vec<Option<Texel>>,
     grid: Grid,
     look: Option<SkinLook>,
+    photo: Option<SkinPhoto>,
+    pub photo_report: Value,
     base: SkinTextures,
     base_linear: Vec<[f32; 3]>,
     layers: Vec<LayerCache>,
@@ -80,6 +82,7 @@ pub struct BodyPreview {
     pub pack: String,
     work: crate::skin_body::BodyWork,
     look: Option<SkinLook>,
+    photo: Option<SkinPhoto>,
     pub albedo: Vec<u8>,
     pub report: Value,
     pub revision: u64,
@@ -122,6 +125,8 @@ impl SkinWork {
             texels,
             grid,
             look: None,
+            photo: None,
+            photo_report: Value::Null,
             base: SkinTextures { size, albedo: Vec::new(), normal: Vec::new(), orm: Vec::new() },
             base_linear: Vec::new(),
             layers: Vec::new(),
@@ -143,11 +148,21 @@ impl SkinWork {
     }
 
     pub fn sync(&mut self, store: &Store, skin: &SkinSpec) -> Result<Dirty, String> {
-        if self.look.as_ref() != Some(&skin.look) {
-            let base = st::generate(&self.map, &self.positions, &self.normals, &self.triangles, &self.uvs, &self.regions, &skin.look);
+        if self.look.as_ref() != Some(&skin.look) || self.photo != skin.photo {
+            let mut base = st::generate(&self.map, &self.positions, &self.normals, &self.triangles, &self.uvs, &self.regions, &skin.look);
+            let report = match &skin.photo {
+                Some(p) => {
+                    let images = crate::skin::load_photo(store, p, &self.map, &self.uvs)?;
+                    crate::skin::apply_photo(&mut base, &images);
+                    images.report
+                }
+                None => Value::Null,
+            };
             self.base_linear = base.albedo.chunks_exact(4).map(|p| [0, 1, 2].map(|j| to_linear(p[j] as f32 / 255.0))).collect();
             self.base = base;
             self.look = Some(skin.look.clone());
+            self.photo = skin.photo.clone();
+            self.photo_report = report;
         }
         for (key, image) in stamp_images(store, skin)? {
             self.images.entry(key).or_insert(image);
@@ -277,10 +292,10 @@ impl SkinWork {
             let (_, neutral) = store.load_body(reference)?;
             let view = crate::skin_body::HeadView { map: &self.map, albedo: &self.base.albedo, orm: &self.base.orm, positions: &self.positions, triangles: &self.triangles, kept: &self.kept };
             let work = crate::skin_body::BodyWork::new(&neutral, self.size, &view)?;
-            self.body = Some(BodyPreview { pack: reference.to_string(), work, look: None, albedo: Vec::new(), report: Value::Null, revision: 0 });
+            self.body = Some(BodyPreview { pack: reference.to_string(), work, look: None, photo: None, albedo: Vec::new(), report: Value::Null, revision: 0 });
         }
         let body = self.body.as_mut().expect("set above");
-        if body.look.as_ref() == self.look.as_ref() {
+        if body.look.as_ref() == self.look.as_ref() && body.look.is_some() && body.photo == self.photo {
             return Ok(false);
         }
         let look = self.look.clone().ok_or("the skin has no look yet")?;
@@ -289,6 +304,7 @@ impl SkinWork {
         body.report = made.report;
         body.revision = BODY_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         body.look = Some(look);
+        body.photo = self.photo.clone();
         Ok(true)
     }
 
@@ -327,7 +343,7 @@ pub fn preview_input() -> Value {
     obj(
         json!({"store": {"type": "string", "minLength": 1},
                "game": {"type": "string", "minLength": 1, "description": "the game base whose UVs the texture follows"},
-               "skin": {"type": "object", "description": "a character spec's skin (look, landmarks, size, layers)"},
+               "skin": {"type": "object", "description": "a character spec's skin (look, landmarks, size, layers, photo)"},
                "size": {"type": "integer", "minimum": 256, "maximum": 2048, "description": "preview texture edge in pixels, default 1024"},
                "body": {"type": "string", "minLength": 1, "description": "a body pack in the store (the character's body.pack): also return the body's albedo, its tone fitted to the head's at the neck seam"}}),
         &["store", "game", "skin"],
@@ -335,9 +351,9 @@ pub fn preview_input() -> Value {
 }
 
 pub fn preview_output() -> Value {
-    shape(json!({"size": {"type": "integer"}, "vertices": {"type": "integer"}, "albedo_rgba_u8_b64": {"type": "string"},
+    shape(json!({"size": {"type": "integer"}, "vertices": {"type": "integer"}, "albedo_rgba_u8_b64": {"type": "string"}, "photo": {"description": "the photo base's images and how they were fitted to the preview size, or null"},
                  "problems": {"type": "array", "items": {"type": "string"}}, "rebuilt": {"type": "boolean"}, "seconds": {"type": "number"},
-                 "body": {"type": ["object", "null"], "description": "with body: size, albedo_rgba_u8_b64 (rows in the order of the stitched mesh's triangle_uvs, whose v grows upward: the glb's image flipped), delta_e2000 (head and body means at the neck seam) and repainted"}}))
+                 "body": {"type": ["object", "null"], "description": "with body: size, albedo_rgba_u8_b64 (rows in the order of the stitched mesh's triangle_uvs, whose v grows upward: the glb's image flipped), delta_e2000 (head and body means at the neck seam) and repainted; or pack and error when the body could not be skinned (the head is still returned)"}}))
 }
 
 pub fn preview(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
@@ -372,7 +388,7 @@ pub fn preview(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
         _ => None,
     };
     let out = json!({"size": work.size, "vertices": work.positions.len(), "albedo_rgba_u8_b64": crate::designer::base64(&work.albedo),
-                     "problems": spec.problems(), "rebuilt": rebuilt, "seconds": started.elapsed().as_secs_f64(), "body": body});
+                     "photo": work.photo_report, "problems": spec.problems(), "rebuilt": rebuilt, "seconds": started.elapsed().as_secs_f64(), "body": body});
     *slot = Some((key, work));
     Ok(out)
 }

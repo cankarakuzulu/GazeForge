@@ -32,6 +32,34 @@ pub struct SkinSpec {
     pub size: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<SkinLayer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<SkinPhoto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkinPhoto {
+    pub albedo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orm: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<String>,
+}
+
+impl SkinPhoto {
+    pub fn images(&self) -> Vec<(&'static str, &str)> {
+        let mut out = vec![("albedo", self.albedo.as_str())];
+        for (k, v) in [("normal", &self.normal), ("orm", &self.orm), ("confidence", &self.confidence)] {
+            if let Some(v) = v {
+                out.push((k, v.as_str()));
+            }
+        }
+        out
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -151,6 +179,13 @@ impl SkinSpec {
         }
         if self.look.id.trim().is_empty() {
             out.push("skin.look.id is empty".into());
+        }
+        if let Some(photo) = &self.photo {
+            for (k, r) in photo.images().into_iter().chain(photo.game.as_deref().map(|g| ("game", g))) {
+                if let Err(e) = hash::parse_reference(r) {
+                    out.push(format!("skin.photo.{k}: {e}"));
+                }
+            }
         }
         let look = serde_json::to_value(&self.look).unwrap_or(Value::Null);
         for (k, v) in look.as_object().into_iter().flatten() {
@@ -680,7 +715,27 @@ mod tests {
                 SkinLayer { name: "dust".into(), kind: "grime".into(), style: "dust".into(), live: Some(false), amount: 0.5, variant: 0.0, seed: 1, colour: None, procedural: None, marks: Vec::new() },
                 SkinLayer { name: "mud".into(), kind: "grime".into(), style: "mud".into(), live: Some(true), amount: 0.0, variant: 0.3, seed: 2, colour: None, procedural: None, marks: Vec::new() },
             ],
+            photo: None,
         }
+    }
+
+    #[test]
+    fn a_photo_base_round_trips_names_bad_references_and_leaves_a_photoless_spec_unchanged() {
+        let plain = serde_json::to_value(spec().canonical()).unwrap();
+        assert!(plain.get("photo").is_none(), "{plain}");
+        let mut s = spec();
+        s.photo = Some(SkinPhoto { albedo: hash::reference(&"c".repeat(64)), normal: None, orm: None, confidence: Some(hash::reference(&"d".repeat(64))), game: None });
+        assert!(s.problems().is_empty(), "{:?}", s.problems());
+        let v = serde_json::to_value(s.canonical()).unwrap();
+        assert_eq!(v["photo"].as_object().unwrap().len(), 2, "{v}");
+        assert_eq!(serde_json::from_value::<SkinSpec>(v).unwrap(), s.canonical());
+        s.photo.as_mut().unwrap().orm = Some("sha256:zz".into());
+        s.photo.as_mut().unwrap().game = Some("nope".into());
+        let p = s.problems().join(" | ");
+        assert!(p.contains("skin.photo.orm") && p.contains("skin.photo.game"), "{p}");
+        let mut extra = serde_json::to_value(spec()).unwrap();
+        extra["photo"] = serde_json::json!({"albedo": hash::reference(&"c".repeat(64)), "tint": 1});
+        assert!(serde_json::from_value::<SkinSpec>(extra).is_err());
     }
 
     #[test]

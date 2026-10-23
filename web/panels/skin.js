@@ -63,6 +63,7 @@ function mount(root, api) {
   function lookSelect(value, onPick) {
     const sel = el('select', { 'data-skin': 'look' });
     for (const l of catalog.looks) sel.appendChild(el('option', { value: l.id, text: tr(`skin.look.${l.id}`, null, l.id) }));
+    if (!catalog.looks.some((l) => l.id === value)) sel.appendChild(el('option', { value, text: value }));
     sel.value = value;
     sel.addEventListener('change', () => onPick(sel.value));
     return el('label', { class: 'gf-stitch-row' }, [el('span', { text: tr('skin.look') }), sel]);
@@ -251,6 +252,9 @@ function mount(root, api) {
     selected = Math.min(selected, Math.max(spec.layers.length - 1, 0));
     showStatus();
     box.appendChild(status);
+    if (spec.photo) {
+      box.appendChild(el('div', { class: 'gf-body-note', 'data-skin': 'photo', text: spec.photo.confidence ? tr('skin.photo_base_blend') : tr('skin.photo_base') }));
+    }
     lookUi(spec);
     layersUi(spec);
     box.appendChild(el('div', { class: 'gf-body-note', text: tr('skin.paint_in_studio') }));

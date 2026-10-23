@@ -212,6 +212,30 @@ colour (`generated`), and a confidence map. The albedo is as photographed: its b
 the median plain-skin texel. Limits: cast shadows (under the chin), ambient occlusion and specular light are not modelled
 (highlights are down-weighted where another view sees the texel, kept where none does), and the seam between projected and
 filled skin can show at the hairline.
+`to_store: true` also puts the projected albedo and the landmark table into the store and returns `photo` (what a spec's
+`skin.photo` takes) and `skin` (a whole spec skin: the look with its tone fitted to the photos, the landmarks, the size and
+`photo`); `blend: true` adds the confidence map to `photo` for reference. Putting `skin` in a character spec is what carries the
+projected face into the glb:
+
+```
+gazeforge call skin.project --input '{"run": "RUN", "store": "STORE", "game": "GAME", "look": "fair-elder",
+  "out": "RUN/skin/projected", "to_store": true}'
+```
+
+**Photo base.** A spec's `skin.photo` names images in the store laid out on the game base's UVs: `albedo` (required) and
+optionally `normal`, `orm` and `confidence`, plus the `game` base they were made on. When present it replaces the look's
+base albedo (and its normal and ORM maps when given) under the layers, so `export-glb` writes the photo albedo as the
+head's base colour, with baked layers painted over it and live layers in the extension as before; the look still gives
+what the photo base does not (the normal and roughness maps unless they are named). The albedo is used as it is:
+`skin.project` has already weighed the photos against the look by its confidence and filled what no photo sees, so a
+`confidence` image is kept for reference only (blending by it again would count it twice). The images must be in the store and square; one whose size differs from the
+skin's `size` is resampled (averaged in linear light when it is larger, bilinear when smaller) and the export report
+says so under `skin.photo`. A `game` whose UVs differ from the base being textured is refused. `skin.preview`, the
+studio's Skin panel and the browser's Skin panel draw the same photo base, and both panels show a line saying the skin
+has one; edits and undo keep it. Measured on one finished photos run (its front view only: `skin.project` refused the
+profile's camera): the glb's base colour image equals the projected albedo pixel for pixel
+(2048 x 2048, no differing value), and `skin.preview` at 1024 matches a linear-light 2:1 reduction of it within one level
+on 96.9 % of the texels, the rest at the edges of the UV islands, where the preview pads its own map.
 **Skin in the glb, and live layers.** A character spec can carry `skin`: a `look` (a preset with any fields changed), the
 base's landmark table as a store reference (`skin.landmarks` checks a table and puts it in the store), a texture `size`
 (default 2048) and `layers`. A layer has a `name`, a `kind` and `style` - grime (`dust`, `sand`, `dirt`, `mud`), blood
@@ -1311,7 +1335,12 @@ and `warnings`, and the job goes on with the rest.
 
 `fit_options` passes `fit.photos` options through `character.from_photos`. The outline of the hair-covered skull and of the
 neck (clothing) is not fitted by default (`outline_regions`); the focal length is assumed (70 mm full-frame equivalent)
-unless `focal_px` is given; scale and placement are not observable from photos. No texture is projected on this path yet.
+unless `focal_px` is given; scale and placement are not observable from photos. `project_skin` (an object with
+`skin.project`'s `look`, `skin`, `brows`, `size`, `blend` and `landmarks`, which defaults to `base_landmarks`, then
+`<run>/base_landmarks.json`) runs `skin.project` after the fit (stage `6 skin.project`, outputs in `<run>/skin/projected`)
+and gives the exported spec its `skin` with the projected albedo as the photo base, so the glb's head is textured with
+the face from the photos; the report's `skin` carries the projection's figures (`fill.photo_share`, the views used).
+Without it no texture is projected on this path. The mesh path refuses `project_skin`.
 
 **Dense shell (optional, `"dense_shell": true`).** The front and profile also go to an image-to-mesh server (`server` +
 `graph`, or `glb` to reuse a mesh, as on the mesh path); the mesh's outer shell (`mesh.multiview`; an untextured mesh is

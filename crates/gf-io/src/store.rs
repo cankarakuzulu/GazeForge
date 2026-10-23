@@ -206,6 +206,10 @@ impl Store {
         self.put(&bytes)
     }
 
+    pub fn put_bytes(&self, bytes: &[u8]) -> Result<String, String> {
+        self.put(bytes)
+    }
+
     pub fn get_ref(&self, reference: &str) -> Result<Vec<u8>, String> {
         self.get(&hash::parse_reference(reference)?)
     }

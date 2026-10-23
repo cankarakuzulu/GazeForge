@@ -26,6 +26,9 @@ impl Studio<'_> {
                 }
                 ui.label(egui::RichText::new(&self.world.skin.status).weak());
             });
+            if let Some(photo) = self.world.skin.spec.as_ref().and_then(|s| s.photo.as_ref()) {
+                ui.label(if photo.confidence.is_some() { tr("skin.photo_base_blend") } else { tr("skin.photo_base") });
+            }
             ui.checkbox(&mut self.world.state.opts.skin, tr("skin.show"));
             self.skin_look_ui(ui);
             ui.separator();

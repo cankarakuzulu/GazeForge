@@ -315,7 +315,7 @@ pub static REGISTRY: &[CommandDef] = &[
     CommandDef {
         name: "skin.preview",
         kind: Kind::Query,
-        summary: "The albedo a character's skin (look and layers) paints on the game base, as RGBA bytes on the base's UVs, for a viewer: the base look composited with every layer's mask, as the studio previews it. The server keeps the last skin's work, so an edit repaints only what changed.",
+        summary: "The albedo a character's skin (look and layers) paints on the game base, as RGBA bytes on the base's UVs, for a viewer: the base look (or the skin's photo base over it) composited with every layer's mask, as the studio previews it. The server keeps the last skin's work, so an edit repaints only what changed.",
         limits: "Albedo only (no normal or roughness map), at a preview size (default 1024); export textures come from export-glb at the skin's own size.",
         input: skin_work::preview_input,
         output: skin_work::preview_output,
@@ -342,7 +342,7 @@ pub static REGISTRY: &[CommandDef] = &[
     CommandDef {
         name: "skin.project",
         kind: Kind::Mutation,
-        summary: "Project the photos of a photos-path run onto the game base's texels, through the fitted cameras: visibility by the fitted mesh's z-buffer, weights by facing and distance from the outline, eyes and brows masked by the front photo's landmarks, delit by a spherical-harmonics shading fit, each view gain-matched to the front. What no photo sees takes the mirrored side, then a procedural skin whose tone is fitted to the photos and whose colour is pulled to the photos' by a gain field spread over the mesh. Also writes the procedural skin alone (generated) and a confidence map.",
+        summary: "Project the photos of a photos-path run onto the game base's texels, through the fitted cameras: visibility by the fitted mesh's z-buffer, weights by facing and distance from the outline, eyes and brows masked by the front photo's landmarks, delit by a spherical-harmonics shading fit, each view gain-matched to the front. What no photo sees takes the mirrored side, then a procedural skin whose tone is fitted to the photos and whose colour is pulled to the photos' by a gain field spread over the mesh. Also writes the procedural skin alone (generated) and a confidence map. With to_store the albedo (and with blend the confidence map) go into the store, and the result carries photo and skin, ready for a character spec's skin, so export-glb puts the projected face in the glb.",
         limits: "Cast shadows, ambient occlusion and specular light are not modelled (highlights are down-weighted, not removed). Hair on the forehead or temples is projected as skin. Needs the run's views.json, fit_photos.json and fitted_dense.npy, and Python with numpy and opencv.",
         input: skin::project_input,
         output: skin::project_output,
@@ -549,7 +549,7 @@ pub static REGISTRY: &[CommandDef] = &[
     CommandDef {
         name: "character.from_photos",
         kind: Kind::Job,
-        summary: "Image to character, stages 0 to 8 end to end: ingest and facing, landmarks, mesh, register, targets, residual, spec and glb export, texture, review sheet; logs per-stage times.",
+        summary: "Image to character, stages 0 to 8 end to end: ingest and facing, landmarks, mesh, register, targets, residual, spec and glb export, texture, review sheet; logs per-stage times. With the direct fit, project_skin runs skin.project after the fit and gives the spec a skin whose photo base is the projected albedo, so the glb carries the face from the photos.",
         limits: "Stops at the first failing stage with that stage's error and the times so far.",
         input: photo_gate::from_photos_input,
         output: photo::generic_output,
