@@ -273,6 +273,9 @@ open, with its last measurement, rather than left out.
 
 ### Changed
 
+- **Clearer body section names.** "Body shape" is now "Body shape, clothes and hair" and "Body" is now "Body mesh
+  and neck seam", in both clients, the task texts and the README, so the names say where wearables and hair are and
+  where the stitch is.
 - **Eyes by default.** A character with no eye model and no eyes file opens in both clients with medium brown
   eyes that follow the sockets, part of the starting character (no undo step, not an unsaved change); saving writes
   them. A project saved without eyes opens with them too. The CLI is unchanged: a spec without `eyeballs` still
