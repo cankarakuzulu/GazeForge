@@ -46,6 +46,16 @@ function el(tag, attrs, children) {
   return e;
 }
 
+function wearKeys(wear) {
+  const keys = [];
+  for (const w of wear) {
+    const base = w.asset || (w.groom ? `groom:${w.groom}` : w.name || '');
+    const k = keys.filter((x) => x === base || x.startsWith(`${base}#`)).length;
+    keys.push(k ? `${base}#${k}` : base);
+  }
+  return keys;
+}
+
 function clampControl(c, v) {
   const x = Number(v);
   return Number.isFinite(x) ? Math.max(c.min, Math.min(c.max, x)) : c.value;
@@ -118,12 +128,7 @@ function mount(root, api) {
     if (!visible) api.setExtraMesh('stitch-body', null);
     else api.setExtraMesh('stitch-body', { positions: last.positions, indices: last.indices, normals: last.normals, cornerUvs: last.uvs, color: last.pass ? BODY_COLOR : FAIL_COLOR, label: last.pass ? tr('stitch.mesh_ok') : tr('stitch.mesh_failed') });
     const wear = visible ? last.wearables : [];
-    const keys = [];
-    for (const w of wear) {
-      const base = w.asset || (w.groom ? `groom:${w.groom}` : w.name || '');
-      const k = keys.filter((x) => x === base || x.startsWith(`${base}#`)).length;
-      keys.push(k ? `${base}#${k}` : base);
-    }
+    const keys = wearKeys(wear);
     wear.forEach((w, i) => api.setExtraMesh(`wear-${i}`, { positions: w.positions, indices: w.indices, normals: w.normals, cornerUvs: w.uvs, color: w.color || WEAR_COLORS[i % WEAR_COLORS.length], label: w.name, key: `wear:${keys[i]}` }));
     for (let i = wear.length; i < drawnWear; i++) api.setExtraMesh(`wear-${i}`, null);
     drawnWear = wear.length;
@@ -273,7 +278,31 @@ function mount(root, api) {
   ]));
   status.style.whiteSpace = 'pre-wrap';
 
+  let neutralCache = { key: null, refs: null };
+  async function neutralReferences() {
+    const character = api.character();
+    const storePath = state.store || character.store;
+    if ((!state.body && !character.body) || !storePath) return new Map();
+    const c = JSON.parse(JSON.stringify(character));
+    c.name = 'neutral';
+    c.weights = {};
+    c.residual = null;
+    for (const k of ['macros', 'macro', 'eyeballs', 'skin']) delete c[k];
+    if (c.body) for (const k of ['weights', 'compounds', 'groom']) delete c.body[k];
+    const input = Object.assign({ store: storePath, character: c, return_mesh: true, enforce: false }, state.values);
+    if (state.body) input.body = state.body;
+    const key = JSON.stringify(input);
+    if (neutralCache.key === key) return neutralCache.refs;
+    const m = mesh(await api.call('character.stitch', input), true);
+    const refs = new Map([['stitch-body', m.positions]]);
+    const keys = wearKeys(m.wearables);
+    m.wearables.forEach((w, i) => refs.set(`wear:${keys[i]}`, w.positions));
+    neutralCache = { key, refs };
+    return refs;
+  }
+
   return {
+    neutralReferences,
     getState: () => {
       const resources = {};
       if (state.store) resources.store = state.store;

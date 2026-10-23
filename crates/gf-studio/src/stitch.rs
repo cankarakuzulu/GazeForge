@@ -275,6 +275,69 @@ impl World {
         self.stitch.pass = None;
     }
 
+    pub fn extra_neutral_want(&mut self) {
+        if self.ref_source != "neutral" || self.extra_neutral_job.is_some() || self.stitch.last.is_none() {
+            return;
+        }
+        let Some(s) = &self.session else { return };
+        if s.character.body.is_null() {
+            return;
+        }
+        let mut body = s.character.body.clone();
+        if let Some(o) = body.as_object_mut() {
+            for k in ["weights", "compounds", "groom"] {
+                o.remove(k);
+            }
+        }
+        let store = if self.stitch.store.trim().is_empty() { s.store.clone() } else { self.stitch.store.trim().to_string() };
+        let key = format!("{store}|{}|{body}|{:?}", self.stitch.body.trim(), self.stitch.values);
+        if self.extra_neutral_key.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        let neutral = crate::session::Character {
+            name: "neutral".into(),
+            weights: Default::default(),
+            macros: Value::Null,
+            residual: Value::Null,
+            eyeballs: Value::Null,
+            skin: Value::Null,
+            body,
+            ..s.character.clone()
+        };
+        let mut input = json!({"store": store, "character": s.settle_input(&neutral, false), "return_mesh": true, "enforce": false});
+        if !self.stitch.body.trim().is_empty() {
+            input["body"] = json!(self.stitch.body.trim());
+        }
+        for (i, c) in CONTROLS.iter().enumerate() {
+            input[c.0] = json!(self.stitch.values[i]);
+        }
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let env = gf_api::call(&gf_api::Ctx::from_env(), "character.stitch", &input);
+            let _ = tx.send(if env["ok"] == true { Ok(env["result"].clone()) } else { Err(env["error"]["message"].as_str().unwrap_or("character.stitch failed").to_string()) });
+        });
+        self.extra_neutral_key = Some(key);
+        self.extra_neutral_job = Some(rx);
+    }
+
+    pub fn extra_neutral_poll(&mut self) {
+        let Some(rx) = &self.extra_neutral_job else { return };
+        let Ok(out) = rx.try_recv() else { return };
+        self.extra_neutral_job = None;
+        match out.and_then(|r| mesh(&r, true)) {
+            Ok(m) => {
+                let mut refs: std::collections::HashMap<String, Vec<f32>> = m.wearables.into_iter().map(|w| (format!("wear:{}", w.key), w.positions)).collect();
+                refs.insert("stitch-body".into(), m.positions);
+                self.extra_neutral = refs;
+                self.refresh_extra_refs();
+            }
+            Err(e) => {
+                self.extra_neutral_key = None;
+                self.note(trf("designer.reference_failed", &[("error", &e)]));
+            }
+        }
+    }
+
     pub fn stitch_poll(&mut self) {
         let Some(rx) = &self.stitch.job else { return };
         let Ok(out) = rx.try_recv() else { return };
@@ -293,6 +356,7 @@ impl World {
             }
         }
         self.stitch_draw();
+        self.extra_neutral_want();
         if std::mem::take(&mut self.stitch.pending) {
             self.stitch_go();
         }

@@ -57,7 +57,7 @@ const D = {
   stats: { frames: [], used: [], intervals: [], settles: [], errors: [], flips: [] }, measure: params.get("measure") === "1",
   dirty: false, pendingSettle: 0, lastSent: null, hooks: { beforeFrame: null },
   history: { done: [], undone: [], limit: 300 }, poses: new Map(), listeners: [], panelDefs: [], panels: [], optWriters: [],
-  link: true, refSource: "start", extraStart: new Map(), extraSnap: new Map(), lastTarget: -1, lastPick: null, tab: "shape", preset: "studio", theme: "dark",
+  link: true, refSource: "start", extraStart: new Map(), extraSnap: new Map(), extraNeutral: new Map(), neutralQueued: false, lastTarget: -1, lastPick: null, tab: "shape", preset: "studio", theme: "dark",
   panelHooks: new Map(),
   grid: null, gridPromise: null, probe: null, probeMode: false, probeListeners: [], pinListeners: [], eyeListeners: [], eyeLooks: new Map(), eyeBaseKey: null,
   project: { name: null, doc: null, active: 0, savedSig: null, dirty: false, autosaved: false, saving: false, leaving: false, autosaves: 0, recovered: false, slotShared: false, slotLock: null },
@@ -872,6 +872,10 @@ async function ensureReference() {
       ref = D.neutral;
     }
     V.setReference(ref);
+    if (D.refSource === "neutral") {
+      const hook = D.panelHooks.get("stitch")?.neutral;
+      if (hook && [...V.meshes.values()].some(extraMeasured)) D.extraNeutral = await hook();
+    }
     if (D.refSource === "snapshot") D.extraSnap = new Map([...V.meshes.values()].filter(extraMeasured).map((m) => [m.key, m.cpuPos.slice()]));
     for (const m of V.meshes.values()) if (extraMeasured(m)) extraReference(m.id);
     request(false);
@@ -883,7 +887,7 @@ function extraReference(id) {
   const m = V.meshes.get(id);
   if (!m || !extraMeasured(m)) return;
   if (!D.extraStart.has(m.key)) D.extraStart.set(m.key, m.cpuPos.slice());
-  const ref = D.refSource === "start" ? D.extraStart.get(m.key) : D.refSource === "snapshot" ? D.extraSnap.get(m.key) : null;
+  const ref = D.refSource === "start" ? D.extraStart.get(m.key) : D.refSource === "snapshot" ? D.extraSnap.get(m.key) : D.extraNeutral.get(m.key);
   V.setReference(ref || null, id);
 }
 
@@ -1517,7 +1521,16 @@ function makeApi(panelId) {
     character: () => JSON.parse(JSON.stringify(settleInput())),
     onCharacterChange: (cb) => { if (typeof cb === "function") D.listeners.push(cb); },
     setPose,
-    setExtraMesh: (id, spec) => { V.setExtra(String(id), spec || null); extraReference(String(id)); renderVisibility(); request(false); },
+    setExtraMesh: (id, spec) => {
+      V.setExtra(String(id), spec || null);
+      extraReference(String(id));
+      if (D.refSource === "neutral" && !D.neutralQueued) {
+        D.neutralQueued = true;
+        setTimeout(() => { D.neutralQueued = false; ensureReference(); }, 0);
+      }
+      renderVisibility();
+      request(false);
+    },
     poseExtraMesh: (id, rotation, centre) => { const ok = V.poseExtra(String(id), rotation || null, centre || null); request(false); return ok; },
     setOverlay: (id, spec) => { V.setOverlay(String(id), spec || null); renderVisibility(); request(false); },
     pushUndo,
@@ -1618,7 +1631,7 @@ async function loadPanels() {
       const ret = def.mount(d.querySelector(".panel-body"), makeApi(def.id)) || {};
       const getState = typeof ret.getState === "function" ? ret.getState : typeof def.getState === "function" ? def.getState : null;
       const setState = typeof ret.setState === "function" ? ret.setState : typeof def.setState === "function" ? def.setState : null;
-      if (getState || setState) D.panelHooks.set(def.id, { getState, setState });
+      if (getState || setState) D.panelHooks.set(def.id, { getState, setState, neutral: typeof ret.neutralReferences === "function" ? ret.neutralReferences : null });
       D.panels.push({ id: def.id, mounted: true, state: !!getState });
     }
     catch (e) { d.querySelector(".panel-body").innerHTML = `<div class="note">${escapeHtml(tr("designer.mount_failed", { error: e.message }))}</div>`; D.panels.push({ id: def.id, error: e.message }); }

@@ -106,6 +106,9 @@ pub struct World {
     pub wear_slots: Vec<(String, String)>,
     extra_start: std::collections::HashMap<String, Vec<f32>>,
     extra_snap: std::collections::HashMap<String, Vec<f32>>,
+    pub extra_neutral: std::collections::HashMap<String, Vec<f32>>,
+    pub extra_neutral_key: Option<String>,
+    pub extra_neutral_job: Option<std::sync::mpsc::Receiver<Result<Value, String>>>,
     pub probe_mode: bool,
     pub hover: Option<(crate::viewer::V3, usize, String)>,
     pub grid_error: Option<String>,
@@ -186,6 +189,9 @@ impl Default for World {
             wear_slots: Vec::new(),
             extra_start: Default::default(),
             extra_snap: Default::default(),
+            extra_neutral: Default::default(),
+            extra_neutral_key: None,
+            extra_neutral_job: None,
             probe_mode: false,
             hover: None,
             grid_error: None,
@@ -279,6 +285,7 @@ impl World {
         self.wearables_poll();
         self.journal_tick();
         self.stitch_poll();
+        self.extra_neutral_poll();
         self.timeline_poll();
         self.project_poll();
         self.project_autosave("timer");
@@ -331,7 +338,7 @@ impl World {
         let r = match self.ref_source {
             "start" => self.extra_start.get(&name),
             "snapshot" => self.extra_snap.get(&name),
-            _ => None,
+            _ => self.extra_neutral.get(&name),
         };
         let e = &mut self.extras[i];
         e.reference = r.filter(|r| r.len() == e.positions.len()).cloned().unwrap_or_default();
@@ -526,6 +533,9 @@ impl World {
                         self.hidden_extras.clear();
                         self.extra_start.clear();
                         self.extra_snap.clear();
+                        self.extra_neutral.clear();
+                        self.extra_neutral_key = None;
+                        self.extra_neutral_job = None;
                         self.hidden_overlays.clear();
                         self.probe = None;
                         self.probe_waiting = None;
@@ -806,6 +816,11 @@ impl World {
         if self.ref_source == "snapshot" {
             self.extra_snap = self.extras.iter().map(|e| (self.extra_name(&e.id), e.positions.clone())).collect();
         }
+        self.refresh_extra_refs();
+        self.extra_neutral_want();
+    }
+
+    pub fn refresh_extra_refs(&mut self) {
         let ids: Vec<String> = self.extras.iter().map(|e| e.id.clone()).collect();
         for id in ids {
             self.extra_reference(&id);
