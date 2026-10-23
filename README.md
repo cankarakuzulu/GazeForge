@@ -901,6 +901,17 @@ native studio previews it). In the lit render modes (clay, flat, Blinn-Phong, an
 from `eyes.look`: the textured sclera and iris, a near-black pupil, and a glossy cornea drawn over them with blending
 (Fresnel reflection and a sharp highlight); the other modes draw them like any mesh.
 
+`api.skin` gives `get()` and `set(skin)` (the character's `skin`, see Skin in the glb), `status()`, `onChange(cb)`,
+`game()` and `shown()` / `show(on)`. The Skin panel (`web/panels/skin.js`) is built on it: create a skin from the base's
+landmark table and a look, change the look and the export size, add layers by kind and style or from a preset, and set a
+layer's live or baked, pattern on or off, amount, second state, colour and seed, move it up or down, remove it, or clear
+the strokes and stamps painted on it in the studio; each change joins undo and redo. Painting itself is studio-only. The
+page draws the head with the albedo `skin.preview` returns (the studio's own preview: the look and every layer's mask,
+at 1024 pixels) in the lit render modes; the server keeps the last skin's work, so an edit repaints only what changed
+(measured: adding a layer or changing an amount came back within 0.6 s; creating a skin, its landmark check and first
+preview together, took 4 s).
+The preview has no normal or roughness map, and the body gets no skin.
+
 ### Grid and addresses
 
 A way to say *where* on the face something is, the same way for a person looking at the designer and for a tool reading a

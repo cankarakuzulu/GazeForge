@@ -8,6 +8,11 @@ open, with its last measurement, rather than left out.
 
 ### Added
 
+- **A Skin panel in the browser.** Create a skin from the base's landmark table and a look, change the look and export
+  size, add layers and presets, and edit a layer (live or baked, pattern, amount, second state, colour, seed, order,
+  remove, clear its painted marks), each change an undo step; the head shows the skin in the lit render modes. The
+  preview comes from the new `skin.preview` command (the studio's own albedo preview, kept by the server so an edit
+  repaints only what changed). Painting stays in the studio. Skin looks have readable names in both clients.
 - **Displacement on the body and clothes.** The displacement view measures the body and each worn item against
   the starting character, a snapshot or the default body and clothes (the neutral character, the body with no
   sliders, each item fitted to it), as it does the head.
@@ -344,6 +349,9 @@ open, with its last measurement, rather than left out.
 
 ### Fixed
 
+- **A body character no longer opens as unsaved.** In the browser the automatic first stitch after loading a character
+  with a body was recorded in the project, after the page had taken its clean state, so the project read as unsaved
+  with no edit made. Only a stitch you ask for is recorded now; the automatic one runs again by itself on reopen.
 - **Kept work and autosave, from a review of both clients.** Saving the project whose recovery is on offer now ends
   the offer and starts autosaving again; in both clients it used to stop autosave for the rest of the session. Save
   As from an untitled project keeps the untitled recovery that is on offer; it used to delete it unasked. Restore in
