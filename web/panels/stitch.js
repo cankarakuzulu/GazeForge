@@ -176,7 +176,7 @@ function mount(root, api) {
     };
   }
 
-  async function stitch() {
+  async function stitch(opts) {
     persist();
     const character = api.character();
     const storePath = state.store || character.store;
@@ -185,11 +185,11 @@ function mount(root, api) {
       status.dataset.pass = '';
       return;
     }
+    if (opts?.auto !== true) wanted = true;
     if (busy) {
       pending = true;
       return;
     }
-    wanted = true;
     busy = true;
     status.textContent = tr('stitch.stitching');
     status.dataset.pass = '';
@@ -220,7 +220,7 @@ function mount(root, api) {
       busy = false;
       if (pending) {
         pending = false;
-        stitch();
+        stitch({ auto: true });
       }
     }
   }
@@ -244,7 +244,7 @@ function mount(root, api) {
     if (!last) {
       if (!tried && state.auto && state.show && c && c.body && !(info && info.kind === 'slider')) {
         tried = true;
-        stitch();
+        stitch({ auto: true });
       }
       return;
     }
@@ -257,7 +257,7 @@ function mount(root, api) {
       }
       return;
     }
-    if (state.auto && state.show) stitch();
+    if (state.auto && state.show) stitch({ auto: true });
     else if (!stale) {
       stale = true;
       draw();
