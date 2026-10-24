@@ -545,7 +545,60 @@ normal, occlusion packed into the metallic-roughness texture; alpha cards as a m
 to the body's ratio (hair and beard cards kept whole, and thinned more gently on LOD1-3: `coarse_power`; at LOD4-5 the
 head gets the hair's colour painted where it covers the scalp: `scalp_cap`), and skinned with the body rig. The Body shape, clothes and hair panel (studio and
 browser) wears, hides, takes off, orders and sets the openings, coarse detail, far-level paint and physics of each item,
-with undo; the stitch preview draws them.
+with undo; the stitch preview draws them with their textures in the lit modes (hair cards cut out by their alpha).
+
+**Colours and fabrics.** Everyone wearing one garment need not wear the same print: a worn item takes a material
+override.
+
+```
+gazeforge fabric make --store DIR --kind denim --colour 0.03,0.06,0.16 [--colour2 R,G,B] [--pattern none|stripes|checks|plaid]
+                      [--pattern-mm 10] [--patches 0|2-12] [--wear 0-1] [--dirt 0-1] [--seed 1] [--size 512] [--tile-mm 100]
+                      [--thread-mm MM] [--name N] [--out DIR]
+```
+
+```json
+"wearables": [{"asset": "sha256:...", "material": {"tint": [0.55, 0.3, 0.15], "roughness": 0.4,
+               "fabric": {"asset": "sha256:...", "scale": 12.5, "mode": "multiply"}}}]
+```
+
+- **Fabrics** are made in code (no image model, so they can ship with your game): plain weave, twill, denim (a 3/1
+  twill whose weft is the second colour), knit (stockinette), felt (coarse wool), linen (with slubs), canvas (basket
+  weave) and leather (pebbled grain); stripes along the warp, gingham checks or a plaid sett; a patchwork of a few
+  related tones joined by stitched seams; wear (fading, pale thread tops) and dirt. Each is a seamless tile with a
+  tangent-space normal map and a real size (`--tile-mm`, default 100 mm: 10 repeats per metre); threads, bands and
+  patches round to whole repeats per tile, and the same parameters and seed give the same fabric. It is stored
+  content-addressed and returned as a reference; `fabric.list` lists a store's fabrics. Colours are linear RGB.
+- **The override**: `tint` multiplies the item's colour (linear RGB, 0 to 4); `fabric` lays a fabric on it, either
+  `replace` (the default: the fabric takes the place of the item's colour texture, keeping its alpha) or `multiply`
+  (laid over it, keeping the texture's shading and print); `scale` sets repeats per metre (default the fabric's own);
+  `roughness` 0 to 1 (default 0.85).
+- **Real size.** Each wearable's UV density (UV units per metre on the modelled garment: MakeHuman clothes in
+  decimetres, bound garments in metres, rigid items by their bone length) is kept in its manifest (measured on load
+  for wearables imported before), and the fabric repeats `scale / density` times per UV unit, per UV island, so a
+  thread keeps its size across islands. The fabric is sized on the modelled garment and stretches with it when the
+  garment is fitted to a larger or smaller body, like the garment's own print.
+- **Export** bakes the override into the item's base colour texture (the fabric sampled from its mip chain at each
+  texel's footprint, so threads finer than a texel average into their colour rather than shimmer) and joins the
+  fabric's normal to the item's own (whiteout blend); `--wear-texture-max` (default 2048) caps the size. One texture
+  serves every level of detail: they share the UV layout and engines mip-map it. glTF has one base colour texture
+  per material, and multiplying a tiled fabric over a garment texture needs a second texture and a shader, so the
+  result is baked rather than left to `KHR_texture_transform`. The export report gives per item the islands, the
+  repeats per UV unit and `texels_per_thread` (under 2: the threads are finer than the texture holds). A garment
+  without UVs takes one colour: the fabric's (or its texture's) mean times the tint.
+- **In the clients**, each worn item in the Body shape, clothes and hair panel has a Colour and fabric section: tint,
+  fabric (from the store), fabric mode, repeats per metre and roughness, and Make a fabric… (a small form with the
+  fabric parameters that makes one, puts it in the store and lays it on the item). Every change is an undo step;
+  making a fabric writes to the store, which undo does not take back. Both clients draw the item with
+  `wearable.texture`, the export's bake at a preview size (1024).
+
+Measured on a character wearing MakeHuman's casual suit (denim, replace), shoes (tint and roughness) and fedora (felt,
+multiply, tint): the clients' textures are the export's (0 levels apart at 2048; 2.2 levels on average at the 1024
+preview), and a Blender render of the glb shows the same weave, seams and fading as the clients; a 10 mm stripe
+measures 10.8 mm on the suit and 10.4 mm on the hat as fitted to that character; the three overrides added about 2.8 s
+(bake and PNG encoding) and 15 MB (mostly the fabric normal maps) to a 13.6 s, 21 MB export. Limits: one density per
+UV island (a stretched layout stretches the fabric with it, about 1.2 times on these garments); the fabric's grain
+follows each island's UV axes; fine weaves (1 mm threads) are not resolved on a body-sized garment at 2048 and show
+as their mean colour.
 
 **Physics** (`physics`, needs `--body-rig`): `cloth` writes a `_PIN` weight per vertex (1 where the item lies on the
 body, 0 where it hangs free); `springbone` builds chains of extra joints from the item's own mesh, rooted where it rests

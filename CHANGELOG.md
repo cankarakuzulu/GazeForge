@@ -29,6 +29,21 @@ open, with its last measurement, rather than left out.
   skin has a photo base and keep it through edits and undo; the browser's look list shows a fitted look's name.
   Measured on one photos run: the glb's base colour equals the projected albedo exactly; a spec without `photo` exports
   the same glb bytes as before.
+- **Garment materials.** A worn item can take another colour or fabric: `body.wearables[].material` with a `tint`
+  (linear RGB multiply), a `fabric` (a store reference, its `scale` in repeats per metre and a `mode`, replace or
+  multiply) and a `roughness`; specs without it are unchanged, byte for byte in the export. Fabrics are made by
+  `fabric make` / `fabric.make`: procedural (plain weave, twill, denim, knit, felt, linen, canvas, leather; stripes,
+  checks, plaid; a patchwork with stitched seams; wear and dirt), seamless, deterministic per seed, with a tangent-space
+  normal map, stored content-addressed; `fabric.list` lists them. The fabric gets a real size from the garment's UV
+  density (UV units per metre, kept in a new wearable's manifest and measured for older ones the same way), per UV
+  island. `export-glb` bakes the override into the item's colour texture (and joins the fabric's normal to the item's)
+  at up to `--wear-texture-max` (2048), one texture for all levels of detail. Both clients now draw worn items with their
+  textures in the lit modes (they drew one flat colour each), hair cards cut out by their alpha, through the new
+  `wearable.texture` (the export's own bake at a preview size), and both Body shape, clothes and hair panels set an
+  item's tint, fabric, fabric mode, repeats per metre and roughness and make a fabric, each change an undo step.
+  Measured: the client's texture equals the export's at 2048 (0 levels apart) and is within 2.2 levels on average at
+  the 1024 preview; a 10 mm stripe measures 10.8 mm on a fitted suit and 10.4 mm on a hat (the fabric is sized on the
+  modelled garment, so it stretches with the fit); three overrides add about 2.8 s and 15 MB to a 13.6 s, 21 MB export.
 
 - **A Skin panel in the browser.** Create a skin from the base's landmark table and a look, change the look and export
   size, add layers and presets, and edit a layer (live or baked, pattern, amount, second state, colour, seed, order,
