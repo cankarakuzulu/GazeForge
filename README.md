@@ -526,6 +526,7 @@ Clothes, shoes, hats, hair, beards and rigid items live in the store as wearable
 gazeforge wearable import --store DIR --mhclo A.mhclo,B.mhclo
 gazeforge wearable bind   --store DIR --spec FILE --obj GARMENT.obj|.glb --base BASE_OBJ [--name N] [--diffuse PNG]
 gazeforge wearable attach --store DIR --spec FILE --obj SOLID.obj|.glb --bone NAME [--rig game_engine] [--scale none|bone]
+gazeforge wearable make   --store DIR --spec FILE --base BASE_OBJ --kind headscarf|shawl|apron [--name N] [--colour #rrggbb]
 ```
 
 ```json
@@ -540,6 +541,63 @@ gazeforge wearable attach --store DIR --spec FILE --obj SOLID.obj|.glb --bone NA
   it covers is listed, so from then on it behaves like MakeHuman clothes.
 - **Rigid items** (`wearable attach`, the "Attach a solid to a bone" task): a sword or a helmet kept in one bone's
   frame, placed on any character at its modelled size (or scaled with the bone), weighted wholly to that bone.
+- **Garments made on the character** (`wearable make`, registry `wearable.make`): garments the libraries lack, shaped
+  from the character's own body, head, face landmarks and rig joints, then stored and bound like `wearable bind`, so
+  any body can wear them. The body may be a child's, a thin adult's or a heavy elder's: every placement follows that
+  body, not fixed sizes.
+  - `--kind headscarf`: a cap over the skull from the hairline (`--front-mm 10` lowers the front edge onto the
+    forehead) to the nape, over the ears or behind them (`--ears over|behind`). It is tied under the chin (`--tie chin`:
+    straps along the jaw to a knot, two short ends, and the point hanging down the back) or at the nape (`--tie nape`:
+    a knot and two tails). `--tail 1` hangs the point or the tails down to half way between the rig's `neck_01` and
+    `spine_03` joints, about the shoulder blades. The default ease is 8 mm, room for a hair cap.
+  - `--kind shawl`: a triangle folded round the neck, over the shoulders and upper arms, with the back point at
+    mid-back (`--back 1`). Its front ends are knotted at the chest with two ends hanging towards the waist
+    (`--knot knot`, `--front 1`) or crossed over each other (`--knot cross`). Knitted, 10 mm ease. Wear it over other
+    clothes with a higher `layer` (it carries `z_depth` 70; MakeHuman's suits are 50), and it is pushed out over them.
+  - `--kind apron`: a front panel hung from the natural waist to the knee (`--length 1`), hip to hip (`--width 1`),
+    widening towards the hem (`--flare-deg 6`). A band runs round the waist and is knotted at the back with two ties,
+    and `--bib on` adds a bib held by a neck strap.
+  - Common options: `--ease-mm` (distance from the body), `--spacing-mm` (edge length, which sets the vertex count),
+    `--colour`, `--tile-mm` (the cloth one texture repeat covers) and `--out-obj` (the mesh as made).
+
+  The cloth is quads only, at a game density: about 2,000-2,500 vertices for a headscarf, 1,400-1,700 for a shawl and
+  800-1,200 for an apron. Its UVs are in metres divided by the tile size, so the generated fabric texture (a printed
+  cotton, a knit or a twill, with a normal map) tiles at the same scale everywhere. The glb samples it with repeat
+  wrapping. The wearable's manifest records `fabric` (tile size, UV units per metre, the spread of texel density and
+  the parameters). Every face is drawn on both sides. The body under the cloth is hidden where the cloth lies within
+  3-4 cm of it.
+
+  How the cloth is placed: the headscarf's cap is a quad disk, cast from the head's centre onto the head and smoothed
+  at its ease. The shawl and apron hang like strings in vertical planes: over the shoulders, belly or thighs, then
+  straight down. The bib and straps lie taut, and the knots are small quad ellipsoids. After smoothing, every vertex is
+  kept at its ease, and faces that dip into the body are lifted. This is a rule-based drape, not a simulation, so the
+  only folds are the ones the knots and ends make.
+
+  Measured on three bodies: a child (age 0.2), a thin adult, and a heavy elder woman (gender 0, age 0.85, weight 0.8,
+  height 0.3).
+  - Inside the body, as made: 0 vertices.
+  - Inside the exported, skinned glb at rest: 0 vertices on every level, except 1 vertex at 0.9 mm on the child
+    headscarf's coarsest level.
+  - Head turned 40 degrees and both arms 30 degrees down: at most 1 vertex on any level, up to 3.1 mm.
+  - The elder's garments worn by the child and the thin adult through their binding: the same, at most 1 vertex, up to
+    4.6 mm.
+  - Texel density: the middle 90 % of the area lies within 0.76-1.16 of the intended density on a headscarf, 0.45-1.34
+    on a shawl (the cloth that bridges an A-pose arm and the chest stretches) and 0.99-1.01 on an apron.
+  - Time: a garment takes 7-13 s, mostly loading the character and binding.
+
+  Not done yet:
+  - Neither client has a panel or task for making garments.
+  - Both previews sample textures with the V wrap clamped, so a made garment's fabric may show stretched rows there
+    (not checked in either client). The glb is correct.
+  - Skinned cloth does not collide. The body-through-garment pose check (12 poses, LOD0) fails on aprons and shawls
+    in its `arms_up` pose: 104-303 body vertices on the aprons and 13-26 on the shawls, up to 30 mm. In this rig that
+    pose swings the arms down and in front of the body. A render of the elder's apron shows the hands in front of the
+    cloth, which the check cannot tell from skin through it, so part of the count may be that.
+  - The child's chin-tied headscarf fails the same check at rest: 147 head vertices, normals pointing up, 2-3 cm
+    above the knot under the chin. They read as the mouth's inside, not skin through the knot, but this is not
+    proven.
+  - Triangles per level of detail (LOD0-5): headscarf 4,340 / 2,081 / 969 / 439 / 193 / 89, shawl 3,084 / 1,512 / 704 /
+    312 / 134 / 65, apron with a bib 1,870 / 823 / 346 / 152 / 65 / 30 (the elder's).
 
 When worn, each item is pushed out of the body (opaque items), layered over the items under it (by its `layer`, or
 MakeHuman's `z_depth` when it has none: lower is closer to the skin; on equal depths the item listed later in the spec

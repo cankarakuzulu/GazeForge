@@ -82,6 +82,23 @@ open, with its last measurement, rather than left out.
   extension). Two items worn under one name (one sword on each hand) are two parts: the second and later take the
   first free suffix (`sword_2`), in their node names and spring joints too, and the sidecar row names it as
   `node_name`; a character without such names exports byte for byte as before.
+- **Garments made on the character (`wearable make`, `wearable.make`).** A headscarf (tied under the chin or at the
+  nape, over or behind the ears, with a knot and a point or two tails), a shawl (knotted or crossed at the chest) and an
+  apron (waist to knee, flared, with an optional bib) are shaped from the character's own body, head, face landmarks
+  and rig joints. They are quad cloth with fabric UVs in metres and a generated tiling texture with a normal map, and
+  are stored and bound like `wearable bind`, so any body can wear them, skinned from the body's weights. The manifest
+  records the fabric (`fabric`: tile size, UV units per metre, density spread, parameters). glb exports sample a made
+  garment's textures with repeat wrapping, a second sampler written only when such a garment is worn (other exports
+  are byte-identical: checked on a cape export, same sha256 as before). Measured on a child, a thin adult and a heavy elder woman (nine
+  garments, plus the elder's three worn by the other two through their binding):
+  - Cloth: all quads; 2,022-2,412 vertices per headscarf, 1,425-1,700 per shawl, 819-1,142 per apron.
+  - Inside the body: 0 vertices and 0 faces where each was made. In the exported, skinned glb at rest: 0 vertices on
+    every level, except 1 vertex at 0.9 mm on the child headscarf's coarsest level. Head turned 40 degrees and arms 30
+    degrees down: at most 1 vertex, up to 4.6 mm.
+  - Texel density: 90 % of the area lies within 0.45-1.34 of the intended density, and within 0.99-1.01 on aprons.
+  - Time: 7-13 s per garment.
+  - Open: the body-through-garment pose check fails in its `arms_up` pose on aprons and shawls, and at rest on the
+    child's chin-tied headscarf (details in the README). Neither client has a panel or task for this yet.
 - **A Skin panel in the browser.** Create a skin from the base's landmark table and a look, change the look and export
   size, add layers and presets, and edit a layer (live or baked, pattern, amount, second state, colour, seed, order,
   remove, clear its painted marks), each change an undo step; the head shows the skin in the lit render modes. The
