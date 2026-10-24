@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::time::Instant;
 
+use gf_core::eyerig as er;
 use gf_core::fit::{self, PerspectiveCamera, Point, PointGrid, Similarity};
 use gf_core::gates::{self, ShellLimits};
 use gf_io::dense as dio;
@@ -14,7 +15,12 @@ use crate::photo::{self, Base, STABLE_LANDMARKS, num, opt, read_json, write_json
 
 const FAR: f32 = f32::INFINITY;
 const FACE_OVAL: [usize; 36] = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109];
+const EYE_MARKS: [usize; 32] = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246, 263, 249, 390, 373, 374, 380, 381, 382, 362, 398, 384, 385, 386, 387, 388, 466];
+const BROW_MARKS: [usize; 20] = [46, 52, 53, 55, 63, 65, 66, 70, 105, 107, 276, 282, 283, 285, 293, 295, 296, 300, 334, 336];
+const NOSE_MARKS: [usize; 24] = [1, 2, 4, 5, 6, 19, 45, 48, 64, 94, 97, 98, 115, 168, 195, 197, 220, 275, 278, 294, 326, 327, 344, 440];
+const LIP_MARKS: [usize; 40] = [0, 13, 14, 17, 37, 39, 40, 61, 78, 80, 81, 82, 84, 87, 88, 91, 95, 146, 178, 181, 185, 191, 267, 269, 270, 291, 308, 310, 311, 312, 314, 317, 318, 321, 324, 375, 402, 405, 409, 415];
 const FOCAL_PER_WIDTH: f64 = 70.0 / 36.0;
+const DATA_SPARSITY: f64 = 0.002;
 const RADII_PX: [f64; 6] = [40.0, 28.0, 20.0, 14.0, 10.0, 8.0];
 
 struct Targets {
@@ -234,7 +240,7 @@ fn nominal_rotation(role: &str, side: &str) -> Option<[Point; 3]> {
     }
 }
 
-fn refine_pose(cam: &mut PerspectiveCamera, obs: &[(Point, Ob, f64)], iterations: usize, prior: Option<(&[Point; 3], f64)>) {
+fn refine_pose(cam: &mut PerspectiveCamera, obs: &[(Point, Ob, f64)], iterations: usize, prior: Option<(&[Point; 3], f64)>, lock_rotation: bool) {
     for _ in 0..iterations {
         let mut h = vec![0.0; 36];
         let mut g = vec![0.0; 6];
@@ -278,7 +284,13 @@ fn refine_pose(cam: &mut PerspectiveCamera, obs: &[(Point, Ob, f64)], iterations
             h[i * 6 + i] *= 1.0 + 1e-4;
             h[i * 6 + i] += 1e-12;
         }
-        let Some(step) = solve_dense(h, g.iter().map(|x| -x).collect(), 6) else { return };
+        let step = if lock_rotation {
+            let ht: Vec<f64> = (3..6).flat_map(|i| (3..6).map(move |k| (i, k))).map(|(i, k)| h[i * 6 + k]).collect();
+            solve_dense(ht, g[3..6].iter().map(|x| -x).collect(), 3).map(|s| vec![0.0, 0.0, 0.0, s[0], s[1], s[2]])
+        } else {
+            solve_dense(h, g.iter().map(|x| -x).collect(), 6)
+        };
+        let Some(step) = step else { return };
         let turn = rodrigues([step[0], step[1], step[2]]);
         cam.rotation = mat_mul(&turn, &cam.rotation);
         cam.translation = fit::add(cam.translation, [step[3], step[4], step[5]]);
@@ -521,6 +533,73 @@ fn visible_marks(view: &View, fr: &Frame, x: &[Point], normals: &[Point], lm: &B
         .collect()
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Penalty {
+    All,
+    Data,
+}
+
+impl Penalty {
+    fn parse(name: Option<&str>) -> Penalty {
+        if name == Some("data") { Penalty::Data } else { Penalty::All }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Penalty::All => "all",
+            Penalty::Data => "data",
+        }
+    }
+
+    fn default_sparsity(self) -> f64 {
+        match self {
+            Penalty::All => 0.0007,
+            Penalty::Data => DATA_SPARSITY,
+        }
+    }
+
+    fn scale(self, trace: f64, data_trace: f64) -> f64 {
+        match self {
+            Penalty::Data if data_trace > 0.0 => data_trace,
+            _ => trace,
+        }
+    }
+}
+
+fn fitted_marks(table: impl Iterator<Item = usize>, stable: bool) -> Vec<usize> {
+    if stable {
+        return STABLE_LANDMARKS.to_vec();
+    }
+    table.filter(|i| !FACE_OVAL.contains(i) && !(468..478).contains(i)).collect()
+}
+
+fn mark_region(i: usize) -> &'static str {
+    if EYE_MARKS.contains(&i) {
+        "eyes"
+    } else if BROW_MARKS.contains(&i) {
+        "brows"
+    } else if (468..478).contains(&i) {
+        "irises"
+    } else if NOSE_MARKS.contains(&i) {
+        "nose"
+    } else if LIP_MARKS.contains(&i) {
+        "mouth"
+    } else if FACE_OVAL.contains(&i) {
+        "oval"
+    } else {
+        "other"
+    }
+}
+
+fn marks_by_region(fr: &Frame, marks: &[(usize, usize, [f64; 2])]) -> Value {
+    let mut groups: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
+    for (i, v, u) in marks {
+        let q = fr.proj[*v];
+        groups.entry(mark_region(*i)).or_default().push((q[0] - u[0]).hypot(q[1] - u[1]));
+    }
+    Value::Object(groups.iter().map(|(k, d)| (k.to_string(), json!({"n": d.len(), "rms_px": rms(d)}))).collect())
+}
+
 fn rms(v: &[f64]) -> f64 {
     (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
 }
@@ -702,10 +781,13 @@ pub fn input() -> Value {
                     "prior_weight": {"type": "number", "minimum": 0}, "symmetry_weight": {"type": "number", "minimum": 0},
                     "ridge": {"type": "number", "minimum": 0},
                     "prior_scope": {"type": "string", "enum": ["unseen", "all"], "description": "where the stay-at-base term applies: vertices whose outline is not fitted, except the eyes (default), or every vertex"},
-                    "landmarks": {"type": "string", "enum": ["stable", "dense"], "description": "every landmark of the base table except the face oval (default) or the 30 stable landmarks"},
-                    "sparsity": {"type": "number", "minimum": 0, "description": "an L1 penalty on the weights, relative to the mean diagonal of the normal matrix (default 0.0007)"},
+                    "landmarks": {"type": "string", "enum": ["stable", "dense"], "description": "every landmark of the base table except the face oval and the irises (default) or the 30 stable landmarks"},
+                    "sparsity": {"type": "number", "minimum": 0, "description": "an L1 penalty on the weights, relative to the mean diagonal that penalty_scale names (default 0.0007; with penalty_scale data 0.002, which on nine reference pairs passed the fold check as often as 0.005-0.02 and the default, 3 of 9, with the lowest landmark error)"},
+                    "penalty_scale": {"type": "string", "enum": ["all", "data"], "description": "what ridge and sparsity are relative to: the mean diagonal of the whole normal matrix, where the symmetry term dominates (default), or of the photo terms alone (landmarks, outlines, shell), which lets targets with a small footprint such as the eyes' move"},
+                    "pose": {"type": "string", "enum": ["solved", "zero"], "description": "the front and profile cameras: turned within pose_prior_deg of straight (default), or held at zero rotation (straight front, true side view) with only their position solved, for photos known to be straight; photo.views levels a front photo's in-plane tilt either way; extra views are always solved"},
+                    "eyerig": {"type": "string", "description": "the eye rig that places the eyeballs when the base's landmark table is detected (default: the store's rig for the catalog)"},
                     "extra_landmark_weight": {"type": "number", "minimum": 0, "description": "landmark weight of an extra view relative to the front's (default 1)"},
-                    "pose_prior_deg": {"type": "number", "minimum": 0, "description": "how far the gated front and profile may turn from straight before it costs as much as every observation being 1 px off (default 3; 0 frees them)"},
+                    "pose_prior_deg": {"type": "number", "minimum": 0, "description": "with pose solved: how far the gated front and profile may turn from straight before it costs as much as every observation being 1 px off (default 3; 0 frees them)"},
                     "focal_px": {"type": "number", "exclusiveMinimum": 0, "description": "every photo's focal length in pixels (default 70/36 of the photo width: a 70 mm full-frame lens)"},
                     "outline_regions": {"type": "array", "items": {"type": "string", "enum": fit::REGIONS}, "description": "regions whose outline is fitted (default all but skull and neck: hair and clothing)"},
                     "leave_out": {"type": "string", "description": "a view name: fit without it, then solve its camera and report how well the fit predicts its outline and landmarks"},
@@ -737,17 +819,23 @@ pub fn fit_photos(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
         }
     }
     let mut base = photo::load_base(input)?;
-    let macros = match input.get("macros").filter(|m| !m.is_null()) {
+    let (macros, table_eyes) = match input.get("macros").filter(|m| !m.is_null()) {
         Some(_) => {
-            let (shaped, spec) = crate::designer::macro_shaped_dense(input)?;
+            let (shaped, spec, eyes) = crate::designer::macro_shaped_dense(input)?;
             base.dense.positions = shaped;
             base.tip = gates::nose_tip(&base.dense.positions);
-            spec.macros
+            (spec.macros, eyes)
         }
-        None => None,
+        None => (None, photo::find_rig(&base.store, text(input, "catalog"), opt(input, "eyerig")).and_then(|rig| er::helper_spheres(&rig, None))),
     };
-    photo::ensure_base_landmarks(input, &run, &base)?;
-    let table_source = if photo::landmarks_detected(&run) { "detected" } else if opt(input, "base_landmarks").is_some() { "given" } else { "run" };
+    photo::ensure_base_landmarks(input, &run, &base, table_eyes.as_ref().ok())?;
+    let detected = photo::landmarks_detected(&run);
+    let table_source = if detected.is_some() { "detected" } else if opt(input, "base_landmarks").is_some() { "given" } else { "run" };
+    let table_warning = match (detected, &table_eyes) {
+        (Some(false), Err(why)) => Some(format!("detected by the landmarker on a render of the base without eyeballs ({why}): the lid landmarks land on the wrong vertices; give the store an eye rig (store import-eyerig) or pass eyerig")),
+        (Some(false), Ok(_)) => Some("detected on a render of the base without eyeballs: the lid landmarks land on the wrong vertices".to_string()),
+        _ => None,
+    };
     let lm = photo::landmark_vertices(&run)?;
     let p = &base.dense.positions;
     let tris = &base.dense.triangles;
@@ -757,6 +845,7 @@ pub fn fit_photos(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     let load_seconds = started.elapsed().as_secs_f64();
     let leave_out = opt(input, "leave_out").map(str::to_string);
     let focal_fixed = input.get("focal_px").and_then(Value::as_f64);
+    let pose_zero = opt(input, "pose") == Some("zero");
     let region_names: Vec<String> = match input.get("outline_regions").and_then(Value::as_array) {
         Some(a) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
         None => fit::REGIONS.iter().filter(|r| **r != "skull" && **r != "neck").map(|r| r.to_string()).collect(),
@@ -827,8 +916,16 @@ pub fn fit_photos(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
             if used.len() < 8 {
                 return Err(ApiError::invalid(format!("view {name} has {} landmarks; 8 are needed to place its camera", used.len())));
             }
-            let (xs, us): (Vec<Point>, Vec<[f64; 2]>) = used.into_iter().unzip();
-            fit::fit_perspective_camera(&xs, &us, principal, Some(focal)).map_err(ApiError::invalid)?
+            match nominal_rotation(&role, "right").filter(|_| pose_zero) {
+                Some(rotation) => {
+                    let translation = translation_from_keys(rotation, focal, principal, &used).ok_or_else(|| ApiError::invalid(format!("view {name}: the landmarks do not place a straight camera")))?;
+                    PerspectiveCamera { focal, principal, rotation, translation }
+                }
+                None => {
+                    let (xs, us): (Vec<Point>, Vec<[f64; 2]>) = used.into_iter().unzip();
+                    fit::fit_perspective_camera(&xs, &us, principal, Some(focal)).map_err(ApiError::invalid)?
+                }
+            }
         };
         let grid = Grid2::new(&outline, 8.0);
         let left_out = leave_out.as_deref() == Some(name.as_str());
@@ -846,9 +943,10 @@ pub fn fit_photos(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
 
     let (wl, wo) = (num(input, "landmark_weight", 1.0), num(input, "outline_weight", 1.0));
     let (wprior, wsym, ridge) = (num(input, "prior_weight", 0.1), num(input, "symmetry_weight", 0.05), num(input, "ridge", 1e-3));
-    let (pose_sigma, sparsity, extra_lm) = (num(input, "pose_prior_deg", 3.0), num(input, "sparsity", 0.0007), num(input, "extra_landmark_weight", 1.0));
+    let penalty = Penalty::parse(opt(input, "penalty_scale"));
+    let (pose_sigma, sparsity, extra_lm) = (num(input, "pose_prior_deg", 3.0), num(input, "sparsity", penalty.default_sparsity()), num(input, "extra_landmark_weight", 1.0));
     let rounds = input.get("rounds").and_then(Value::as_u64).unwrap_or(10) as usize;
-    let mark_set: Vec<usize> = if opt(input, "landmarks") != Some("stable") { lm.keys().copied().filter(|i| !FACE_OVAL.contains(i)).collect() } else { STABLE_LANDMARKS.to_vec() };
+    let mark_set = fitted_marks(lm.keys().copied(), opt(input, "landmarks") == Some("stable"));
     let index: HashMap<&str, usize> = targets.ids.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
     let sym_pairs: Vec<(usize, usize)> = targets.ids.iter().enumerate().filter_map(|(i, k)| index.get(k.replacen("/l-", "/r-", 1).as_str()).filter(|&&j| j != i).map(|&j| (i, j))).collect();
     let prior_everywhere = opt(input, "prior_scope") == Some("all");
@@ -887,7 +985,7 @@ pub fn fit_photos(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
             obs.extend(marks.iter().map(|(_, v, u)| (x[*v], Ob::Mark(*u), wl / n_l)));
             let total: f64 = obs.iter().map(|o| o.2).sum();
             let prior_of = view.nominal.as_ref().filter(|_| pose_sigma > 0.0).map(|r| (r, total / pose_sigma.to_radians().powi(2)));
-            refine_pose(&mut view.cam, &obs, 12, prior_of);
+            refine_pose(&mut view.cam, &obs, 12, prior_of, pose_zero && view.nominal.is_some());
             fr = frame(&view.cam, &x, tris, view.size);
             if round == 0
                 && !view.left_out
@@ -903,6 +1001,8 @@ pub fn fit_photos(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
             let rim = fr.rim(&allowed);
             let (matched, rim_total) = match_outline(view, &fr, &rim, if last { RADII_PX[RADII_PX.len() - 1] } else { radius });
             let marks = visible_marks(view, &fr, &x, &normals, &lm, &mark_set);
+            let unfitted: Vec<usize> = lm.keys().copied().filter(|i| !mark_set.contains(i)).collect();
+            let unfitted_marks = visible_marks(view, &fr, &x, &normals, &lm, &unfitted);
             let outline_mm: Vec<f64> = matched.iter().map(|m| m.residual_px / view.cam.pixels_per_metre(x[m.vertex]) * 1000.0).collect();
             let mark_px: Vec<f64> = marks.iter().map(|(_, v, u)| {
                 let q = fr.proj[*v];
@@ -916,6 +1016,7 @@ pub fn fit_photos(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
                                   "outline_p95_mm": p95(&outline_mm), "landmarks": marks.len(), "landmark_rms_px": (!marks.is_empty()).then(|| rms(&mark_px)),
                                   "landmark_rms_per_mille_face": face_px.filter(|_| !marks.is_empty()).map(|f| rms(&mark_px) / f * 1000.0),
                                   "landmark_max_px": mark_px.iter().copied().fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.max(b)))),
+                                  "landmark_rms_px_by_region": marks_by_region(&fr, &marks), "unfitted_landmark_rms_px_by_region": marks_by_region(&fr, &unfitted_marks),
                                   "left_out": view.left_out, "camera": if last { camera_json(&view.cam) } else { Value::Null }}));
             if last || view.left_out || round == 0 {
                 continue;
@@ -977,11 +1078,12 @@ pub fn fit_photos(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
             acc.add(&[(*i, 1.0), (*j, -1.0)], 0.0, sw);
         }
         let trace: f64 = (0..t).map(|i| acc.gram[i * t + i]).sum::<f64>() / t as f64;
-        scales.push(json!({"round": round, "data": data_trace, "prior": prior_trace, "symmetry": 2.0 * sw * sym_pairs.len() as f64 / t as f64, "used": trace}));
+        let scale = penalty.scale(trace, data_trace);
+        scales.push(json!({"round": round, "data": data_trace, "prior": prior_trace, "symmetry": 2.0 * sw * sym_pairs.len() as f64 / t as f64, "used": trace, "penalty_scale": scale}));
         for i in 0..t {
-            acc.gram[i * t + i] += ridge * trace;
+            acc.gram[i * t + i] += ridge * scale;
         }
-        let rhs: Vec<f64> = acc.rhs.iter().map(|r| r - sparsity * trace).collect();
+        let rhs: Vec<f64> = acc.rhs.iter().map(|r| r - sparsity * scale).collect();
         w = fit::bounded_least_squares(&acc.gram, &rhs, 0.0, 1.0, &w, 3000);
     }
     let x = targets.evaluate(p, &w);
@@ -1005,11 +1107,12 @@ pub fn fit_photos(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
         "weights_in_bounds": w.iter().all(|x| (0.0..=1.0).contains(x)), "weight_min": w.iter().copied().fold(f64::INFINITY, f64::min),
         "weight_max": w.iter().copied().fold(f64::NEG_INFINITY, f64::max), "weights": weights,
         "views": per_view, "cameras": cameras, "dropped_views": dropped, "leave_out": leave_out, "outline_regions": region_names, "macros": macros,
-        "term_weights": {"landmarks": wl, "outline": wo, "prior": wprior, "symmetry": wsym, "ridge": ridge, "rounds": rounds, "pose_prior_deg": pose_sigma, "sparsity": sparsity, "extra_landmark_weight": extra_lm},
+        "term_weights": {"landmarks": wl, "outline": wo, "prior": wprior, "symmetry": wsym, "ridge": ridge, "rounds": rounds, "pose_prior_deg": pose_sigma, "sparsity": sparsity, "extra_landmark_weight": extra_lm,
+                         "penalty_scale": penalty.name(), "pose": if pose_zero { "zero" } else { "solved" }},
         "samples": {"prior": prior_rows.len(), "symmetry_pairs": sym_pairs.len()},
         "shell_gate": shell, "rounds": log, "term_scales": scales, "load_seconds": load_seconds, "seconds": started.elapsed().as_secs_f64(),
         "fitted": run.join("fitted_dense.npy").display().to_string(),
-        "base_landmarks": {"source": table_source, "warning": (table_source == "detected").then_some("detected by the landmarker on a render of the eyeless base: several mm off at the lids and the chin; a table detected on the base with eyes (base_landmarks) fits better")}
+        "base_landmarks": {"source": table_source, "eyes": detected, "eye_spheres": table_eyes.as_ref().ok().map(|s| json!({"left": s.left, "right": s.right})), "warning": table_warning}
     });
     if let Some(st) = &surface {
         report["shell"] = shell_report(st, &x);
@@ -1028,7 +1131,8 @@ pub fn views_input() -> Value {
                 "name": {"type": "string", "minLength": 1}, "path": {"type": "string", "minLength": 1},
                 "role": {"type": "string", "enum": ["front", "profile", "extra"]}, "side": {"type": "string", "enum": ["right", "left"]}},
                 "required": ["name", "path", "role"], "additionalProperties": false}},
-            "thresholds": {"type": "object", "description": "overrides of the reference-photo gate's limits (extra views use its quality limits)"}
+            "thresholds": {"type": "object", "description": "overrides of the reference-photo gate's limits (extra views use its quality limits)"},
+            "level": {"type": "boolean", "description": "rotate a front photo whose eye line tilts until it is level, so the fit's straight front camera sees no roll (default true); a profile's pitch is measured, not levelled"}
         })),
         &["run", "photos"],
     )
@@ -1039,6 +1143,9 @@ pub fn views(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     let mut args = json!({"photos": input["photos"].clone()});
     if let Some(t) = input.get("thresholds") {
         args["thresholds"] = t.clone();
+    }
+    if let Some(l) = input.get("level") {
+        args["level"] = l.clone();
     }
     photo::worker(input, "photo_views.py", "views", args, &run)
 }
@@ -1116,6 +1223,9 @@ pub fn from_photos(ctx: &Ctx, input: &Value) -> Result<Value, ApiError> {
     }
     let mut views_in = tools.clone();
     views_in["photos"] = json!(photos);
+    if let Some(l) = input.get("level") {
+        views_in["level"] = l.clone();
+    }
     let t0 = Instant::now();
     let viewed = step("1 photo.views", views(ctx, &views_in), t0)?;
     let mut dense_shell = Value::Null;
@@ -1251,7 +1361,7 @@ mod tests {
         let truth = PerspectiveCamera { focal: 2400.0, principal: [600.0, 600.0], rotation: mat_mul(&rodrigues([0.02, -0.04, 0.01]), &n), translation: [0.004, -0.002, 0.8] };
         let obs: Vec<(Point, Ob, f64)> = grid_points().into_iter().map(|x| (x, Ob::Mark(truth.project(x)), 1.0)).collect();
         let mut cam = PerspectiveCamera { focal: 2400.0, principal: [600.0, 600.0], rotation: n, translation: [0.0, 0.0, 0.85] };
-        refine_pose(&mut cam, &obs, 30, None);
+        refine_pose(&mut cam, &obs, 30, None, false);
         for (x, _, _) in &obs {
             let (a, b) = (cam.project(*x), truth.project(*x));
             assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6);
@@ -1265,16 +1375,70 @@ mod tests {
         let n = nominal_rotation("profile", "right").unwrap();
         let mut cam = PerspectiveCamera { focal: 2400.0, principal: [600.0, 600.0], rotation: n, translation: [0.0, 0.0, 0.85] };
         let obs: Vec<(Point, Ob, f64)> = vec![([0.0, 0.0, 0.0], Ob::Mark([600.0, 600.0]), 1.0), ([0.0, 0.0, 0.05], Ob::Mark([600.0, 458.8]), 1.0)];
-        refine_pose(&mut cam, &obs, 20, Some((&n, 1e9)));
+        refine_pose(&mut cam, &obs, 20, Some((&n, 1e9)), false);
         assert!(fit::norm(rotation_error(&cam.rotation, &n)) < 1e-4);
+    }
+
+    #[test]
+    fn a_locked_rotation_solves_the_position_and_keeps_the_camera_straight() {
+        let n = nominal_rotation("front", "right").unwrap();
+        let truth = PerspectiveCamera { focal: 2400.0, principal: [600.0, 600.0], rotation: n, translation: [0.004, -0.002, 0.8] };
+        let obs: Vec<(Point, Ob, f64)> = grid_points().into_iter().map(|x| (x, Ob::Mark(truth.project(x)), 1.0)).collect();
+        let mut cam = PerspectiveCamera { focal: 2400.0, principal: [600.0, 600.0], rotation: n, translation: [0.0, 0.0, 0.85] };
+        refine_pose(&mut cam, &obs, 30, None, true);
+        assert!(fit::norm(fit::sub(cam.translation, truth.translation)) < 1e-9, "{:?}", cam.translation);
+        let turned = PerspectiveCamera { rotation: mat_mul(&rodrigues([0.02, -0.04, 0.01]), &n), ..truth.clone() };
+        let obs: Vec<(Point, Ob, f64)> = grid_points().into_iter().map(|x| (x, Ob::Mark(turned.project(x)), 1.0)).collect();
+        refine_pose(&mut cam, &obs, 30, None, true);
+        assert_eq!(cam.rotation, n, "a turned photo does not turn a locked camera");
+        let mut free = cam.clone();
+        refine_pose(&mut free, &obs, 30, None, false);
+        assert!(fit::norm(rotation_error(&free.rotation, &turned.rotation)) < 1e-8, "unlocked, the same observations turn it");
+    }
+
+    #[test]
+    fn the_fitted_landmarks_leave_out_the_oval_and_the_irises() {
+        let marks = fitted_marks(0..478, false);
+        assert!(marks.iter().all(|i| !(468..478).contains(i) && !FACE_OVAL.contains(i)));
+        assert!(marks.contains(&159) && marks.contains(&145) && marks.contains(&1));
+        assert_eq!(marks.len(), 478 - 36 - 10);
+        assert_eq!(fitted_marks(0..478, true), STABLE_LANDMARKS.to_vec());
+    }
+
+    #[test]
+    fn the_data_penalty_scale_ignores_the_symmetry_term() {
+        let (data, with_symmetry) = (2.0e-5, 3.7e-4);
+        assert_eq!(Penalty::parse(None).scale(with_symmetry, data), with_symmetry);
+        assert_eq!(Penalty::parse(Some("all")).scale(with_symmetry, data), with_symmetry);
+        assert_eq!(Penalty::parse(Some("data")).scale(with_symmetry, data), data);
+        assert_eq!(Penalty::parse(Some("data")).scale(with_symmetry, 0.0), with_symmetry, "no photo data falls back to the whole diagonal");
+    }
+
+    #[test]
+    fn a_table_detected_without_eyes_is_detected_again_once_eyes_can_be_placed() {
+        let dir = std::env::temp_dir().join(format!("gf_table_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (table, marker) = (dir.join("base_landmarks.json"), dir.join("base_landmarks.detected"));
+        assert!(!photo::table_is_current(&dir, false));
+        std::fs::write(&table, r#"{"vertices": {}}"#).unwrap();
+        assert!(photo::table_is_current(&dir, true), "a given table (no marker) is kept");
+        std::fs::write(&marker, r#"{"by": "photo_worker.py base"}"#).unwrap();
+        assert!(!photo::table_is_current(&dir, true), "an eyeless detection is redone when eyes can be placed");
+        assert!(photo::table_is_current(&dir, false), "and kept when they cannot");
+        std::fs::write(&marker, r#"{"by": "photo_worker.py base", "eyes": true}"#).unwrap();
+        assert!(photo::table_is_current(&dir, true));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn inputs_refuse_unknown_keys() {
         assert_eq!(input().get("additionalProperties"), Some(&Value::Bool(false)));
-        let ok = crate::schema::validate(&input(), &json!({"run": "r", "store": "s", "pack": "p", "catalog": "c", "landmarks": "dense", "leave_out": "front"}));
+        let ok = crate::schema::validate(&input(), &json!({"run": "r", "store": "s", "pack": "p", "catalog": "c", "landmarks": "dense", "leave_out": "front",
+                                                          "pose": "zero", "penalty_scale": "data", "eyerig": "sha256:00"}));
         assert!(ok.is_empty(), "{ok:?}");
         assert!(!crate::schema::validate(&input(), &json!({"run": "r", "store": "s", "pack": "p", "catalog": "c", "surface_weight": 1})).is_empty());
+        assert!(!crate::schema::validate(&input(), &json!({"run": "r", "store": "s", "pack": "p", "catalog": "c", "pose": "free"})).is_empty());
+        assert!(!crate::schema::validate(&input(), &json!({"run": "r", "store": "s", "pack": "p", "catalog": "c", "penalty_scale": "trace"})).is_empty());
         let shell = json!({"run": "r", "store": "s", "pack": "p", "catalog": "c", "shell": "d", "shell_weight": 3, "shell_tolerance_mm": 2, "shell_regions": ["nose"]});
         assert!(crate::schema::validate(&input(), &shell).is_empty());
         assert!(!crate::schema::validate(&input(), &json!({"run": "r", "store": "s", "pack": "p", "catalog": "c", "shell_regions": ["face"]})).is_empty());

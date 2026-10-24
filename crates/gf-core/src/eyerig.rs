@@ -247,6 +247,24 @@ pub fn eye_transform(helper_base: &[Point], helper_delta: &[Point], frame: &EyeF
     Ok(Some(adjustment(frame, adjust).then(&follow)))
 }
 
+pub fn helper_spheres(rig: &EyeRigManifest, delta: Option<&Sides<Vec<Point>>>) -> Result<Sides<(Point, f64)>, String> {
+    let one = |base: &[Point], d: Option<&Vec<Point>>| -> Result<(Point, f64), String> {
+        if base.is_empty() {
+            return Err("the eye rig has a side without helper vertices".into());
+        }
+        let n = base.len() as f64;
+        let centre = scale(base.iter().fold([0.0; 3], |a, p| add(a, *p)), 1.0 / n);
+        let radius = base.iter().map(|p| norm(sub(*p, centre))).sum::<f64>() / n;
+        let zero = vec![[0.0; 3]; base.len()];
+        let d = d.filter(|d| d.len() == base.len()).unwrap_or(&zero);
+        Ok(match eye_transform(base, d, &eye_frame(centre, [0.0, -1.0, 0.0]), &EyeAdjust::default())? {
+            Some(t) => (t.apply(centre), radius * t.scale),
+            None => (centre, radius),
+        })
+    };
+    Ok(Sides { left: one(&rig.helpers.left, delta.map(|d| &d.left))?, right: one(&rig.helpers.right, delta.map(|d| &d.right))? })
+}
+
 pub struct MacroTrace {
     pub changes: Vec<(String, f64)>,
     pub coef: [f64; 7],
@@ -380,6 +398,24 @@ mod tests {
         let adj = EyeAdjust { offset_mm: [0.0, 2.0, 0.0], ..EyeAdjust::default() };
         let t = eye_transform(&ring(c), &vec![[0.0, 0.0, 0.006]; 12], &f, &adj).unwrap().unwrap();
         assert!(norm(sub(t.apply(c), add(c, [0.0, 0.0, 0.008]))) < 1e-12);
+    }
+
+    #[test]
+    fn helper_spheres_sit_on_the_helpers_and_follow_their_motion() {
+        let (cl, cr) = ([0.03, -0.10, 1.50], [-0.03, -0.10, 1.50]);
+        let reg = Registration { shift_m: [0.0; 3], skin_vertices: 0, skin_p50_mm: 0.0, skin_p95_mm: 0.0, macro_mode: None, macro_files_applied: 0, macro_files_missing: Vec::new() };
+        let rig = EyeRigManifest { format: FORMAT.into(), catalog: "c".into(), source: String::new(), axes: String::new(), registration: reg,
+                                   helpers: Sides { left: ring(cl), right: ring(cr) }, targets: BTreeMap::new(), missing: Vec::new() };
+        let still = helper_spheres(&rig, None).unwrap();
+        let mean = |r: &[Point]| scale(r.iter().fold([0.0; 3], |a, p| add(a, *p)), 1.0 / r.len() as f64);
+        let m = mean(&ring(cl));
+        let radius = ring(cl).iter().map(|p| norm(sub(*p, m))).sum::<f64>() / 12.0;
+        assert!(norm(sub(still.left.0, m)) < 1e-12 && (still.left.1 - radius).abs() < 1e-12, "{:?}", still.left);
+        assert!(still.right.0[0] < 0.0 && still.left.0[0] > 0.0);
+        let delta = Sides { left: ring(cl).iter().map(|p| scale(sub(*p, m), 0.1)).collect(), right: vec![[0.0, 0.0, 0.004]; 12] };
+        let moved = helper_spheres(&rig, Some(&delta)).unwrap();
+        assert!(norm(sub(moved.left.0, m)) < 1e-9 && (moved.left.1 - 1.1 * radius).abs() < 1e-9, "a uniform growth grows the sphere: {:?}", moved.left);
+        assert!(norm(sub(moved.right.0, add(mean(&ring(cr)), [0.0, 0.0, 0.004]))) < 1e-12, "a translation moves it: {:?}", moved.right);
     }
 
     #[test]

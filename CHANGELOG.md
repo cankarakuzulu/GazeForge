@@ -8,6 +8,20 @@ open, with its last measurement, rather than left out.
 
 ### Added
 
+- **Photo fit: a level front, per-region landmark error, and two opt-in fit modes.** `photo.views` (and
+  `character.from_photos`, `level`) rotates a front photo whose eye line tilts until it is level, and every later stage
+  reads the levelled image (measured: eye-line tilts of -1.0 and -1.3 deg left 0.11 and 0.05 deg). A profile's pitch is
+  measured, not levelled: its silhouette estimator read -4.5, -5.1 and -3.1 deg on one profile turned by -3, 0 and +2 deg.
+  `fit.photos` reports every round's landmark rms per region (eyes, brows, nose, mouth, other) and the unfitted oval's.
+  `pose: "zero"` holds the front and profile cameras exactly straight and solves only their position; it is not the
+  default: on 74 generated reference pairs the gate's pose checks read front yaw up to 6.1 deg and profile pitch -3.6 deg
+  on average, and on ten of them holding the photos straight made the final landmark error worse on 7 of 10 and passed the fold check on
+  4 of 10, like the 3 deg prior. `penalty_scale: "data"` makes the ridge and the L1 penalty relative to the photo terms
+  alone instead of the whole normal matrix, where the symmetry term was 94 % of the mean diagonal on the fit measured and
+  held every eye target's gradient under the L1 threshold (sparsity then defaults to 0.002); on nine reference pairs it lowered the
+  final landmark error from 6.9-12.3 px to 4.9-9.4 px with 36-63 targets instead of 7-24, and passed the fold check as
+  often (3 of 9). It is off by default until its faces are judged.
+
 - **Straps and belts made on the character (`wearable make --kind strap`).** A bag strap over the left or right
   shoulder to the other hip, two crossed over the chest (`--route both`, the second a layer above the first), or a belt
   round the waist (`--route belt`); `--width-mm` and `--hip` (where a shoulder strap meets the far hip). Pulled taut
@@ -499,6 +513,18 @@ open, with its last measurement, rather than left out.
 
 ### Fixed
 
+- **The photo fit's base landmark table is detected with the eyes in.** `fit.photos` detected the base's landmark table
+  on a render of the base without eyeballs, where the landmarker reads the empty sockets as closed lids: on one table
+  the upper-lid landmarks (159, 386) sat on the back of the socket, 17.6 mm behind the eye's centre, and on the shipped
+  one (`gf_core::base_landmarks`) the upper-lid point sat 1.2 mm above the lower one. No eye target can fix a landmark on
+  the wrong vertex: with the fit's regularisation removed, the eye landmarks stayed 7.2 px off with 50 eye targets in
+  use, against 2.2 px with a table detected on renders with eyes. The base is now rendered with the store's eye rig placing
+  MakeHuman's helper eyeballs (following the head's macros), painted with a sclera, an iris and a pupil; a landmark on
+  an eye is lifted to the nearest skin, and the irises (468-477, on the eyeball, not the head) are left out of the table
+  and of the fit. A run's table detected without eyes is detected again once a rig is there. Measured on the base: 0 of
+  32 eye-contour landmarks behind the eyeball (6 before), the upper lids 0.3 mm from the lid margin. Without an eye rig
+  (or with an `eyerig` that does not load) the table is detected without eyes as before, and `base_landmarks.warning`
+  says why.
 - **A body with shorter legs floated above the ground.** The character is placed in the world by the macros, which
   know the height slider but not the body's own regional targets and compounds; shortening the legs (`leg_length`
   -1) lifted the feet. The body is now shaped once more with the macros alone, and the whole character (body and

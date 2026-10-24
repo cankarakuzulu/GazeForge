@@ -4,6 +4,7 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use gf_core::character::{FORMAT, Spec, SpecBase};
+use gf_core::eyerig::{EyeRigManifest, Sides};
 use gf_core::fit::{self, Adjacency, OrthoCamera, Point, PointGrid, Similarity2};
 use gf_core::gates::{self, ShellLimits};
 use gf_io::character as ch;
@@ -223,20 +224,46 @@ pub(crate) fn load_base(input: &Value) -> Result<Base, ApiError> {
     Ok(Base { store, dense, quads, tip })
 }
 
-pub(crate) fn ensure_base_landmarks(input: &Value, run: &Path, base: &Base) -> Result<(), ApiError> {
-    if run.join("base_landmarks.json").is_file() {
+pub(crate) type TableEyes = Result<Sides<(Point, f64)>, String>;
+
+pub(crate) fn find_rig(store: &Store, catalog: &str, given: Option<&str>) -> Result<EyeRigManifest, String> {
+    let reference = match given {
+        Some(r) => r.to_string(),
+        None => store.find_eyerig(catalog)?.ok_or_else(|| format!("the store has no eye rig for catalog {catalog}"))?,
+    };
+    let rig = store.load_eyerig(&reference)?;
+    if rig.catalog != catalog {
+        return Err(format!("eye rig {reference} belongs to catalog {}, not {catalog}", rig.catalog));
+    }
+    Ok(rig)
+}
+
+pub(crate) fn table_is_current(run: &Path, eyes: bool) -> bool {
+    if !run.join("base_landmarks.json").is_file() {
+        return false;
+    }
+    match std::fs::read_to_string(run.join("base_landmarks.detected")) {
+        Err(_) => true,
+        Ok(body) => !eyes || serde_json::from_str::<Value>(&body).is_ok_and(|m| m["eyes"] == json!(true)),
+    }
+}
+
+pub(crate) fn ensure_base_landmarks(input: &Value, run: &Path, base: &Base, eyes: Option<&Sides<(Point, f64)>>) -> Result<(), ApiError> {
+    if table_is_current(run, eyes.is_some()) {
         return Ok(());
     }
     let p = &base.dense.positions;
     let normals = gates::vertex_normals(p, &base.quads);
     dio::write_points(&run.join("base_positions.npy"), p).map_err(ApiError::internal)?;
     dio::write_points(&run.join("base_normals.npy"), &normals).map_err(ApiError::internal)?;
-    worker(input, "photo_worker.py", "base", json!({}), run)?;
-    write_json(&run.join("base_landmarks.detected"), &json!({"by": "photo_worker.py base"}))
+    let spheres: Vec<Value> = eyes.map(|s| [s.left, s.right].iter().map(|(c, r)| json!({"centre": c, "radius": r, "gaze": [0.0, -1.0, 0.0]})).collect()).unwrap_or_default();
+    worker(input, "photo_worker.py", "base", json!({"eyes": spheres}), run)?;
+    write_json(&run.join("base_landmarks.detected"), &json!({"by": "photo_worker.py base", "eyes": eyes.is_some()}))
 }
 
-pub(crate) fn landmarks_detected(run: &Path) -> bool {
-    run.join("base_landmarks.detected").is_file()
+pub(crate) fn landmarks_detected(run: &Path) -> Option<bool> {
+    let body = std::fs::read_to_string(run.join("base_landmarks.detected")).ok()?;
+    Some(serde_json::from_str::<Value>(&body).is_ok_and(|m| m["eyes"] == json!(true)))
 }
 
 pub(crate) fn landmark_vertices(run: &Path) -> Result<BTreeMap<usize, usize>, ApiError> {
@@ -282,7 +309,7 @@ pub fn register(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
             let _ = std::fs::remove_file(run.join("base_landmarks.detected"));
         }
     }
-    ensure_base_landmarks(input, &run, &base)?;
+    ensure_base_landmarks(input, &run, &base, None)?;
     let base_lm = landmark_vertices(&run)?;
     let shell_lm = read_json(&run.join("shell_landmarks.json"))?;
     let mut src = Vec::new();
@@ -1107,7 +1134,8 @@ pub fn from_photos_input() -> Value {
                 "fit": {"type": "string", "enum": ["photos", "mesh"], "description": "fit the targets directly to the photos (default: landmarks and outlines of every photo through solved cameras) or to a generated mesh (stages 2-5)"},
                 "other_profile": {"type": "string", "minLength": 1, "description": "direct fit only: a profile photo of the other side (left when profile_side is right); optional like the extras"},
                 "extras": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string", "minLength": 1}, "path": {"type": "string", "minLength": 1}}, "required": ["path"], "additionalProperties": false}, "description": "any number of extra views (three-quarters, slightly up or down): each is checked for quality and its pose is solved; one that fails its checks is dropped with a warning in the report (the front and the profile still gate strictly)"},
-                "fit_options": {"type": "object", "description": "fit.photos options (weights, rounds, focal_px, outline_regions, landmarks, prior_scope)"},
+                "fit_options": {"type": "object", "description": "fit.photos options (weights, rounds, focal_px, outline_regions, landmarks, prior_scope, pose, penalty_scale)"},
+                "level": {"type": "boolean", "description": "direct fit only: photo.views levels a tilted front photo before the fit (default true)"},
                 "macros": {"type": "object", "description": "direct fit only: the head macros ({sliders, mode, head_scale}) the targets are fitted on top of; the spec and glb keep them (needs macro)"},
                 "macro": {"type": "string", "description": "the macro definition file (macro.json); export-glb gets it too"},
                 "body": {"type": "object", "description": "direct fit only: the character's body; with macros the head is shaped as it is on that body, and the spec keeps it"},
