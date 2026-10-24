@@ -33,7 +33,10 @@ At the root of the document, under `extensions.GAZEFORGE_lod`; listed in `extens
 ```
 
 - `parts` - every group of mesh nodes named `<part>_LOD<k>`; `nodes[k]` is the node index of level k. A part has no
-  gap in its levels. A part with fewer levels than the ladder (MakeHuman's genitals stop where the body gets too
+  gap in its levels. A worn item's part is its name (characters other than ASCII letters and digits become `_`); two
+  items worn under the same name (one sword on each hand) are two parts, the second and later named `<name>_2`,
+  `<name>_3`, ... (the first suffix no other item has), and so are their nodes, so node names stay unique. An item
+  named like the head, body or genitals parts takes a suffix the same way. A part with fewer levels than the ladder (MakeHuman's genitals stop where the body gets too
   coarse) has no mesh beyond its last level: it is drawn up to the next level's distance and not after. Mesh nodes
   without levels (the eyes) are not listed and are always drawn.
 - `screen_sizes` - one per level of the ladder, level 0 first (always 1.0, never used as a switch): the screen size at
@@ -57,6 +60,7 @@ The addon `clients/godot-addon/addons/gazeforge` turns the extension into `visib
 level node, with a margin of 5 percent of each switch distance on both sides (`gazeforge/lod/margin`; with the fade
 off, Godot's default, the margin is hysteresis: walking out, a level switches at `switch_m * 1.05`, walking back at
 `switch_m * 0.95`, and never two at once). Godot measures a node's distance from the centre of its AABB, which differs
-by millimetres between levels, so every level node gets the same `custom_aabb`: the `bounds` box grown by a quarter of
-its longest side. It also turns off Godot's own generated mesh LODs for the file (import option
+by millimetres between levels, so every level node gets the same `custom_aabb`, centred on `bounds.centre`. Godot also
+culls by that box, so it reaches 1.25 times the character's height (`bounds`' y extent) each way on every axis
+(`gazeforge/lod/bounds_reach`): any pose a clip reaches from the character's root stays inside it. It also turns off Godot's own generated mesh LODs for the file (import option
 `meshes/generate_lods`), which would decimate the levels again.

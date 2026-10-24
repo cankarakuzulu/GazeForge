@@ -87,12 +87,15 @@ godot --headless --fixed-fps 60 --path clients/godot-addon --script res://tests/
 ```
 
 It passes when there is one setting per chain with the right root and end bones, one capsule per collider sitting on
-its collider (within 1 mm), the chains swing when the head turns with the simulator on and follow it rigidly with it
-off, and the capsules hold the chains out of the body: with them removed the joints go deeper than with them. A `res://`
-path tests the editor import instead (copy the glb into the project and run `godot --headless --import` first); it
-expects the original bone names, so it needs a project with this plugin enabled instead of GazeForge (the test project
-enables GazeForge, whose editor import renames the bones: use `tests/character_test.gd` there).
-`--fixed-fps 60` makes the run deterministic. Joints within 3 cm of their chain's root are left out of the depth (their
+its collider (within 1 mm), each setting's radius the spring's hit radius scaled from the file's frame to the world,
+the chains swing when the head turns with the simulator on and follow it rigidly with it off, and the capsules hold the
+chains out of the body: with them removed the joints go deeper than with them. A path outside the project is loaded at
+run time through the GazeForge runtime, and with the word `standalone` after the report through this extension alone;
+a `res://` path tests the editor import (copy the glb into the project and run `godot --headless --import` first). On
+the GazeForge paths the bones carry the humanoid names and the rest is re-posed with the character's scale in the
+bones, so the test finds a collider's bone through the file's `GAZEFORGE_humanoid` table and draws every reference
+through the skin's bind poses at the rest (on a rest left as the file has it, that is the file's own frame).
+`tests/run_gates.sh` runs it on all three. `--fixed-fps 60` makes the run deterministic. Joints within 3 cm of their chain's root are left out of the depth (their
 root drags them in when it enters a capsule); the report keeps their depth too.
 
 `tests/cloth_test.gd` checks a character with a cloth item the same way:
@@ -102,10 +105,12 @@ godot --headless --fixed-fps 60 --path clients/godot-addon --script res://tests/
 ```
 
 It passes when each cloth item became a `GazeForgeCloth` pinning exactly the vertices with `_PIN` >= 0.5, the pinned
-points sit on their vertices at rest (1 mm) and on their skinned positions while the spine bends (1 mm), the free cloth
+points sit at rest where the hidden original item's own skin draws their vertices at the skeleton's rest (1 mm; on a
+rest left as the file has it that is the raw vertex) and on their skinned positions while the spine bends (1 mm), the
+spine found by its file name or its humanoid name, the free cloth
 stays finite and within 0.5 m of rest, and with the capsule bodies the free cloth reaches less than half as deep into
 the body as with them removed (cloth within 10 cm of a pin is left out: the pins hold it). Bends ramp over half a
-second; a bend in one frame teleports the capsules through the cloth.
+second; a bend in one frame teleports the capsules through the cloth. The paths are those of `physics_test.gd`.
 
 `tests/cloth_render.gd` renders the same character (Forward+, a window, no `--headless`) at rest and bent, for an eye:
 a gate cannot see a cape that is culled from behind, which is how the double-sided material above was found.

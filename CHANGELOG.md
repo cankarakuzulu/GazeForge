@@ -63,14 +63,25 @@ open, with its last measurement, rather than left out.
   bones within 0.0003 mm (against an editor import with its key optimizer off); 46 clips of
   Quaternius' Universal Animation Library (CC0, T-pose rig) played through Godot's retargeting put hands and feet in
   the clips' directions within 1.6 degrees on average, 3.9 at the 95th percentile, 7.1 at worst (36 degrees mean
-  without fix silhouette, 43 with a left/right swapped map). Gates: `tests/lod_test.gd`, `tests/character_test.gd`
-  (fails on every capsule when the colliders are looked up by their original bone names), `tests/rest_parity_test.gd`,
-  `tests/retarget_test.gd`.
+  without fix silhouette, 43 with a left/right swapped map). Godot's rest fixer drops the `Character` node's
+  translation (the figure stood 11.5 cm forward and 1.3 cm up); the addon puts it back on the top bones on both paths,
+  so the hips stand where the file stands them (0.00 mm; every bone 0.00 mm with fix silhouette off) and the motion
+  scale is their height above the file's origin. The levels' shared `custom_aabb` is also Godot's culling box, so it
+  is a cube reaching 1.25 character heights each way from the character's centre (`gazeforge/lod/bounds_reach`):
+  over the library's 46 clips no bone or coarse-level vertex leaves it (furthest 0.98 heights, `Death01`; the grown
+  bounding box before let `Death01`, `Swim_Fwd`, `Roll` and `Push` out, by up to 0.93 m). `gazeforge/humanoid/rename_bones` off
+  now writes no bone map in the editor too. Gates: `tests/lod_test.gd`, `tests/character_test.gd` (fails on every
+  capsule when the colliders are looked up by their original bone names; fails when the hips stand off the file's),
+  `tests/rest_parity_test.gd`, `tests/retarget_test.gd`, `tests/bounds_test.gd`, and `tests/physics_test.gd` /
+  `tests/cloth_test.gd` on the renamed, re-posed bones; `tests/run_gates.sh` runs every test on the editor import and
+  at run time (50 runs on six characters, all passing).
 - **`GAZEFORGE_lod`.** `export-glb` writes the levels of detail into the glb: every part's nodes by level, one ladder
   of screen sizes, the character's bounds and the switch distances at a 75 degree field of view
   ([contract](extensions/GAZEFORGE_lod/README.md)); the sidecar repeats them as `lod_ranges`. Nothing else in the
   file changes (checked: the JSON and binary chunks of a dressed export equal the previous exporter's but for the
-  extension).
+  extension). Two items worn under one name (one sword on each hand) are two parts: the second and later take the
+  first free suffix (`sword_2`), in their node names and spring joints too, and the sidecar row names it as
+  `node_name`; a character without such names exports byte for byte as before.
 - **A Skin panel in the browser.** Create a skin from the base's landmark table and a look, change the look and export
   size, add layers and presets, and edit a layer (live or baked, pattern, amount, second state, colour, seed, order,
   remove, clear its painted marks), each change an undo step; the head shows the skin in the lit render modes. The

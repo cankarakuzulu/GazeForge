@@ -28,8 +28,12 @@ file), once per file:
   fixer: overwrite axis (Godot's default) and fix silhouette (threshold 15 degrees). GazeForge characters stand in an
   A-pose and humanoid libraries are made on a T-pose; fix silhouette re-poses the rest to the profile's T-pose, so the
   arms of a clip land where the clip puts them. Godot also folds the `Character` node's transform into the skeleton:
-  its scale goes into the bones and its translation is dropped, so the figure shifts by it (1.3 cm up and 11.5 cm
-  forward on the test character).
+  its scale goes into the bones and its translation is dropped (on the test character the figure would stand 1.3 cm
+  up and 11.5 cm forward). The addon puts the translation back on the skeleton's top bones after the rest fixer, on
+  both paths, so the hips stand where the file stands them (0.00 mm) and the motion scale is their height above the
+  file's origin; the character's own position tracks are rescaled with it. With fix silhouette off every bone stands
+  where the file stands it (0.00 mm); with it on, the legs are re-posed like the arms (the ankles move 8.6 cm in and
+  7.9 cm back at the same height, within 0.2 mm).
 
 The file is marked `gazeforge/configured`; settings you change in the import dock afterwards are kept. To have the
 addon write them again, set that option off and reimport. A file imported before the addon was installed is set up at
@@ -71,7 +75,7 @@ Measured on Quaternius' Universal Animation Library (CC0; 46 clips on a T-pose r
 GazeForge character, at 24 times per clip, the direction from shoulder to hand and from hip to foot differs by 1.6
 degrees on average, 3.9 at the 95th percentile and 7.1 at worst (the same limb on the other side, mirrored, differs by
 30 degrees on average). Without fix silhouette (the A-pose rest kept) the mean is 36 degrees. Hands and feet land up
-to 22 cm from the library's places measured against the hips, because the two figures have different proportions;
+to 21 cm from the library's places measured against the hips, because the two figures have different proportions;
 the poses are the same.
 
 ## Loading at run time
@@ -103,16 +107,17 @@ Project Settings, under `gazeforge/`:
 | setting | default | |
 |---|---|---|
 | `import/auto_setup` | true | write the import settings before a file's first import |
-| `humanoid/rename_bones` | true | rename the bones to the humanoid profile |
+| `humanoid/rename_bones` | true | rename the bones to the humanoid profile; off, no bone map is written and the rest is not fixed: the bones keep the file's names and its A-pose rest, and humanoid libraries do not retarget onto it |
 | `humanoid/fix_silhouette` | true | re-pose the rest to the profile's T-pose |
 | `humanoid/fix_silhouette_threshold_deg` | 15 | bones closer than this to the profile's direction are left as they are |
 | `humanoid/runtime_rest_fix` | true | run the rest fixer on characters loaded at run time |
 | `lod/fov_y_deg` | 75 | the vertical field of view the switch distances are computed for (Godot's camera default) |
 | `lod/margin` | 0.05 | margin on each side of a switch, as a fraction of its distance |
 | `lod/fade_mode` | Disabled | `Self` cross-fades the levels over the margin (both draw, blended, there) |
-| `lod/bounds_padding` | 0.25 | the shared box grows by this fraction of its longest side |
+| `lod/bounds_reach` | 1.25 | the shared box (Godot's culling box too) reaches this many character heights each way from the character's centre |
 
-The import settings are read when a file is imported; reimport after changing them.
+The import settings are read when a file is imported; reimport after changing them (for `rename_bones`, set the file's
+`gazeforge/configured` off too, so the addon writes its import options again).
 
 ## Things to know (measured on Godot 4.7.2)
 
@@ -128,9 +133,16 @@ The import settings are read when a file is imported; reimport after changing th
   run-time rest fixer resets the poses again when the skeleton enters the tree.
 - The editor import reorders a mesh's vertices; the cloth keeps the file's order for its soft body (soft-body point
   *i* is glTF vertex *i*), so compare cloth points with the drawn item by position, not by index.
-- Every level node of a character carries the same `custom_aabb`, which Godot also uses for frustum culling. An
-  animation that carries the hips far from the character's origin (root motion kept on the hips) can leave that box;
-  extract the root motion, or grow `lod/bounds_padding`.
+- Every level node of a character carries the same `custom_aabb`, which Godot also uses for frustum culling instead of
+  the skinned box. So it is a cube reaching `lod/bounds_reach` (1.25) character heights each way from the character's
+  centre, 4.48 m wide for the 1.79 m test character (90 cubic metres, against 11 for the grown bounding box before). Over the
+  46 clips of the Universal Animation Library no bone and no vertex of the coarsest levels leaves it; the furthest
+  reach is 0.98 heights (`Death01`, lying down behind the origin).
+  A clip that keeps its root motion on the `Root` bone (the library's `*_RM` clips, up to 5.1 m) carries the character
+  out of any fixed box: set the `AnimationMixer`'s `root_motion_track` to `%GeneralSkeleton:Root` and move the node.
+  The cost is in culling only: a character is drawn (skinned, with its shadow) while its cube touches the view, so
+  while its centre is up to 2.24 m outside it; the switch distances measure from the cube's centre, the character's,
+  and do not change.
 - The cloth keeps simulating while a coarser level is drawn.
 
 ## Tests
@@ -144,7 +156,14 @@ godot --headless --fixed-fps 60 --path . --script res://tests/character_test.gd 
 godot --headless --path . --script res://tests/rest_parity_test.gd -- res://CHARACTER.glb CHARACTER.glb [REPORT.json]
 godot --headless --path . --script res://tests/retarget_setup.gd -- res://anim/LIBRARY.glb res://anim/LIBRARY_mapped.glb
 godot --headless --path . --script res://tests/retarget_test.gd -- res://anim/LIBRARY.glb res://anim/LIBRARY_mapped.glb CHARACTER.glb [REPORT.json] [CLIP...]
+godot --headless --path . --script res://tests/bounds_test.gd -- res://anim/LIBRARY_mapped.glb CHARACTER.glb [REPORT.json]
+sh tests/run_gates.sh GODOT WORK LIBRARY.glb CHARACTER.glb [CHARACTER.glb ...]
 ```
+
+`tests/run_gates.sh` copies the project into `WORK`, imports the characters and the library, and runs every test that
+applies to each character on the editor import and at run time (`physics_test.gd` and `cloth_test.gd` also through
+`gazeforge_physics` alone); its last line says `GATES ALL PASS` only when every run passed. Give it the characters by
+absolute path.
 
 - `lod_test.gd`: the headless renderer draws nothing, so it walks a camera out to 1.3 times the last switch and back
   and applies Godot's own visibility-range rule (`RendererSceneCull::_visibility_range_check`) to every node with its
@@ -153,7 +172,8 @@ godot --headless --path . --script res://tests/retarget_test.gd -- res://anim/LI
   2 cm step), all levels measure from one centre, the eyes always draw, and no mesh has Godot-generated LODs.
 - `character_test.gd`: the bones carry the profile names; every collider became a capsule on the renamed bone with
   the file's radius, at the distances from its bone's head and its children's heads the file gives (within 1 mm), and
-  from the 12 nearest vertices weighted wholly to its bone; every spring chain is a setting of real bones whose tip
+  from the 12 nearest vertices weighted wholly to its bone; the hips stand where the file stands them (1 mm); every
+  spring chain is a setting of real bones whose tip
   lags when the head turns, and the hair goes into the capsules less than half as far as without them; the cloth pins
   the file's vertices, its pins sit where the item's own skin draws them (1 mm), and bending the spine 35 degrees its
   free cloth goes at most 1 mm into the body. Measured on both paths: capsules within 0.085 mm, pins 0.00 mm, hair 0
@@ -162,3 +182,6 @@ godot --headless --path . --script res://tests/retarget_test.gd -- res://anim/LI
 - `rest_parity_test.gd`: the run-time rest fixer against Godot's editor import of the same file (above).
 - `retarget_test.gd`: the library comparison above; it fails with a left/right swapped bone map (mean 43 degrees) and
   without fix silhouette.
+- `bounds_test.gd`: every clip of the library at 24 times, every bone and every vertex of each part's coarsest level
+  inside the shared box, measured from the root (the `Root` bone's offset from its rest taken off, as a root motion
+  track would). With `lod/bounds_reach` at 0.9 it fails on `Death01` (0.14 m out).
