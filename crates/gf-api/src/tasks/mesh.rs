@@ -2629,6 +2629,21 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
         Some(ext) => gltf::with_extension(&bytes, "GAZEFORGE_humanoid", ext.clone())?,
         None => bytes,
     };
+    let mut lod_ext = Value::Null;
+    let bytes = if vrm_meta.is_some() {
+        bytes
+    } else {
+        let ladder: Vec<f64> = lod_meta.iter().skip(1).filter_map(|l| l["screen_size"].as_f64()).collect();
+        let screen_radius = lod_selection["bounding_radius_m"].as_f64().map(|r| r * root.as_ref().map_or(1.0, |r| r.scale));
+        let (doc, _) = gltf::chunks(&bytes)?;
+        match gltf::lod_extension(&doc, &ladder, screen_radius)? {
+            Some(ext) => {
+                lod_ext = ext.clone();
+                gltf::with_extension(&bytes, gltf::LOD_EXTENSION, ext)?
+            }
+            None => bytes,
+        }
+    };
     let bytes = match &vrm_meta {
         Some(meta) => {
             let mut made = Value::Null;
@@ -2671,6 +2686,10 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
         "morphs": morph_meta,
         "morph_definition": "F(c + e) - F(c): the placed game positions of the character with the target at weight 1, minus without",
     });
+    if !lod_ext.is_null() {
+        sidecar["lod_ranges"] = json!({"extension": gltf::LOD_EXTENSION, "screen_sizes": lod_ext["screen_sizes"], "bounds": lod_ext["bounds"], "reference": lod_ext["reference"],
+                                       "meaning": "level k is drawn from switch_m[k-1] to switch_m[k] (level 0 from 0, the last level without an end), the camera's distance measured from bounds.centre; switch distance = radius / (screen_size * tan(fov_y / 2))"});
+    }
     if extended {
         for (m, slip) in sidecar["morphs"].as_array_mut().into_iter().flatten().zip(&slips) {
             m["uv_slip_lod0"] = slip.clone();

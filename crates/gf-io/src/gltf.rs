@@ -983,6 +983,143 @@ pub fn read_glb(bytes: &[u8]) -> Result<(Value, Vec<ReadMesh>), String> {
     Ok((doc, meshes))
 }
 
+pub const LOD_EXTENSION: &str = "GAZEFORGE_lod";
+pub const LOD_REFERENCE_FOV_Y_DEG: f64 = 75.0;
+
+type Affine = [[f64; 4]; 3];
+
+fn node_affine(node: &Value) -> Affine {
+    let num = |v: &Value, d: f64| v.as_f64().unwrap_or(d);
+    if let Some(m) = node["matrix"].as_array().filter(|m| m.len() == 16) {
+        let at = |c: usize, r: usize| num(&m[c * 4 + r], 0.0);
+        return [0, 1, 2].map(|r| [at(0, r), at(1, r), at(2, r), at(3, r)]);
+    }
+    let t = [0, 1, 2].map(|k| num(&node["translation"][k], 0.0));
+    let q = [num(&node["rotation"][0], 0.0), num(&node["rotation"][1], 0.0), num(&node["rotation"][2], 0.0), num(&node["rotation"][3], 1.0)];
+    let s = [0, 1, 2].map(|k| num(&node["scale"][k], 1.0));
+    let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
+    let r = [
+        [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+        [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+        [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+    ];
+    [0, 1, 2].map(|i| [r[i][0] * s[0], r[i][1] * s[1], r[i][2] * s[2], t[i]])
+}
+
+fn compose(a: &Affine, b: &Affine) -> Affine {
+    [0, 1, 2].map(|i| {
+        let mut row = [0.0; 4];
+        for j in 0..4 {
+            row[j] = (0..3).map(|k| a[i][k] * b[k][j]).sum::<f64>() + if j == 3 { a[i][3] } else { 0.0 };
+        }
+        row
+    })
+}
+
+fn apply(m: &Affine, p: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|i| m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2] + m[i][3])
+}
+
+pub fn lod_part(name: &str) -> Option<(&str, usize)> {
+    let (part, level) = name.rsplit_once("_LOD")?;
+    if part.is_empty() || level.is_empty() || !level.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((part, level.parse().ok()?))
+}
+
+pub fn lod_extension(doc: &Value, screens: &[f64], screen_radius_m: Option<f64>) -> Result<Option<Value>, String> {
+    let nodes = doc["nodes"].as_array().cloned().unwrap_or_default();
+    let mut world: Vec<Option<Affine>> = vec![None; nodes.len()];
+    let identity: Affine = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    let scene = doc["scene"].as_u64().unwrap_or(0) as usize;
+    let mut stack: Vec<(usize, Affine)> = doc["scenes"][scene]["nodes"].as_array().into_iter().flatten().filter_map(|n| n.as_u64()).map(|n| (n as usize, identity)).collect();
+    while let Some((n, parent)) = stack.pop() {
+        if n >= nodes.len() || world[n].is_some() {
+            continue;
+        }
+        let m = compose(&parent, &node_affine(&nodes[n]));
+        world[n] = Some(m);
+        for c in nodes[n]["children"].as_array().into_iter().flatten().filter_map(|c| c.as_u64()) {
+            stack.push((c as usize, m));
+        }
+    }
+    let mut parts: Vec<(String, Vec<Option<usize>>)> = Vec::new();
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for (i, node) in nodes.iter().enumerate() {
+        let (Some(mesh), Some(m)) = (node["mesh"].as_u64(), world[i]) else { continue };
+        let level = node["name"].as_str().and_then(lod_part);
+        if let Some((part, k)) = level {
+            let at = match parts.iter().position(|p| p.0 == part) {
+                Some(at) => at,
+                None => {
+                    parts.push((part.to_string(), Vec::new()));
+                    parts.len() - 1
+                }
+            };
+            let levels = &mut parts[at].1;
+            if levels.len() <= k {
+                levels.resize(k + 1, None);
+            }
+            if levels[k].is_some() {
+                return Err(format!("two nodes are level {k} of part {part}"));
+            }
+            levels[k] = Some(i);
+        }
+        if level.is_some_and(|(_, k)| k > 0) {
+            continue;
+        }
+        for prim in doc["meshes"][mesh as usize]["primitives"].as_array().into_iter().flatten() {
+            let Some(acc) = prim["attributes"]["POSITION"].as_u64() else { continue };
+            let acc = &doc["accessors"][acc as usize];
+            let (Some(a), Some(b)) = (acc["min"].as_array(), acc["max"].as_array()) else {
+                return Err(format!("node {} has a POSITION accessor without min and max", node["name"]));
+            };
+            let a = [0, 1, 2].map(|k| a[k].as_f64().unwrap_or(0.0));
+            let b = [0, 1, 2].map(|k| b[k].as_f64().unwrap_or(0.0));
+            for corner in 0..8 {
+                let p = apply(&m, [0, 1, 2].map(|k| if corner >> k & 1 == 0 { a[k] } else { b[k] }));
+                for k in 0..3 {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
+            }
+        }
+    }
+    let count = parts.iter().map(|p| p.1.len()).max().unwrap_or(0);
+    if count < 2 {
+        return Ok(None);
+    }
+    if screens.len() + 1 != count {
+        return Err(format!("{} screen sizes for {} levels below the finest", screens.len(), count - 1));
+    }
+    for (part, levels) in &parts {
+        if let Some(k) = levels.iter().position(|l| l.is_none()) {
+            return Err(format!("part {part} has no level {k} but has a coarser one"));
+        }
+    }
+    if !lo[0].is_finite() {
+        return Err("no finest-level mesh to bound".into());
+    }
+    let centre = [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]));
+    let radius = 0.5 * (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt();
+    let ratio = screen_radius_m.map_or(1.0, |r| radius / r);
+    let mut sizes = vec![1.0];
+    sizes.extend(screens.iter().map(|s| s * ratio));
+    if sizes.windows(2).any(|w| !(w[1].is_finite() && w[1] > 0.0 && w[1] < w[0])) {
+        return Err(format!("screen sizes must fall with each level: {sizes:?}"));
+    }
+    let half = (LOD_REFERENCE_FOV_Y_DEG.to_radians() * 0.5).tan();
+    let switch: Vec<f64> = sizes.iter().skip(1).map(|s| radius / (s * half)).collect();
+    Ok(Some(json!({
+        "version": 1,
+        "screen_sizes": sizes,
+        "bounds": {"min": lo, "max": hi, "centre": centre, "radius": radius},
+        "reference": {"fov_y_deg": LOD_REFERENCE_FOV_Y_DEG, "switch_m": switch},
+        "parts": parts.iter().map(|(name, levels)| json!({"name": name, "nodes": levels.iter().map(|l| l.unwrap_or(0)).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1166,5 +1303,62 @@ mod tests {
         let mut bad = lod(vec![[0.0; 3]; 4]);
         bad.indices[0] = 9;
         assert!(glb(&[bad], &["m".into()], Sparse::Auto, json!({}), "test").is_err());
+    }
+
+    fn lod_doc() -> Value {
+        let box_acc = |lo: [f64; 3], hi: [f64; 3]| json!({"min": lo, "max": hi, "count": 8, "type": "VEC3", "componentType": FLOAT});
+        json!({
+            "scene": 0,
+            "scenes": [{"nodes": [6]}],
+            "nodes": [
+                {"name": "Head_LOD0", "mesh": 0}, {"name": "Head_LOD1", "mesh": 1}, {"name": "Head_LOD2", "mesh": 1},
+                {"name": "Hat_LOD0", "mesh": 2}, {"name": "Hat_LOD1", "mesh": 2}, {"name": "Eye_L", "mesh": 3},
+                {"name": "Character", "children": [0, 1, 2, 3, 4, 5], "translation": [10.0, 0.0, 0.0], "scale": [2.0, 2.0, 2.0]},
+            ],
+            "meshes": ([0, 1, 2, 3].map(|a| json!({"primitives": [{"attributes": {"POSITION": a}}]}))),
+            "accessors": [box_acc([-1.0, 0.0, -1.0], [1.0, 2.0, 1.0]), box_acc([-5.0, -5.0, -5.0], [5.0, 5.0, 5.0]),
+                          box_acc([-1.0, 2.0, -1.0], [1.0, 3.0, 1.0]), box_acc([0.0, 1.0, 0.0], [0.1, 1.1, 0.1])],
+        })
+    }
+
+    #[test]
+    fn the_lod_extension_bounds_the_finest_level_in_the_scene_frame_and_lists_parts_by_level() {
+        let ext = lod_extension(&lod_doc(), &[0.25, 0.1], None).unwrap().unwrap();
+        assert_eq!(ext["bounds"]["min"], json!([8.0, 0.0, -2.0]), "LOD0 boxes through the root's scale and translation; LOD1's larger box is not counted");
+        assert_eq!(ext["bounds"]["max"], json!([12.0, 6.0, 2.0]));
+        let r = ext["bounds"]["radius"].as_f64().unwrap();
+        assert!((r - 0.5 * (16.0f64 + 36.0 + 16.0).sqrt()).abs() < 1e-12);
+        assert_eq!(ext["screen_sizes"], json!([1.0, 0.25, 0.1]));
+        let d = ext["reference"]["switch_m"][0].as_f64().unwrap();
+        assert!((d - r / (0.25 * (37.5f64).to_radians().tan())).abs() < 1e-9);
+        assert_eq!(ext["parts"], json!([{"name": "Head", "nodes": [0, 1, 2]}, {"name": "Hat", "nodes": [3, 4]}]), "Eye_L has no levels and is not a part");
+    }
+
+    #[test]
+    fn measured_screens_keep_their_distances_on_the_whole_character() {
+        let plain = lod_extension(&lod_doc(), &[0.25, 0.1], None).unwrap().unwrap();
+        let r = plain["bounds"]["radius"].as_f64().unwrap();
+        let scaled = lod_extension(&lod_doc(), &[0.25, 0.1], Some(r * 2.0)).unwrap().unwrap();
+        assert_eq!(scaled["screen_sizes"], json!([1.0, 0.125, 0.05]));
+        let d = |e: &Value, k: usize| e["reference"]["switch_m"][k].as_f64().unwrap();
+        for k in 0..2 {
+            assert!((d(&scaled, k) - 2.0 * d(&plain, k)).abs() < 1e-9, "a screen size measured on a sphere twice the size switches at twice the distance");
+        }
+    }
+
+    #[test]
+    fn the_lod_extension_refuses_a_gap_and_a_wrong_ladder_and_skips_a_single_level() {
+        let mut gap = lod_doc();
+        gap["nodes"][1]["name"] = json!("Head_X");
+        assert!(lod_extension(&gap, &[0.25, 0.1], None).unwrap_err().contains("no level 1"));
+        assert!(lod_extension(&lod_doc(), &[0.25], None).unwrap_err().contains("screen sizes"));
+        assert!(lod_extension(&lod_doc(), &[0.1, 0.25], None).unwrap_err().contains("fall"));
+        let mut single = lod_doc();
+        single["nodes"] = json!([{"name": "Head_LOD0", "mesh": 0}, {"name": "Character", "children": [0]}]);
+        single["scenes"][0]["nodes"] = json!([1]);
+        assert_eq!(lod_extension(&single, &[], None).unwrap(), None);
+        assert_eq!(lod_part("Body_LOD12"), Some(("Body", 12)));
+        assert_eq!(lod_part("Body_LODx"), None);
+        assert_eq!(lod_part("_LOD1"), None);
     }
 }
