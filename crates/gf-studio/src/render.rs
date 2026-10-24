@@ -212,6 +212,7 @@ pub struct Renderer {
     mesh: [wgpu::RenderPipeline; 4],
     glass: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
+    tiled: wgpu::Sampler,
     white: Option<wgpu::BindGroup>,
     skin: Option<SkinTexture>,
     body_skin: Option<wgpu::BindGroup>,
@@ -385,6 +386,15 @@ impl Renderer {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        let tiled = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("material tiled"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
         let vb = [wgpu::VertexBufferLayout { array_stride: 12, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3] }];
         let lines = make("lines", &line_layout, "vs_line", "fs_line", wgpu::PrimitiveTopology::LineList, &vb, ds(false, wgpu::CompareFunction::Always, no_stencil.clone(), no_bias), &target(None, all));
         let cap = make(
@@ -411,6 +421,7 @@ impl Renderer {
             mesh,
             glass,
             sampler,
+            tiled,
             white: None,
             skin: None,
             body_skin: None,
@@ -554,7 +565,7 @@ impl Renderer {
             layout: &self.g1,
             entries: &entries.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect::<Vec<_>>(),
         });
-        let material = e.material.as_ref().filter(|_| has_uv).map(|m| (material_bind(device, queue, &self.g2, &self.sampler, m.width, m.height, &m.rgba), m.roughness, m.cut));
+        let material = e.material.as_ref().filter(|_| has_uv).map(|m| (material_bind(device, queue, &self.g2, if m.repeat { &self.tiled } else { &self.sampler }, m.width, m.height, &m.rgba), m.roughness, m.cut));
         GpuExtra { key: e.key, tri: tri as u32, verts: verts as u32, bind, colour: e.colour, has_uv, has_ref, body: e.id == "stitch-body", material }
     }
 

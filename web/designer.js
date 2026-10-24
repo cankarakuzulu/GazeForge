@@ -1581,6 +1581,7 @@ function makeApi(panelId) {
       scheduleDirty();
     },
     character: () => JSON.parse(JSON.stringify(settleInput())),
+    project: () => P.name || "untitled",
     onCharacterChange: (cb) => { if (typeof cb === "function") D.listeners.push(cb); },
     setPose,
     setExtraMesh: (id, spec) => {
@@ -1593,7 +1594,7 @@ function makeApi(panelId) {
       renderVisibility();
       request(false);
     },
-    materialTexture: (width, height, rgba) => V.materialTexture(width, height, rgba),
+    materialTexture: (width, height, rgba, repeat) => V.materialTexture(width, height, rgba, repeat),
     dropTexture: (t) => { if (t) V.gl.deleteTexture(t); },
     poseExtraMesh: (id, rotation, centre) => { const ok = V.poseExtra(String(id), rotation || null, centre || null); request(false); return ok; },
     setOverlay: (id, spec) => { V.setOverlay(String(id), spec || null); renderVisibility(); request(false); },

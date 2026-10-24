@@ -500,6 +500,7 @@ impl World {
                         rgba: std::sync::Arc::new(rgba),
                         roughness: r["roughness"].as_f64().unwrap_or(0.85) as f32,
                         cut: r["alpha_cutoff"].as_f64().unwrap_or(0.0) as f32,
+                        repeat: r["repeat"].as_bool().unwrap_or(false),
                     });
                 }
                 Err(e) => {

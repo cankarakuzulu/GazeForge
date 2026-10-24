@@ -151,7 +151,7 @@ function mount(root, api) {
       l.cut = r.alpha_cutoff || 0;
       l.colour = Array.isArray(r.colour) ? r.colour : null;
       if (r.albedo_rgba_u8_b64 && r.width && r.height) {
-        const tex = api.materialTexture(r.width, r.height, new Uint8Array(bytes(r.albedo_rgba_u8_b64)));
+        const tex = api.materialTexture(r.width, r.height, new Uint8Array(bytes(r.albedo_rgba_u8_b64)), r.repeat === true);
         if (looks.get(key) === l) l.tex = tex;
         else api.dropTexture(tex);
       }

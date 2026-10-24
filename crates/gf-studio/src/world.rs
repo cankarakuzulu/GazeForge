@@ -37,6 +37,7 @@ pub struct ExtraMaterial {
     pub rgba: Arc<Vec<u8>>,
     pub roughness: f32,
     pub cut: f32,
+    pub repeat: bool,
 }
 
 pub struct Overlay {
