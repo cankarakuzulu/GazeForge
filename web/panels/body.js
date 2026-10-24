@@ -530,7 +530,7 @@ function mount(root, api) {
         field('colour', colour('colour'), tr('fabric.colour')),
         field('two', two, tr('fabric.colour2_on'), tr('fabric.colour2_tip')),
         field('colour2', colour('colour2'), tr('fabric.colour2')),
-        field('pattern', pick('pattern', ['none', 'stripes', 'checks', 'plaid'], (v) => tr(`fabric.pattern.${v}`)), tr('fabric.pattern'), tr('fabric.pattern_tip')),
+        field('pattern', pick('pattern', ['none', 'stripes', 'checks', 'plaid', 'camo'], (v) => tr(`fabric.pattern.${v}`)), tr('fabric.pattern'), tr('fabric.pattern_tip')),
         field('pattern_mm', num('pattern_mm', 1, 1000, 1), tr('fabric.pattern_mm'), tr('fabric.pattern_mm_tip')),
         field('patches', num('patches', 0, 12, 1), tr('fabric.patches'), tr('fabric.patches_tip')),
         field('wear', num('wear', 0, 1, 0.05), tr('fabric.wear')),

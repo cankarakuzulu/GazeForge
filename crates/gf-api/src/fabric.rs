@@ -26,7 +26,7 @@ pub fn make_input() -> Value {
                "kind": {"enum": fb::KINDS, "description": "plain weave, twill, denim (3/1 twill, the weft a second colour), knit (stockinette), felt (coarse wool), linen (plain weave with slubs), canvas (basket weave), leather (pebbled grain)"},
                "colour": colour_schema("the main colour (the warp of a weave)"),
                "colour2": colour_schema("a second colour: the weft, the stripes, checks and plaid bands, some patches and the stitching"),
-               "pattern": {"enum": fb::PATTERNS, "description": "none, stripes (along the warp; on knit along the rows), checks (gingham: both ways), plaid (a six-band sett both ways)"},
+               "pattern": {"enum": fb::PATTERNS, "description": "none, stripes (along the warp; on knit along the rows), checks (gingham: both ways), plaid (a six-band sett both ways), camo (blotches in four colours: colour, colour2, a darker colour2 and near-black flecks; pattern_mm is the blotch size)"},
                "pattern_mm": {"type": "number", "minimum": 1, "maximum": 1000, "description": "a stripe or check width in mm (a plaid repeat is six of them); rounded so a whole number of repeats fills the tile (default 10)"},
                "patches": {"type": "integer", "minimum": 0, "maximum": 12, "description": "0 none, or 2 to 12 patches: a patchwork of related tones (some in colour2) joined by stitched seams"},
                "wear": {"type": "number", "minimum": 0, "maximum": 1, "description": "fading in patches and pale thread tops"},

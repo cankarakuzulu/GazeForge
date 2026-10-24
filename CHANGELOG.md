@@ -33,7 +33,7 @@ open, with its last measurement, rather than left out.
   (linear RGB multiply), a `fabric` (a store reference, its `scale` in repeats per metre and a `mode`, replace or
   multiply) and a `roughness`; specs without it are unchanged, byte for byte in the export. Fabrics are made by
   `fabric make` / `fabric.make`: procedural (plain weave, twill, denim, knit, felt, linen, canvas, leather; stripes,
-  checks, plaid; a patchwork with stitched seams; wear and dirt), seamless, deterministic per seed, with a tangent-space
+  checks, plaid, camouflage; a patchwork with stitched seams; wear and dirt), seamless, deterministic per seed, with a tangent-space
   normal map, stored content-addressed; `fabric.list` lists them. The fabric gets a real size from the garment's UV
   density (UV units per metre, kept in a new wearable's manifest and measured for older ones the same way), per UV
   island. `export-glb` bakes the override into the item's colour texture (and joins the fabric's normal to the item's)

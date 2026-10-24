@@ -626,7 +626,7 @@ with undo; the stitch preview draws them with their textures in the lit modes (h
 override.
 
 ```
-gazeforge fabric make --store DIR --kind denim --colour 0.03,0.06,0.16 [--colour2 R,G,B] [--pattern none|stripes|checks|plaid]
+gazeforge fabric make --store DIR --kind denim --colour 0.03,0.06,0.16 [--colour2 R,G,B] [--pattern none|stripes|checks|plaid|camo]
                       [--pattern-mm 10] [--patches 0|2-12] [--wear 0-1] [--dirt 0-1] [--seed 1] [--size 512] [--tile-mm 100]
                       [--thread-mm MM] [--name N] [--out DIR]
 ```
@@ -638,7 +638,9 @@ gazeforge fabric make --store DIR --kind denim --colour 0.03,0.06,0.16 [--colour
 
 - **Fabrics** are made in code (no image model, so they can ship with your game): plain weave, twill, denim (a 3/1
   twill whose weft is the second colour), knit (stockinette), felt (coarse wool), linen (with slubs), canvas (basket
-  weave) and leather (pebbled grain); stripes along the warp, gingham checks or a plaid sett; a patchwork of a few
+  weave) and leather (pebbled grain); stripes along the warp, gingham checks, a plaid sett or camouflage (blotches of the
+  colour, the second colour, a darker second colour and dark flecks, about 44 / 28 / 20 / 8 % of the cloth whatever the
+  seed, printed across the weave; `--pattern-mm` is the blotch size); a patchwork of a few
   related tones joined by stitched seams; wear (fading, pale thread tops) and dirt. Each is a seamless tile with a
   tangent-space normal map and a real size (`--tile-mm`, default 100 mm: 10 repeats per metre); threads, bands and
   patches round to whole repeats per tile, and the same parameters and seed give the same fabric. It is stored

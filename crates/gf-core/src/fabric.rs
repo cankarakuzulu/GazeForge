@@ -2,8 +2,9 @@ use serde::{Deserialize, Serialize};
 
 pub const FORMAT: &str = "gazeforge.store.fabric/1";
 pub const KINDS: [&str; 8] = ["plain", "twill", "denim", "knit", "felt", "linen", "canvas", "leather"];
-pub const PATTERNS: [&str; 4] = ["none", "stripes", "checks", "plaid"];
+pub const PATTERNS: [&str; 5] = ["none", "stripes", "checks", "plaid", "camo"];
 pub const MODES: [&str; 2] = ["replace", "multiply"];
+const CAMO_SHARES: [f32; 3] = [0.28, 0.20, 0.08];
 pub const SIZES: [usize; 6] = [64, 128, 256, 512, 1024, 2048];
 
 fn d_colour() -> [f64; 3] {
@@ -207,6 +208,45 @@ fn fbm(s: f32, t: f32, base: u32, octaves: u32, seed: u64) -> f32 {
     sum / norm
 }
 
+fn camo_fields(s: f32, t: f32, cells: u32, seed: u64) -> [f32; 3] {
+    [fbm(s, t, cells, 4, seed ^ 0xC1), fbm(s, t, cells, 4, seed ^ 0xC2), fbm(s, t, cells * 3, 4, seed ^ 0xC3)]
+}
+
+fn camo_levels(cells: u32, seed: u64) -> [f32; 3] {
+    const N: usize = 96;
+    let mut f: [Vec<f32>; 3] = [Vec::with_capacity(N * N), Vec::with_capacity(N * N), Vec::with_capacity(N * N)];
+    for y in 0..N {
+        for x in 0..N {
+            let v = camo_fields((x as f32 + 0.5) / N as f32, (y as f32 + 0.5) / N as f32, cells, seed);
+            for k in 0..3 {
+                f[k].push(v[k]);
+            }
+        }
+    }
+    let quantile = |v: &mut Vec<f32>, q: f32| {
+        v.sort_by(f32::total_cmp);
+        v[((v.len() - 1) as f32 * q.clamp(0.0, 1.0)).round() as usize]
+    };
+    let [s1, s2, s3] = CAMO_SHARES;
+    let l3 = quantile(&mut f[2], 1.0 - s3);
+    let l2 = quantile(&mut f[1], 1.0 - s2 / (1.0 - s3));
+    let l1 = quantile(&mut f[0], 1.0 - s1 / (1.0 - s3 - s2));
+    [l1, l2, l3]
+}
+
+fn camo_class(s: f32, t: f32, cells: u32, seed: u64, levels: [f32; 3]) -> usize {
+    let f = camo_fields(s, t, cells, seed);
+    if f[2] > levels[2] {
+        3
+    } else if f[1] > levels[1] {
+        2
+    } else if f[0] > levels[0] {
+        1
+    } else {
+        0
+    }
+}
+
 fn profile(x: f32) -> f32 {
     if x.abs() < 1.0 { (1.0 - x * x).sqrt() } else { 0.0 }
 }
@@ -283,6 +323,7 @@ struct Ctx {
     seed: u64,
     patch: Option<Patch>,
     stitch: Rgb,
+    camo_levels: [f32; 3],
 }
 
 impl Ctx {
@@ -303,6 +344,15 @@ impl Ctx {
             1 => self.colour2,
             2 => mul(self.colour, 0.3),
             _ => lerp(self.colour2, [1.0; 3], 0.5),
+        }
+    }
+
+    fn camo(&self, s: f32, t: f32) -> Rgb {
+        match camo_class(s, t, self.pattern_repeats.max(1.0) as u32, self.seed, self.camo_levels) {
+            3 => mul(self.colour, 0.22),
+            2 => lerp(self.colour2, [0.0; 3], 0.55),
+            1 => self.colour2,
+            _ => self.colour,
         }
     }
 
@@ -330,6 +380,7 @@ impl Ctx {
                 _ => lerp(self.colour, self.colour2, 0.5),
             },
             "plaid" => lerp(self.sett(s), self.sett(t), 0.5),
+            "camo" => self.camo(s, t),
             _ => self.colour,
         }
     }
@@ -357,8 +408,14 @@ impl Ctx {
         let hw = profile((2.0 * fu - 1.0) / ww) * (0.82 + 0.18 * (std::f32::consts::PI * fv).sin());
         let hf = profile((2.0 * fv - 1.0) / wf) * (0.82 + 0.18 * (std::f32::consts::PI * fu).sin());
         let tone = |k: i64, salt: i64| if self.kind == "linen" { 0.93 + 0.14 * unit(hash(self.seed, k, salt, 3)) } else { 1.0 };
-        let warp = mul(self.thread_colour(true, (i as f32 + 0.5) / n as f32), tone(i, 1));
-        let weft = mul(self.thread_colour(false, (j as f32 + 0.5) / n as f32), tone(j, 2));
+        let (warp_c, weft_c) = if self.pattern == "camo" {
+            let c = self.camo(s, t);
+            (c, c)
+        } else {
+            (self.thread_colour(true, (i as f32 + 0.5) / n as f32), self.thread_colour(false, (j as f32 + 0.5) / n as f32))
+        };
+        let warp = mul(warp_c, tone(i, 1));
+        let weft = mul(weft_c, tone(j, 2));
         let fib_warp = vnoise(s, t, (n * 2) as u32, (n * 8) as u32, self.seed ^ 0x51);
         let fib_weft = vnoise(s, t, (n * 8) as u32, (n * 2) as u32, self.seed ^ 0x52);
         let (h, c, f) = match (up, hw > 0.0, hf > 0.0) {
@@ -563,10 +620,15 @@ fn generate_at(p: &Params, shift: (f32, f32)) -> Result<Fabric, String> {
         colour2,
         has2: second.is_some(),
         pattern: p.pattern.clone(),
-        pattern_repeats: if p.pattern == "plaid" { repeats(6.0 * p.pattern_mm) } else { repeats(2.0 * p.pattern_mm) },
+        pattern_repeats: match p.pattern.as_str() {
+            "plaid" => repeats(6.0 * p.pattern_mm),
+            "camo" => repeats(p.pattern_mm),
+            _ => repeats(2.0 * p.pattern_mm),
+        },
         seed: p.seed,
         patch: Patch::new(p.patches, p.seed ^ 0xB1),
         stitch: second.map_or([0.82, 0.78, 0.68], |_| lerp(colour2, [1.0; 3], 0.3)),
+        camo_levels: if p.pattern == "camo" { camo_levels(repeats(p.pattern_mm) as u32, p.seed) } else { [0.0; 3] },
     };
     let n = p.size;
     let (wear, dirt) = (p.wear as f32, p.dirt as f32);
@@ -938,6 +1000,36 @@ mod tests {
                 let other = generate(&Params { seed: 2, ..p.clone() }).unwrap();
                 assert!(other.albedo != a.albedo || kind == "plain" && pattern == "none", "{kind} {pattern}: the seed changes nothing");
             }
+        }
+    }
+
+    #[test]
+    fn camo_covers_the_cloth_in_four_colours_in_blotches_and_tiles() {
+        for seed in 1..=6u64 {
+            let n = 256;
+            let levels = camo_levels(3, seed);
+            let mut count = [0usize; 4];
+            let mut runs = 0usize;
+            for y in 0..n {
+                let mut last = usize::MAX;
+                for x in 0..n {
+                    let (s, t) = ((x as f32 + 0.5) / n as f32, (y as f32 + 0.5) / n as f32);
+                    let c = camo_class(s, t, 3, seed, levels);
+                    count[c] += 1;
+                    if c != last {
+                        runs += 1;
+                        last = c;
+                    }
+                    assert_eq!(c, camo_class(s + 1.0, t - 1.0, 3, seed, levels), "seed {seed}: camo does not tile at ({s}, {t})");
+                }
+            }
+            let share = count.map(|k| k as f64 / (n * n) as f64);
+            eprintln!("camo seed {seed}: shares {share:?}, runs per row {:.1}", runs as f64 / n as f64);
+            assert!((0.30..=0.65).contains(&share[0]), "seed {seed}: base {share:?}");
+            for (k, lo, hi) in [(1, 0.12, 0.40), (2, 0.08, 0.35), (3, 0.02, 0.14)] {
+                assert!((lo..=hi).contains(&share[k]), "seed {seed}: colour {k} covers {} ({share:?})", share[k]);
+            }
+            assert!(runs as f64 / (n as f64) < 40.0, "seed {seed}: {} colour changes per row is speckle, not blotches", runs as f64 / n as f64);
         }
     }
 
