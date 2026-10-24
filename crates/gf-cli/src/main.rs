@@ -52,11 +52,14 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
   wearable attach --store DIR --spec FILE [--macro MACRO_JSON] --obj SOLID.obj --bone NAME [--rig game_engine] [--scale none|bone] [--name N] [--diffuse PNG] [--frame world|canonical]
   wearable bind --store DIR --spec FILE [--macro MACRO_JSON] --obj GARMENT.obj --base BASE_OBJ [--name N] [--diffuse PNG] [--frame world|canonical] [--double-sided on|off]
   wearable bake --glb IN.glb --out OUT.glb --bake sway|ANIMATION [--bake-format bones|vertex] [--bake-fps 30]
+  fabric make --store DIR --kind plain|twill|denim|knit|felt|linen|canvas|leather [--colour R,G,B] [--colour2 R,G,B] [--pattern none|stripes|checks|plaid]
+              [--pattern-mm 10] [--patches 0|2-12] [--wear 0-1] [--dirt 0-1] [--seed 1] [--size 512] [--tile-mm 100] [--thread-mm MM] [--name N] [--out DIR]
+              (a seamless procedural fabric stored for body.wearables[].material.fabric; colours linear RGB 0-1)
   groom cards --store DIR --spec FILE [--macro MACRO_JSON] --base BASE_OBJ [--groom GROOM.json] [--name N] [--cards 600] [--atlas 1024]
               (a groom grown on the character, made into hair cards and stored as a wearable)
               (the spring-bone chains simulated offline against the clip; export-glb takes the same --bake options)
   export-glb  --store DIR --spec FILE --out FILE.glb [--macro MACRO_JSON] [--morphs ID,ID|@FILE.json] [--sparse auto|always|never]
-              [--lod-screen 0.25,0.1] [the options of the spec's placement, e.g. --eyes EYES.json]
+              [--lod-screen 0.25,0.1] [--wear-texture-max 2048] [the options of the spec's placement, e.g. --eyes EYES.json]
   gates shell --dense DIR --before base|shape:NAME|FILE.npy --after base|shape:NAME|FILE.npy [--fold-tolerance 10]
               [--inner-tolerance 15] [--rough-mm 0.02] [--rough-rel 0.05] [--rough-tolerance 200]
   gates game  --dense DIR --base DIR --face base|shape:NAME|FILE.npy --obj GAME.obj [--gates triq,uv,census,seams]
@@ -111,6 +114,10 @@ fn run(args: &[String]) -> Result<Value, String> {
         Some("topology") => match args.get(1).map(String::as_str) {
             Some("improve") => options(&args[2..]).and_then(|o| topology::improve(&o)),
             Some("inspect") => options(&args[2..]).and_then(|o| topology::inspect(&o)),
+            _ => Err(USAGE.to_string()),
+        },
+        Some("fabric") => match args.get(1).map(String::as_str) {
+            Some("make") => options(&args[2..]).and_then(|o| gf_api::fabric::make_argv(&o)),
             _ => Err(USAGE.to_string()),
         },
         Some("groom") => match args.get(1).map(String::as_str) {

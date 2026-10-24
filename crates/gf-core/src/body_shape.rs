@@ -85,6 +85,78 @@ pub struct WearableRef {
     pub strands: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hair: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<WearMaterial>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WearMaterial {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fabric: Option<FabricRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roughness: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FabricRef {
+    pub asset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    #[serde(default = "replace", skip_serializing_if = "is_replace")]
+    pub mode: String,
+}
+
+fn replace() -> String {
+    "replace".into()
+}
+
+fn is_replace(m: &String) -> bool {
+    m == "replace"
+}
+
+pub const TINT_MAX: f64 = 4.0;
+
+impl WearMaterial {
+    pub fn canonical(&self) -> Option<WearMaterial> {
+        let m = WearMaterial {
+            tint: self.tint.map(|t| t.map(|x| round(x, 1e4))).filter(|t| *t != [1.0; 3]),
+            fabric: self.fabric.as_ref().map(|f| FabricRef { scale: f.scale.map(|s| round(s, 1e4)), ..f.clone() }),
+            roughness: self.roughness.map(|r| round(r, 1e4)),
+        };
+        (m != WearMaterial::default()).then_some(m)
+    }
+
+    pub fn problems(&self, at: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(t) = self.tint
+            && !t.iter().all(|x| x.is_finite() && (0.0..=TINT_MAX).contains(x))
+        {
+            out.push(format!("{at}.tint {t:?} is not three linear factors from 0 to {TINT_MAX}"));
+        }
+        if let Some(r) = self.roughness
+            && !(r.is_finite() && (0.0..=1.0).contains(&r))
+        {
+            out.push(format!("{at}.roughness {r} is not from 0 to 1"));
+        }
+        if let Some(f) = &self.fabric {
+            if let Err(e) = hash::parse_reference(&f.asset) {
+                out.push(format!("{at}.fabric.asset: {e}"));
+            }
+            if let Some(s) = f.scale
+                && !(s.is_finite() && s > 0.0 && s <= 1000.0)
+            {
+                out.push(format!("{at}.fabric.scale {s} is not a number of repeats per metre above 0 and up to 1000"));
+            }
+            if !crate::fabric::MODES.contains(&f.mode.as_str()) {
+                out.push(format!("{at}.fabric.mode {:?} is not one of {:?}", f.mode, crate::fabric::MODES));
+            }
+        }
+        out
+    }
 }
 
 pub const COARSE_POWER_CARDS: f64 = 0.5;
@@ -124,6 +196,7 @@ impl BodySpec {
             body_scale: round(self.body_scale, 1e6),
             tangent: round(self.tangent, 1e4),
             genitals: if self.genitals == "none" { String::new() } else { self.genitals.clone() },
+            wearables: self.wearables.iter().map(|w| WearableRef { material: w.material.as_ref().and_then(WearMaterial::canonical), ..w.clone() }).collect(),
             ..self.clone()
         }
     }
@@ -164,6 +237,9 @@ impl BodySpec {
                 && !(p.is_finite() && (0.25..=1.0).contains(&p))
             {
                 out.push(format!("body.wearables[{i}].coarse_power {p} is not from 0.25 to 1"));
+            }
+            if let Some(m) = &w.material {
+                out.extend(m.problems(&format!("body.wearables[{i}].material")));
             }
             if self.wearables[..i].iter().any(|o| o.asset == w.asset) {
                 out.push(format!("body.wearables[{i}]: {} is worn twice", w.asset));
@@ -338,7 +414,23 @@ mod tests {
         }
         assert!(BodySpec { genitals: "none".into(), ..ok.clone() }.canonical().genitals.is_empty());
         assert!(BodySpec { genitals: "male".into(), ..ok.clone() }.problems().is_empty());
-        let worn = |asset: &str| WearableRef { asset: asset.into(), hide_body: true, physics: String::new(), layer: None, opening_m: OPENING_DEFAULT_M, coarse_power: None, scalp_cap: None, strands: false, hair: String::new() };
+        let worn = |asset: &str| WearableRef { asset: asset.into(), hide_body: true, physics: String::new(), layer: None, opening_m: OPENING_DEFAULT_M, coarse_power: None, scalp_cap: None, strands: false, hair: String::new(), material: None };
+        assert!(!serde_json::to_string(&worn(&r)).unwrap().contains("material"), "no material override is not written");
+        let fabric = |mode: &str, scale: Option<f64>| Some(FabricRef { asset: r.clone(), scale, mode: mode.into() });
+        let dyed = WearMaterial { tint: Some([0.5, 0.25, 1.0]), fabric: fabric("multiply", Some(12.5)), roughness: Some(0.6) };
+        assert!(BodySpec { wearables: vec![WearableRef { material: Some(dyed.clone()), ..worn(&r) }], ..ok.clone() }.problems().is_empty());
+        let text = serde_json::to_string(&WearableRef { material: Some(dyed.clone()), ..worn(&r) }).unwrap();
+        let back: WearableRef = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.material, Some(dyed.clone()), "{text}");
+        assert!(!serde_json::to_string(&WearMaterial { fabric: fabric("replace", None), ..Default::default() }).unwrap().contains("mode"), "replace, the default, is not written");
+        let wild = WearMaterial { tint: Some([5.0, 0.0, f64::NAN]), fabric: Some(FabricRef { asset: "x".into(), scale: Some(0.0), mode: "screen".into() }), roughness: Some(1.5) };
+        let p = BodySpec { wearables: vec![WearableRef { material: Some(wild), ..worn(&r) }], ..ok.clone() }.problems().join(" | ");
+        for needle in ["material.tint", "material.roughness", "material.fabric.asset", "material.fabric.scale", "material.fabric.mode"] {
+            assert!(p.contains(needle), "{needle} not in {p}");
+        }
+        assert_eq!(WearMaterial { tint: Some([1.0; 3]), ..Default::default() }.canonical(), None, "a white tint alone is no override");
+        assert_eq!(WearMaterial { tint: Some([0.123456, 1.0, 1.0]), ..Default::default() }.canonical().unwrap().tint, Some([0.1235, 1.0, 1.0]));
+        assert!(serde_json::from_str::<WearMaterial>("{\"tint\": [1, 1, 1], \"gloss\": 1}").is_err(), "unknown material fields are refused");
         let dressed = BodySpec { wearables: vec![worn(&r), worn("nope")], ..ok.clone() };
         let p = dressed.problems();
         assert!(p.iter().any(|x| x.starts_with("body.wearables[1].asset")), "{p:?}");

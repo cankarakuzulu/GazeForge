@@ -10,6 +10,7 @@ mod commands;
 pub mod designer;
 pub mod exactjson;
 pub mod eyes;
+pub mod fabric;
 pub mod error;
 pub mod grid;
 pub mod jobs;

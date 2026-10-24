@@ -14,6 +14,7 @@ pub mod character;
 pub mod eye_inventory;
 pub mod eye_texture;
 pub mod eyerig;
+pub mod fabric;
 pub mod hash;
 pub mod head;
 pub mod humanoid;

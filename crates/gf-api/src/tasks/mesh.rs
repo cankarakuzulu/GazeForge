@@ -51,7 +51,7 @@ pub const GLB_KEYS: &[&str] = &[
 ];
 pub const LID_EXPORT_KEYS: &[&str] = &["lids-step-mm", "lids-max-mm", "lids-front-deg", "lids-tolerance-mm", "lids-smooth"];
 pub const EYES_KEY: &[&str] = &["eyes"];
-pub const BODY_KEYS: &[&str] = &["body", "body-blend-mm", "body-neck-offset-mm", "head-scale", "body-scale", "body-smooth", "body-tangent"];
+pub const BODY_KEYS: &[&str] = &["body", "body-blend-mm", "body-neck-offset-mm", "head-scale", "body-scale", "body-smooth", "body-tangent", "wear-texture-max"];
 pub const BODY_RIG_KEYS: &[&str] = &["body-rig", "body-weights", "body-gates", "body-influences"];
 pub const VRM_KEYS: &[&str] = &["format", "vrm-author", "vrm-license", "vrm-name"];
 const GENITAL_SINK_M: f64 = 0.002;
@@ -1777,6 +1777,10 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
             return Err("body.wearables need the spec's own body (a makehuman-mode body in the spec), not --body".into());
         }
         let frame = super::wearable::BaseFrame::new(pack, controls, pack_manifest, &positions);
+        let wear_max = count(opts, "wear-texture-max", crate::fabric::EXPORT_MAX)?;
+        if !(64..=8192).contains(&wear_max) {
+            return Err(format!("--wear-texture-max {wear_max} is not from 64 to 8192"));
+        }
         let mut pending: Vec<(gf_io::wearable_store::Wearable, Vec<Point>, usize, Value)> = Vec::new();
         let mut worn: Vec<Worn> = Vec::new();
         let mut cloth_nodes: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
@@ -1794,7 +1798,20 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                 covered.extend(item.binding.hidden.iter().copied());
             }
             let slot = wear_materials.len();
-            wear_materials.push(wearable_material(&store, &item)?);
+            let over = w.material.as_ref().and_then(gf_core::body_shape::WearMaterial::canonical);
+            let material_row = match &over {
+                Some(m) => {
+                    let started = std::time::Instant::now();
+                    let l = crate::fabric::look(&store, &w.asset, &item, Some(m), wear_max).map_err(|e| format!("wearable {}: material: {e}", item.manifest.name))?;
+                    wear_materials.push(crate::fabric::gltf_material(&item.manifest.name, &l)?);
+                    json!({"override": m, "bake": l.report, "texture_size": l.width, "seconds_with_png": started.elapsed().as_secs_f64(),
+                           "method": "baked: the fabric tiled in the garment's UV space at scale / uv_density repeats per UV unit, sampled from its mip chain at the texel's footprint, replacing or multiplying the garment's colour texture, times the tint; its normal joined to the garment's (whiteout); one texture for every level of detail (they share the UV layout, and engines mip-map it)"})
+                }
+                None => {
+                    wear_materials.push(wearable_material(&store, &item)?);
+                    Value::Null
+                }
+            };
             if !w.physics.is_empty() && w.physics != "none" && body_rig.is_none() {
                 return Err(format!("wearable {} asks for {} physics: export it with --body-rig (the colliders, pins and chains ride the skeleton)", item.manifest.name, w.physics));
             }
@@ -1804,7 +1821,8 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
             let coarse_power = w.coarse_power.unwrap_or(if item.manifest.transparent { gf_core::body_shape::COARSE_POWER_CARDS } else { 1.0 });
             let scalp_cap = item.manifest.transparent && item.manifest.attach.is_none() && w.scalp_cap.unwrap_or(true);
             let row = json!({"asset": w.asset, "name": item.manifest.name, "hide_body": w.hide_body, "physics": w.physics, "layer": w.layer, "opening_m": w.opening_m, "coarse_power": coarse_power, "scalp_cap": scalp_cap, "strands": w.strands, "hair": if w.hair == "hide" { "hide" } else { "tuck" },
-                             "depth": super::wearable::layer_depth(&item.binding, w.layer), "vertices": garment.len(), "hides_base_vertices": item.binding.hidden.len(), "material": item.manifest.material.keys().collect::<Vec<_>>()});
+                             "depth": super::wearable::layer_depth(&item.binding, w.layer), "vertices": garment.len(), "hides_base_vertices": item.binding.hidden.len(), "material": item.manifest.material.keys().collect::<Vec<_>>(),
+                             "uv_density": item.uv_density(), "material_override": material_row});
             pending.push((item, garment, slot, row));
         }
         let head_z = gf_core::base_landmarks::on(&placed_dense).ok().and_then(|l| Some((l.get(&234)?[2] + l.get(&454)?[2]) / 2.0));

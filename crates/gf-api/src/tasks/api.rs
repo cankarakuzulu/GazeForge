@@ -40,6 +40,7 @@ const INTEGERS: &[&str] = &[
     "strands-count",
     "strands-seed",
     "strands-points",
+    "wear-texture-max",
 ];
 
 const NUMBERS: &[&str] = &[
@@ -203,6 +204,7 @@ const TEXT: &[(&str, &str)] = &[
     ("strands-count","how many strands in all (default 20000), shared out by each hair's opaque card area"),
     ("strands-seed", "seed of where the strands are taken on the cards (default 1)"),
     ("strands-points", "points per strand (default 16, 3 to 64)"),
+    ("wear-texture-max", "largest side of the base colour (and normal) texture baked for a worn item with a material override (default 2048, 64 to 8192; one texture per item, shared by every level of detail)"),
     ("bake-fps","frames per second of the baked keys (default 30, 1 to 60); the solver steps at 60 Hz or finer"),
     ("vrm-license", "the VRM avatar's licence URL (default: the VRM Public License 1.0, https://vrm.dev/licenses/1.0/)"),
     ("vrm-name", "the VRM avatar's name (default: the spec's name)"),

@@ -2,6 +2,7 @@ pub mod body;
 pub mod body_store;
 pub mod character;
 pub mod dense;
+pub mod fabric_store;
 pub mod game_base;
 pub mod gltf;
 pub mod jpeg;

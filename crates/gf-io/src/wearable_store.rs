@@ -3,6 +3,7 @@ use std::path::Path;
 
 use gf_core::catalog::BlobStore;
 use gf_core::hash;
+use gf_core::fabric::UvDensity;
 use gf_core::wearable::Binding;
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +33,8 @@ pub struct WearableManifest {
     pub attach: Option<Attach>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub levels: Vec<Level>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv_density: Option<UvDensity>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -65,6 +68,69 @@ pub type FaceSet = (usize, Vec<Face>);
 pub struct Extras {
     pub double_sided: bool,
     pub levels: Vec<Level>,
+}
+
+pub const MAKEHUMAN_UNIT_M: f64 = 0.1;
+
+pub fn density(positions: &[[f64; 3]], uvs: &[[f64; 2]], faces: &[Face], unit_m: f64) -> Option<UvDensity> {
+    let metres: Vec<[f64; 3]> = positions.iter().map(|p| p.map(|x| x * unit_m)).collect();
+    let mut tris = Vec::new();
+    let mut corners = Vec::new();
+    for f in faces {
+        let uv = |c: Option<u32>| c.and_then(|t| uvs.get(t as usize)).map(|u| [u[0] as f32, u[1] as f32]);
+        for k in 1..f.len().saturating_sub(1) {
+            let (Some(a), Some(b), Some(c)) = (uv(f[0].1), uv(f[k].1), uv(f[k + 1].1)) else { return None };
+            tris.push([f[0].0, f[k].0, f[k + 1].0]);
+            corners.push([a, b, c]);
+        }
+    }
+    if tris.iter().flatten().any(|&v| v as usize >= metres.len()) {
+        return None;
+    }
+    gf_core::fabric::uv_density(&metres, &tris, &corners)
+}
+
+impl Wearable {
+    pub fn unit_m(&self) -> f64 {
+        match (&self.manifest.attach, self.manifest.kind.as_str()) {
+            (Some(a), _) => a.length_m,
+            (None, "makehuman") => MAKEHUMAN_UNIT_M,
+            _ => 1.0,
+        }
+    }
+
+    pub fn uv_islands(&self) -> Option<(Vec<[[f32; 2]; 3]>, gf_core::fabric::Islands)> {
+        if !self.has_uvs() {
+            return None;
+        }
+        let unit = self.unit_m();
+        let metres: Vec<[f64; 3]> = self.positions.iter().map(|p| p.map(|x| x * unit)).collect();
+        let (mut tris, mut index, mut corners) = (Vec::new(), Vec::new(), Vec::new());
+        for f in &self.faces {
+            for k in 1..f.len().saturating_sub(1) {
+                let c = [f[0], f[k], f[k + 1]];
+                if c.iter().any(|x| x.0 as usize >= metres.len() || x.1.is_none_or(|t| t as usize >= self.uvs.len())) {
+                    return None;
+                }
+                tris.push(c.map(|x| x.0));
+                index.push(c.map(|x| x.1.unwrap_or(0)));
+                corners.push(c.map(|x| {
+                    let u = self.uvs[x.1.unwrap_or(0) as usize];
+                    [u[0] as f32, 1.0 - u[1] as f32]
+                }));
+            }
+        }
+        let islands = gf_core::fabric::islands(&metres, &tris, &index, &corners);
+        Some((corners, islands))
+    }
+
+    pub fn has_uvs(&self) -> bool {
+        !self.uvs.is_empty() && self.faces.iter().all(|f| f.iter().all(|c| c.1.is_some()))
+    }
+
+    pub fn uv_density(&self) -> Option<UvDensity> {
+        self.manifest.uv_density.or_else(|| density(&self.positions, &self.uvs, &self.faces, self.unit_m()))
+    }
 }
 
 pub fn split_levels(mut faces: Vec<Face>, levels: &[Level]) -> Result<(Vec<Face>, Vec<FaceSet>), String> {
@@ -142,6 +208,7 @@ impl Store {
             notes,
             attach: None,
             levels: Vec::new(),
+            uv_density: density(&mesh.positions, &mesh.uvs, &mesh.faces, MAKEHUMAN_UNIT_M),
         };
         let reference = self.put_manifest("wearables", &manifest)?;
         if let Some(c) = known_category(mhclo_folder(dir).as_deref(), &mhclo_tags(&text)) {
@@ -190,6 +257,7 @@ impl Store {
             double_sided: false,
             source,
             notes,
+            uv_density: crate::body::parse_obj(&out, None).ok().and_then(|m| density(local, &m.uvs, &m.faces, attach.length_m)),
             attach: Some(attach),
             levels: Vec::new(),
         };
@@ -225,6 +293,7 @@ impl Store {
             source,
             notes,
             attach: None,
+            uv_density: density(&mesh.positions, &mesh.uvs, &split_levels(mesh.faces.clone(), &extras.levels)?.0, 1.0),
             levels: extras.levels,
         };
         Ok((self.put_manifest("wearables", &manifest)?, manifest))
@@ -442,6 +511,7 @@ mod tests {
             notes: Vec::new(),
             attach: attach.then(|| Attach { bone: "head".into(), rig: "default".into(), length_m: 0.1, scale_with_bone: false }),
             levels: Vec::new(),
+            uv_density: None,
         }
     }
 

@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::error::{self, ApiError};
 use crate::tasks::api;
-use crate::{CommandDef, Ctx, Kind, anim, body, designer, eyes, grid, jobs, photo, photo_fit, photo_gate, project, registry, skin, skin_body, skin_work, wear, wizards};
+use crate::{CommandDef, Ctx, Kind, anim, body, designer, eyes, fabric, grid, jobs, photo, photo_fit, photo_gate, project, registry, skin, skin_body, skin_work, wear, wizards};
 
 pub static REGISTRY: &[CommandDef] = &[
     CommandDef {
@@ -230,6 +230,33 @@ pub static REGISTRY: &[CommandDef] = &[
         input: wear::import_input,
         output: wear::import_output,
         run: wear::import,
+    },
+    CommandDef {
+        name: "fabric.make",
+        kind: Kind::Mutation,
+        summary: "Make a fabric: a seamless tiling albedo and tangent-space normal map, procedural (plain weave, twill, denim, knit, felt, linen, canvas, leather; stripes, checks or plaid; a patchwork with stitched seams; wear and dirt), deterministic per seed, stored content-addressed; a worn item takes it through body.wearables[].material.fabric (argv `fabric make`).",
+        limits: "Made from code alone, no image model, so the result can ship under the project's licence. A tile has a real size (tile_mm); threads, bands and patches are rounded to whole repeats per tile. Threads finer than the texture a garment bakes into (texels_per_thread in the export report) average into their colour.",
+        input: fabric::make_input,
+        output: fabric::make_output,
+        run: fabric::make,
+    },
+    CommandDef {
+        name: "fabric.list",
+        kind: Kind::Query,
+        summary: "The fabrics in a store, with their parameters, real tile size and mean colour (optionally a small swatch each), for a picker.",
+        limits: "Reads the fabric manifests; with swatch each fabric's albedo is decoded and shrunk.",
+        input: fabric::list_input,
+        output: fabric::list_output,
+        run: fabric::list,
+    },
+    CommandDef {
+        name: "wearable.texture",
+        kind: Kind::Query,
+        summary: "The base colour texture a worn item gets in export-glb with a material override (tint, fabric with its scale and mode, roughness) or its own, at a preview size, with its roughness, alpha cutoff and the bake report; the clients draw worn items with it.",
+        limits: "The same bake as export-glb at max_size (export bakes up to 2048): the fabric is tiled in the garment's UV space at its UV density (UV units per metre, measured on the modelled mesh), one density per garment. A garment without UVs takes one colour. Results are cached per process by the item, override and size.",
+        input: fabric::texture_input,
+        output: fabric::texture_output,
+        run: fabric::texture,
     },
     CommandDef {
         name: "wearable.attach",
