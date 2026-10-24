@@ -1092,7 +1092,15 @@ fn place_clear(
         let (moved, stats) = lids::collide_dense_forced(positions, dmesh.triangles, &run.eyes, &settings, &forced);
         let p = placement.place(&moved, dmesh, base);
         let c = lid_check_lods(run, &p.game, lods);
-        tried.push(json!({"clearance_mm": clearance * 1000.0, "inside": c.inside, "deepest_mm": c.deepest_mm, "forced": forced.len()}));
+        let mut row = json!({"clearance_mm": clearance * 1000.0, "inside": c.inside, "deepest_mm": c.deepest_mm, "forced": forced.len()});
+        if run.eyes.iter().any(|e| e.interior.is_some()) {
+            let masked = |d: u32| run.eyes.iter().any(|e| e.rule(Some(d as usize)) == lids::Rule::Skip);
+            let gap = |d: u32| run.eyes.iter().map(|e| ((0..3).map(|k| (moved[d as usize][k] - e.centre[k]).powi(2)).sum::<f64>().sqrt() - e.radius) * 1000.0).fold(f64::INFINITY, f64::min);
+            row["forced_interior"] = json!(forced.iter().filter(|&&d| masked(d)).count());
+            row["inside_interior"] = json!(c.inside_vertices.iter().filter(|&&g| masked(base.kept[g])).count());
+            row["inside_dense_gap_mm"] = json!(c.inside_vertices.iter().map(|&g| gap(base.kept[g])).fold(f64::INFINITY, f64::min));
+        }
+        tried.push(row);
         if c.pass {
             return (
                 Some(moved),
@@ -1271,7 +1279,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                 tolerance: number(opts, "lids-tolerance-mm", 0.0)? / 1000.0,
                 smooth: count(opts, "lids-smooth", 4)?,
                 kept: base.kept.clone(),
-                cleared: neutral_clear.as_ref().and_then(|_| spec.eyeballs.as_ref()).map_or(0.0, |e| e.canonical().lid_clearance_mm / 1000.0),
+                cleared: neutral_clear.as_ref().and(spec.eyeballs.as_ref()).map_or(0.0, |e| e.canonical().lid_clearance_mm / 1000.0),
             })
         }
         other => return Err(format!("--lids must be off or auto, got {other}")),
@@ -1489,10 +1497,10 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
         let mut moved = neutral_dense.clone();
         target.add_scaled(1.0, &mut moved);
         let cleared_at = std::time::Instant::now();
-        if let Some(stats) = moved_eyes.as_ref().and_then(|eyes| ch::clear_lids(&spec, &mut moved, &dense.triangles, eyes)) {
-            if stats.pushed > 0 {
-                morph_clear.push(json!({"morph": names[k], "pushed": stats.pushed, "deepest_mm": stats.deepest_mm, "inside_after": stats.inside_after}));
-            }
+        if let Some(stats) = moved_eyes.as_ref().and_then(|eyes| ch::clear_lids(&spec, &mut moved, &dense.triangles, eyes))
+            && stats.pushed > 0
+        {
+            morph_clear.push(json!({"morph": names[k], "pushed": stats.pushed, "deepest_mm": stats.deepest_mm, "inside_after": stats.inside_after}));
         }
         lid_clear_seconds += cleared_at.elapsed().as_secs_f64();
         let timed = std::time::Instant::now();
@@ -2982,7 +2990,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
         let eb = spec.eyeballs.as_ref().map(|e| e.canonical());
         sidecar["eye_lids"] = json!({"clearance_mm": eb.as_ref().map(|e| e.lid_clearance_mm), "seat": eb.as_ref().map(|e| e.seat), "neutral": stats,
                                      "morph_states_pushed": morph_clear, "seconds": lid_clear_seconds,
-                                     "rule": "the eye rig's interior (socket and inner lids) is skipped; every other dense vertex within 0.5..1.3 eye radii of an eye centre and 75 degrees of its gaze is pushed along the eye's radius to the eye surface plus lid_clearance_mm, whatever way it faces, the push spread over its neighbours; the neutral before F, and each morph state (the neutral's cleared shape plus the target) before F, so a morph's delta includes the clearing"});
+                                     "rule": "the eye rig's interior (socket and inner lids) is skipped; every other dense vertex within 0.5..1.3 eye radii of an eye centre and 90 degrees of its gaze (the whole front half) is pushed along the eye's radius to the eye surface plus lid_clearance_mm, whatever way it faces, the push spread over its neighbours; the neutral before F, and each morph state (the neutral's cleared shape plus the target) before F, so a morph's delta includes the clearing"});
     }
     if let Some(stem) = lod0_out {
         let obj_path = stem.with_extension("obj");
@@ -3056,6 +3064,28 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lod_lid_check_never_reports_a_vertex_the_eye_calls_interior() {
+        let mesh = gf_geom::eyeball::EyeballShape::default().mesh().unwrap().placed([0.0; 3], [0.0, -1.0, 0.0]).unwrap();
+        let eye = lids::eye_from_mesh([0.0; 3], 0.012, [0.0, -1.0, 0.0], &mesh).unwrap();
+        let game = vec![[-0.002, -0.011, -0.002], [0.002, -0.011, -0.002], [0.0, -0.011, 0.003], [0.004, -0.0105, 0.003]];
+        let triangles: Vec<[u32; 3]> = vec![[0, 2, 1], [1, 2, 3]];
+        let coarse: (Vec<u32>, Vec<[u32; 3]>) = (vec![1, 2, 3], vec![[0, 1, 2]]);
+        let kept = vec![40, 41, 42, 43];
+        let mut interior = vec![false; 50];
+        interior[42] = true;
+        interior[43] = true;
+        let run = LidRun { eyes: vec![eye.with_interior(Some(std::sync::Arc::new(interior)))], step: 5e-5, max: 1e-3, front: 75.0, tolerance: 0.0, smooth: 0, kept, cleared: 0.0 };
+        let all: Vec<u32> = (0..4).collect();
+        let lods: Vec<(&[u32], &[[u32; 3]])> = vec![(&all, &triangles), (&coarse.0, &coarse.1)];
+        let c = lid_check_lods(&run, &game, &lods);
+        let mut reported = c.inside_vertices.clone();
+        reported.sort_unstable();
+        reported.dedup();
+        assert_eq!(reported, vec![0, 1], "game 2 and 3 sit inside the eye but map to interior dense vertices, on every level");
+        assert!(reported.iter().all(|&g| run.eyes[0].rule(Some(run.kept[g] as usize)) != lids::Rule::Skip));
+    }
 
     #[test]
     fn coarse_power_keeps_more_only_on_the_gentle_levels() {

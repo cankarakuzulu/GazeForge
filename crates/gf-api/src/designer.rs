@@ -1023,7 +1023,7 @@ pub fn settle_mesh(input: &Value) -> Result<Settled, ApiError> {
 }
 
 pub fn lids_report(stats: &gf_geom::lids::CollideStats) -> Value {
-    json!({"stats": stats, "rule": "the eye rig's interior (socket and inner lids) is skipped; every other dense vertex within 0.5..1.3 eye radii of an eye centre and 75 degrees of its gaze is pushed along the eye's radius to the eye surface plus eyeballs.lid_clearance_mm, whatever way it faces, and the push is spread over its neighbours"})
+    json!({"stats": stats, "rule": "the eye rig's interior (socket and inner lids) is skipped; every other dense vertex within 0.5..1.3 eye radii of an eye centre and 90 degrees of its gaze (the whole front half) is pushed along the eye's radius to the eye surface plus eyeballs.lid_clearance_mm, whatever way it faces, and the push is spread over its neighbours"})
 }
 
 pub fn settle(_: &Ctx, input: &Value) -> Result<Value, ApiError> {

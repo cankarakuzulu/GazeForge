@@ -203,7 +203,9 @@ fn interiors(store: &Store, rig: &gf_core::eyerig::EyeRigManifest) -> Result<Opt
     Ok(Some(loaded))
 }
 
-pub fn model_eyes_seated(store: &Store, catalog: &str, eb: &gf_core::eyerig::EyeballSpec) -> Result<Option<(Vec<Eye>, Vec<SeatReport>)>, String> {
+pub type SeatedEyes = (Vec<Eye>, Vec<SeatReport>);
+
+pub fn model_eyes_seated(store: &Store, catalog: &str, eb: &gf_core::eyerig::EyeballSpec) -> Result<Option<SeatedEyes>, String> {
     let eb = eb.canonical();
     let Some(choice) = eb.model.as_ref() else { return Ok(None) };
     let rig_ref = eb.rig.as_deref().ok_or("eyeballs.model needs eyeballs.rig")?;
@@ -235,7 +237,7 @@ pub fn model_eyes_seated(store: &Store, catalog: &str, eb: &gf_core::eyerig::Eye
     Ok(Some((eyes, report)))
 }
 
-pub const LID_FRONT_DEG: f64 = 75.0;
+pub const LID_FRONT_DEG: f64 = 90.0;
 pub const LID_SMOOTH: usize = 8;
 
 pub fn clear_lids(spec: &Spec, dense: &mut [[f64; 3]], triangles: &[[u32; 3]], eyes: &[Eye]) -> Option<gf_geom::lids::CollideStats> {
