@@ -14,7 +14,8 @@ use super::{Options, need, number, only};
 
 pub const IMPORT_PACK_KEYS: &[&str] = &["store", "dense", "macro-base", "pin-top"];
 pub const IMPORT_CATALOG_KEYS: &[&str] = &["store", "targets", "pack"];
-pub const IMPORT_EYERIG_KEYS: &[&str] = &["store", "catalog", "makehuman", "macro"];
+pub const IMPORT_EYERIG_KEYS: &[&str] = &["store", "catalog", "makehuman", "macro", "seat-gap-mm", "seat-radius-mm", "seat-central-mm"];
+pub const SEAT_EYERIG_KEYS: &[&str] = &["store", "rig", "catalog", "seat-gap-mm", "seat-radius-mm", "seat-central-mm", "seat-left-mm", "seat-right-mm"];
 pub const IMPORT_GAME_KEYS: &[&str] = &["store", "base", "pack"];
 pub const CREATE_KEYS: &[&str] = &[
     "store",
@@ -43,6 +44,7 @@ pub fn run(group: &str, verb: &str, opts: &Options) -> Result<Value, String> {
         ("store", "import-catalog") => import_catalog(opts),
         ("store", "import-game") => import_game(opts),
         ("store", "import-eyerig") => import_eyerig(opts),
+        ("store", "seat-eyerig") => seat_eyerig(opts),
         ("character", "create") => create(opts),
         ("character", "validate") => validate(opts),
         ("character", "evaluate") => evaluate(opts),
@@ -96,13 +98,58 @@ fn import_catalog(opts: &Options) -> Result<Value, String> {
 fn import_eyerig(opts: &Options) -> Result<Value, String> {
     only(opts, "store import-eyerig", &[IMPORT_EYERIG_KEYS])?;
     let store = open_store(opts)?;
-    let (reference, manifest) = store.import_eyerig(Path::new(need(opts, "makehuman")?), need(opts, "catalog")?, macro_source(opts)?.as_ref().map(|m| &m.definition))?;
+    let seat = seat_options(opts)?;
+    let (reference, manifest) = store.import_eyerig(Path::new(need(opts, "makehuman")?), need(opts, "catalog")?, macro_source(opts)?.as_ref().map(|m| &m.definition), &seat)?;
     let left = manifest.targets.values().filter(|s| s.left.is_some()).count();
     let right = manifest.targets.values().filter(|s| s.right.is_some()).count();
     Ok(json!({"ok": true, "command": "store import-eyerig", "eyerig": reference, "catalog": manifest.catalog,
               "helper_vertices": [manifest.helpers.left.len(), manifest.helpers.right.len()],
               "targets_moving_left": left, "targets_moving_right": right,
-              "registration": manifest.registration, "missing": manifest.missing}))
+              "registration": manifest.registration, "missing": manifest.missing, "seat": seat_summary(&manifest)}))
+}
+
+fn triple(opts: &Options, key: &str) -> Result<Option<[f64; 3]>, String> {
+    let Some(text) = opts.get(key) else { return Ok(None) };
+    let v: Vec<f64> = text.split(',').map(|t| t.trim().parse::<f64>().map_err(|_| format!("--{key} takes three numbers out,up,forward in mm, got {text}"))).collect::<Result<_, _>>()?;
+    if v.len() != 3 || v.iter().any(|x| !x.is_finite() || x.abs() > gf_core::eyerig::OFFSET_MM_RANGE) {
+        return Err(format!("--{key} takes three finite numbers out,up,forward within +-{} mm, got {text}", gf_core::eyerig::OFFSET_MM_RANGE));
+    }
+    Ok(Some([v[0], v[1], v[2]]))
+}
+
+fn seat_options(opts: &Options) -> Result<gf_core::eyerig::SeatOptions, String> {
+    let defaults = gf_core::eyerig::SeatOptions::default();
+    let rim = gf_geom::eye_seat::RimSettings { central_mm: number(opts, "seat-central-mm", defaults.rim.central_mm)?, ..defaults.rim.clone() };
+    let given = match (triple(opts, "seat-left-mm")?, triple(opts, "seat-right-mm")?) {
+        (Some(left), Some(right)) => Some(gf_core::eyerig::Sides { left, right }),
+        (None, None) => None,
+        _ => return Err("--seat-left-mm and --seat-right-mm go together".into()),
+    };
+    Ok(gf_core::eyerig::SeatOptions { radius_mm: number(opts, "seat-radius-mm", defaults.radius_mm)?, gap_mm: number(opts, "seat-gap-mm", defaults.gap_mm)?, rim, given, ..defaults })
+}
+
+fn seat_summary(rig: &gf_core::eyerig::EyeRigManifest) -> Value {
+    match &rig.seat {
+        Some(s) => {
+            let side = |x: &gf_core::eyerig::SeatSide| json!({"offset_mm": x.offset_mm, "rim_vertices": x.rim_vertices, "rim_central": x.rim.len(), "opening_px": x.opening_px,
+                                                           "central_gap_mm": x.gap_mm, "interior_vertices": x.interior.count, "interior": x.interior.blob});
+            json!({"method": s.method, "radius_mm": s.radius_mm, "gap_mm": s.gap_mm, "left": side(&s.left), "right": side(&s.right)})
+        }
+        None => Value::Null,
+    }
+}
+
+fn seat_eyerig(opts: &Options) -> Result<Value, String> {
+    only(opts, "store seat-eyerig", &[SEAT_EYERIG_KEYS])?;
+    let store = open_store(opts)?;
+    let from = match (opts.get("rig"), opts.get("catalog")) {
+        (Some(r), _) => r.clone(),
+        (None, Some(c)) => store.find_eyerig(c)?.ok_or_else(|| format!("the store has no eye rig for catalog {c}: store import-eyerig makes one"))?,
+        (None, None) => return Err("store seat-eyerig needs --rig, or --catalog to seat the store's rig for it".into()),
+    };
+    let from = from.as_str();
+    let (reference, manifest) = store.seat_eyerig(from, &seat_options(opts)?)?;
+    Ok(json!({"ok": true, "command": "store seat-eyerig", "eyerig": reference, "from": from, "catalog": manifest.catalog, "seat": seat_summary(&manifest)}))
 }
 
 fn import_game(opts: &Options) -> Result<Value, String> {

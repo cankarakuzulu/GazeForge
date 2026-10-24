@@ -18,6 +18,7 @@ pub fn generate_input() -> Value {
                "rig": {"type": "string", "minLength": 1, "description": "an eye rig reference; default: the store's rig for the catalog"},
                "radius_mm": {"type": "number", "minimum": 5, "maximum": 20, "description": "eyeball radius in mm, 5 to 20, default 12"},
                "helper_radius": {"type": "boolean", "description": "use the radius of MakeHuman's helper eyeball instead of radius_mm"},
+               "seat": {"type": "boolean", "description": "with a seated eye rig, put each eye in its lids (default true); false keeps it on the helper eyeball's centre"},
                "model": {"type": "string", "minLength": 1, "description": "an eye model of the inventory (eyes.inventory); its proportions are used unless shape is given, and the file records the model"},
                "shape": {"type": "object", "description": "eyeball shape: cornea_curvature (cornea radius of curvature over the eyeball radius, 0.65), limbus (limbus diameter over the radius, 0.96), iris_depth (iris plane behind the cornea apex, over the radius, 0.24), pupil (pupil radius over the limbus radius, 0.3), segments (32), rings (16)"},
                "gaze": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "gaze direction in the dense frame, default [0, -1, 0] (the base head looks along -y)"},
@@ -202,22 +203,30 @@ pub fn generate(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     let mut eyes = Vec::new();
     let mut report = Vec::new();
     let mut triangles = 0;
+    let seated = input.get("seat").and_then(Value::as_bool).unwrap_or(true);
     for (name, helper) in [("left", &rig.helpers.left), ("right", &rig.helpers.right)] {
         let n = helper.len().max(1) as f64;
-        let centre = [0, 1, 2].map(|k| helper.iter().map(|p| p[k]).sum::<f64>() / n);
+        let mut centre = [0, 1, 2].map(|k| helper.iter().map(|p| p[k]).sum::<f64>() / n);
         let helper_radius = helper.iter().map(|p| (0..3).map(|k| (p[k] - centre[k]).powi(2)).sum::<f64>().sqrt()).sum::<f64>() / n;
         eyeball.radius_mm = if input.get("helper_radius").and_then(Value::as_bool).unwrap_or(false) {
             helper_radius * 1000.0
         } else {
             input.get("radius_mm").and_then(Value::as_f64).unwrap_or(DEFAULT_RADIUS_MM)
         };
+        let seat = rig.seat.as_ref().map(|s| s.offset_mm(&rig, name == "left", gaze, eyeball.radius_mm));
+        if let (Some(off), true) = (seat, seated) {
+            let f = gf_core::eyerig::eye_frame(centre, gaze);
+            centre = [0, 1, 2].map(|k| centre[k] + (off[0] * f.out[k] + off[1] * f.up[k] + off[2] * f.forward[k]) / 1000.0);
+        }
         let mesh = eyeball.mesh().map_err(ApiError::invalid)?.placed(centre, gaze).map_err(ApiError::invalid)?;
         triangles += mesh.triangles.len();
-        report.push(json!({"side": name, "centre_mm": centre.map(|x| (x * 1e5).round() / 100.0), "radius_mm": eyeball.radius_mm, "helper_radius_mm": helper_radius * 1000.0}));
+        report.push(json!({"side": name, "centre_mm": centre.map(|x| (x * 1e5).round() / 100.0), "radius_mm": eyeball.radius_mm, "helper_radius_mm": helper_radius * 1000.0,
+                           "seat_mm": seat, "seated": seat.is_some() && seated}));
         eyes.push(json!({"name": name, "centre": centre, "radius": eyeball.radius_mm / 1000.0, "gaze": gaze, "vertices": mesh.positions, "triangles": mesh.triangles,
                          "normals": mesh.normals, "uvs": mesh.uvs, "parts": mesh.parts, "shape": eyeball}));
     }
-    let doc = json!({"eyes": eyes, "model": model, "generator": {"command": "eyes.generate", "rig": rig_ref, "placement": "the centres of MakeHuman's helper eyeballs on the dense base"}});
+    let placement = if rig.seat.is_some() && seated { "the centres of MakeHuman's helper eyeballs on the dense base, moved by the eye rig's seat into the lids" } else { "the centres of MakeHuman's helper eyeballs on the dense base" };
+    let doc = json!({"eyes": eyes, "model": model, "generator": {"command": "eyes.generate", "rig": rig_ref, "placement": placement}});
     let bytes = serde_json::to_vec(&doc).map_err(|e| ApiError::internal(e.to_string()))?;
     gf_geom::lids::eyes_from_json(std::str::from_utf8(&bytes).map_err(|e| ApiError::internal(e.to_string()))?).map_err(|e| ApiError::internal(format!("the generated eyes do not load: {e}")))?;
     let out = text(input, "out");

@@ -919,7 +919,7 @@ pub fn gates_lids(opts: &Options) -> Result<Value, String> {
                 let d = dp.map_or([0.0; 3], |m| m.normals[i]);
                 from_gltf([0, 1, 2].map(|k| mesh.normals[i][k] + d[k]))
             }).collect();
-            lids::lid_check(&p, &n, &eyes, front, tolerance)
+            lids::lid_check(&p, &n, lids::Ids::Unknown, &eyes, front, tolerance)
         };
         let neutral = check(None);
         let mut morph_counts = serde_json::Map::new();
@@ -986,18 +986,21 @@ struct LidRun {
     front: f64,
     tolerance: f64,
     smooth: usize,
+    kept: Vec<u32>,
+    cleared: f64,
 }
 
-fn lid_check_game(run: &LidRun, game: &[Point], triangles: &[[u32; 3]]) -> lids::LidCheck {
+fn lid_check_game(run: &LidRun, game: &[Point], map: &[u32], triangles: &[[u32; 3]]) -> lids::LidCheck {
     let normals = gm::game_normals(game, triangles);
-    lids::lid_check(game, &normals, &run.eyes, run.front, run.tolerance)
+    let ids: Vec<u32> = map.iter().map(|&j| run.kept.get(j as usize).copied().unwrap_or(u32::MAX)).collect();
+    lids::lid_check(game, &normals, lids::Ids::Of(&ids), &run.eyes, run.front, run.tolerance)
 }
 
 fn lid_check_lods(run: &LidRun, game: &[Point], lods: &[(&[u32], &[[u32; 3]])]) -> lids::LidCheck {
     let mut total = lids::LidCheck { front_deg: run.front, tolerance_mm: run.tolerance * 1000.0, ..Default::default() };
     for (map, triangles) in lods {
         let local: Vec<Point> = map.iter().map(|&j| game[j as usize]).collect();
-        let c = lid_check_game(run, &local, triangles);
+        let c = lid_check_game(run, &local, map, triangles);
         total.vertices += c.vertices;
         total.candidates += c.candidates;
         total.inside += c.inside;
@@ -1020,7 +1023,7 @@ fn lid_touch_up(run: &LidRun, game: &mut [Point], lods: &[(&[u32], &[[u32; 3]])]
         vertices.sort_unstable();
         vertices.dedup();
         for g in vertices {
-            if let Some(q) = lids::push_out(&run.eyes, game[g], run.front, run.tolerance + TOUCH_MARGIN) {
+            if let Some(q) = lids::push_out(&run.eyes, game[g], run.kept.get(g).map(|&d| d as usize), run.front, run.tolerance + TOUCH_MARGIN) {
                 let p = game[g];
                 largest = largest.max(((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) + (q[2] - p[2]).powi(2)).sqrt());
                 game[g] = q;
@@ -1039,7 +1042,7 @@ fn settle(run: &LidRun, game: &mut [Point], lods: &[(&[u32], &[[u32; 3]])], unta
         let mut changed = touch["moved"].as_u64().unwrap_or(0) > 0;
         let mut row = json!({"lids": touch});
         if let Some((iterations, cap)) = untangle {
-            let project = |p: Point| lids::push_out(&run.eyes, p, run.front, run.tolerance + TOUCH_MARGIN).unwrap_or(p);
+            let project = |g: u32, p: Point| lids::push_out(&run.eyes, p, run.kept.get(g as usize).map(|&d| d as usize), run.front, run.tolerance + TOUCH_MARGIN).unwrap_or(p);
             let (shift, report) = gm::untangle_projected(game, lods, iterations, cap, &project);
             if report.moved_vertices > 0 {
                 changed = true;
@@ -1079,7 +1082,8 @@ fn place_clear(
     }
     let mut tried = Vec::new();
     let mut forced: Vec<u32> = first.inside_vertices.iter().map(|&g| base.kept[g]).collect();
-    for k in 0.. {
+    let first_k = if run.cleared > 0.0 { (run.cleared / run.step + 1e-6).floor() as usize + 1 } else { 0 };
+    for k in first_k.. {
         let clearance = k as f64 * run.step;
         if clearance > run.max + 1e-12 {
             break;
@@ -1114,8 +1118,8 @@ fn lid_final(run: &LidRun, levels: &[Level], neutral: &[Point], states: &[Vec<Po
     let mut pass = true;
     for level in levels {
         let pick = |g: &[Point]| -> Vec<Point> { level.map.iter().map(|&j| g[j as usize]).collect() };
-        let n = lid_check_game(run, &pick(neutral), &level.triangles);
-        let checks: Vec<lids::LidCheck> = states.iter().map(|g| lid_check_game(run, &pick(g), &level.triangles)).collect();
+        let n = lid_check_game(run, &pick(neutral), &level.map, &level.triangles);
+        let checks: Vec<lids::LidCheck> = states.iter().map(|g| lid_check_game(run, &pick(g), &level.map, &level.triangles)).collect();
         let worst = checks.iter().map(|c| c.inside).max().unwrap_or(0);
         let failing: Vec<Value> =
             checks.iter().zip(names).filter(|(c, _)| c.inside > 0).map(|(c, name)| json!({"morph": name, "inside": c.inside, "deepest_mm": c.deepest_mm})).collect();
@@ -1201,7 +1205,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
         None => None,
     };
     crate::jobs::progress("evaluate", 0, 1, "spec to dense");
-    let (positions, _, evaluation, pin) = ch::evaluate_traced(&store, &spec, source.as_ref())?;
+    let (mut positions, _, evaluation, pin) = ch::evaluate_traced(&store, &spec, source.as_ref())?;
     let base_eyes = match ch::model_eyes(&store, &spec)? {
         Some(eyes) => Some(eyes),
         None if spec.eyeballs.is_some() => opts.get("eyes").map(|p| gf_io::load_eyes(Path::new(p))).transpose()?,
@@ -1217,6 +1221,9 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
     let mut eye_parts: Vec<gltf::PartMesh> = Vec::new();
     let placement = placer_with(opts, version, moved_eyes.clone())?;
     let (_, dense) = store.load_pack(&spec.base.pack)?;
+    let lid_clear_started = std::time::Instant::now();
+    let neutral_clear = moved_eyes.as_ref().and_then(|eyes| ch::clear_lids(&spec, &mut positions, &dense.triangles, eyes));
+    let mut lid_clear_seconds = lid_clear_started.elapsed().as_secs_f64();
     let catalog = store.load_catalog(&spec.base.catalog)?;
     let game_ref = spec.base.game_base.clone().ok_or("export-glb needs a spec with base.game_base")?;
     let (manifest, base) = store.load_game(&game_ref)?;
@@ -1263,6 +1270,8 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                 front,
                 tolerance: number(opts, "lids-tolerance-mm", 0.0)? / 1000.0,
                 smooth: count(opts, "lids-smooth", 4)?,
+                kept: base.kept.clone(),
+                cleared: neutral_clear.as_ref().and_then(|_| spec.eyeballs.as_ref()).map_or(0.0, |e| e.canonical().lid_clearance_mm / 1000.0),
             })
         }
         other => return Err(format!("--lids must be off or auto, got {other}")),
@@ -1462,7 +1471,13 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
     }
     let lid_refs: Vec<(&[u32], &[[u32; 3]])> = lid_lods.iter().map(|(m, t)| (m.as_slice(), t.as_slice())).collect();
     crate::jobs::progress("place", 0, ids.len() as u64 + 1, "neutral");
+    let mut lid_seconds = 0.0f64;
+    let mut lid_tries = 0usize;
+    let timed = std::time::Instant::now();
     let (collided, mut neutral, neutral_lids) = place_clear(placement.as_ref(), lid_run.as_ref(), &positions, &dmesh, &base, &lid_refs);
+    lid_tries += neutral_lids["tried"].as_array().map_or(0, Vec::len);
+    lid_seconds += timed.elapsed().as_secs_f64();
+    let mut morph_clear: Vec<Value> = Vec::new();
     let neutral_dense = collided.unwrap_or_else(|| positions.clone());
     let uvs0 = neutral.triangle_uvs.clone().unwrap_or_else(|| base.triangle_uvs.clone());
     let mut morph_games = Vec::new();
@@ -1473,7 +1488,17 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
         let target = load(id)?;
         let mut moved = neutral_dense.clone();
         target.add_scaled(1.0, &mut moved);
+        let cleared_at = std::time::Instant::now();
+        if let Some(stats) = moved_eyes.as_ref().and_then(|eyes| ch::clear_lids(&spec, &mut moved, &dense.triangles, eyes)) {
+            if stats.pushed > 0 {
+                morph_clear.push(json!({"morph": names[k], "pushed": stats.pushed, "deepest_mm": stats.deepest_mm, "inside_after": stats.inside_after}));
+            }
+        }
+        lid_clear_seconds += cleared_at.elapsed().as_secs_f64();
+        let timed = std::time::Instant::now();
         let (_, placed, lid_report) = place_clear(placement.as_ref(), lid_run.as_ref(), &moved, &dmesh, &base, &lid_refs);
+        lid_tries += lid_report["tried"].as_array().map_or(0, Vec::len);
+        lid_seconds += timed.elapsed().as_secs_f64();
         morph_lids.push(lid_report);
         if extended {
             slips.push(match (&neutral.triangle_uvs, &placed.triangle_uvs) {
@@ -1555,6 +1580,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
         }
     }
     let mut lid_touch = Value::Null;
+    let touch_started = std::time::Instant::now();
     if let Some(run) = &lid_run {
         crate::jobs::progress("lids", 0, 1, "");
         let lods: Vec<(&[u32], &[[u32; 3]])> = levels.iter().map(|l| (l.map.as_slice(), l.triangles.as_slice())).collect();
@@ -1584,7 +1610,10 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
         lid_touch = json!({"neutral": neutral_touch, "morph_states": rows,
                            "note": "after the facing repair, a vertex the check still finds inside an eye on any LOD is moved along the eye's radius to its surface plus tolerance + 0.01 mm (game level, up to 4 passes); with a facing repair the untangle runs again after it, alternating up to 4 rounds until neither moves a vertex; the neutral's moves are applied to every morph state too"});
     }
+    let touch_seconds = touch_started.elapsed().as_secs_f64();
+    let final_started = std::time::Instant::now();
     let lid_gate = lid_run.as_ref().map(|run| lid_final(run, &levels, &neutral.game, &morph_games, &names));
+    let final_seconds = final_started.elapsed().as_secs_f64();
     let mut screens = screens;
     let mut lod_selection = Value::Null;
     if measured {
@@ -2944,9 +2973,16 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
         sidecar["lids"] = json!({
             "mode": "auto", "step_mm": run.step * 1000.0, "max_mm": run.max * 1000.0, "front_deg": run.front, "tolerance_mm": run.tolerance * 1000.0,
             "smooth": run.smooth,
-            "method": "after F, the finest LOD is checked against the eyes; a state that fails is collided at dense level (collide-lids) with clearance 0, step, 2 x step, ... up to max_mm, F re-run each time, and the first clearance that passes is kept; a state that passes is left untouched; morph states start from the neutral's dense shape as exported",
+            "method": "after F, the finest LOD is checked against the eyes; a state that fails is collided at dense level (collide-lids) with clearance 0, step, 2 x step, ... up to max_mm, F re-run each time, and the first clearance that passes is kept; a state that passes is left untouched; morph states start from the neutral's dense shape as exported; with a seated eye rig every state is cleared first (eye_lids), the check skips the rig's socket and inner lids and tests the rest whatever way it faces, and the search starts one step above the lid clearance",
             "neutral": neutral_lids, "morph_states_collided": collided, "morphs": morphs, "touch_up": lid_touch,
-            "final": lid_gate.as_ref().map(|g| g.0.clone())});
+            "final": lid_gate.as_ref().map(|g| g.0.clone()),
+            "seconds": {"place_and_collide": lid_seconds, "collide_tries": lid_tries, "touch_up": touch_seconds, "final_check": final_seconds}});
+    }
+    if let Some(stats) = &neutral_clear {
+        let eb = spec.eyeballs.as_ref().map(|e| e.canonical());
+        sidecar["eye_lids"] = json!({"clearance_mm": eb.as_ref().map(|e| e.lid_clearance_mm), "seat": eb.as_ref().map(|e| e.seat), "neutral": stats,
+                                     "morph_states_pushed": morph_clear, "seconds": lid_clear_seconds,
+                                     "rule": "the eye rig's interior (socket and inner lids) is skipped; every other dense vertex within 0.5..1.3 eye radii of an eye centre and 75 degrees of its gaze is pushed along the eye's radius to the eye surface plus lid_clearance_mm, whatever way it faces, the push spread over its neighbours; the neutral before F, and each morph state (the neutral's cleared shape plus the target) before F, so a morph's delta includes the clearing"});
     }
     if let Some(stem) = lod0_out {
         let obj_path = stem.with_extension("obj");
@@ -2992,6 +3028,9 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
     }
     if lid_run.is_some() {
         result["lids"] = sidecar["lids"].clone();
+    }
+    if neutral_clear.is_some() {
+        result["eye_lids"] = sidecar["eye_lids"].clone();
     }
     if !bake_report.is_null() {
         result["bake"] = bake_report;

@@ -865,7 +865,7 @@ impl Studio<'_> {
         if add {
             let (left, right) = live.map_or((EyeAdjust::default(), EyeAdjust::default()), |e| (e.left, e.right));
             let model = er::EyeModelChoice { id: DEFAULT_EYE.into(), radius_mm: gf_api::eyes::DEFAULT_RADIUS_MM };
-            let spec = EyeballSpec { follow: er::FOLLOW_HELPER.into(), rig: Some(rig), model: Some(model), left, right };
+            let spec = EyeballSpec { left, right, ..EyeballSpec::new(er::FOLLOW_HELPER, Some(rig), Some(model)) };
             self.world.shape_event(crate::shape::ShapeEvent::Preview(vec![crate::shape::Edit::Eyes(Some(spec))]));
             self.world.shape_event(crate::shape::ShapeEvent::Commit(trf("eyes.undo_model", &[("name", &tr_or(&format!("eyes.model.{DEFAULT_EYE}"), DEFAULT_EYE))])));
         }

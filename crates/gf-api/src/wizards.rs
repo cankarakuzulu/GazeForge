@@ -10,7 +10,7 @@ pub const FORMAT: &str = "gazeforge.wizard-run/1";
 pub const SAVED_CHARACTER: &str = "character.gfchar.json";
 
 pub fn definitions() -> Vec<Value> {
-    vec![setup(), build_base(), lods(), eyes(), create(), photos(), export(), bake_physics(), body(), wearable(), bind_garment(), make_garment(), groom_cards(), attach_solid(), check(), lids(), macros()]
+    vec![setup(), build_base(), lods(), eyes(), seat_eyes(), create(), photos(), export(), bake_physics(), body(), wearable(), bind_garment(), make_garment(), groom_cards(), attach_solid(), check(), lids(), macros()]
 }
 
 fn eyes() -> Value {
@@ -19,13 +19,30 @@ fn eyes() -> Value {
         "summary": "An eyes file for the store's base head: a procedural eyeball in each socket, placed by the store's eye rig. Give it in the Store section's Eyes field, or to the Export and eyelid tasks.",
         "steps": [
             {"id": "generate", "title": "Eyes", "command": "eyes.generate",
-             "help": "The model sets the eyeball's proportions (an id from the eye inventory, such as brown-medium; empty uses the default shape). The radius is 5 to 20 mm (12 by default), or MakeHuman's helper radius. The store needs its eye rig (the Eye rig step of Set up a store).",
+             "help": "The model sets the eyeball's proportions (an id from the eye inventory, such as brown-medium; empty uses the default shape). The radius is 5 to 20 mm (12 by default), or MakeHuman's helper radius. The store needs its eye rig (the Eye rig step of Set up a store). A seated eye rig puts each eye in its lids; turn Seat off to keep it on MakeHuman's helper eyeball.",
              "fields": [{"name": "store", "label": "Store folder", "widget": "folder", "bind": "$run.store", "common": true},
                         {"name": "catalog", "label": "Target catalog (sha256:...)", "bind": "$run.catalog", "common": true},
                         {"name": "model", "label": "Eye model", "common": true},
                         {"name": "radius_mm", "label": "Eyeball radius (mm)", "common": true},
+                        {"name": "seat", "label": "Seat the eyes in the lids"},
                         {"name": "helper_radius", "label": "Use MakeHuman's helper radius"},
                         {"name": "out", "label": "Eyes file", "widget": "file_save", "ext": ".json", "bind": "$dir/eyes.json", "common": true}],
+             "shows": [{"kind": "report"}]},
+        ],
+    })
+}
+
+fn seat_eyes() -> Value {
+    json!({
+        "id": "seat_eyes", "title": "Seat the eyes in the lids", "group": "Setup", "developer": false,
+        "summary": "A new eye rig whose eye models sit in the base's lids instead of on MakeHuman's deeper helper eyeballs, and which knows the socket and inner lids, so the lids are kept off the eyeballs on every character.",
+        "steps": [
+            {"id": "seat", "title": "Seat", "command": "store.seat_eyerig",
+             "help": "Each eye model is moved from the helper eyeball's centre until the central part of its lid rim, seen from the front, stands the gap off it (0.6 mm by default); the socket and the inner lids are found from the back of the socket. The new rig goes into the store beside the old one and becomes the store's rig for the catalog; characters that name the old rig keep it.",
+             "fields": [{"name": "store", "label": "Store folder", "widget": "folder", "bind": "$run.store", "common": true},
+                        {"name": "catalog", "label": "Target catalog (sha256:...)", "bind": "$run.catalog", "common": true},
+                        {"name": "rig", "label": "Eye rig to seat (empty: the store's rig for the catalog)"},
+                        {"name": "seat_gap_mm", "label": "Lid gap (mm)", "common": true}],
              "shows": [{"kind": "report"}]},
         ],
     })
@@ -60,7 +77,7 @@ fn setup() -> Value {
                         {"name": "base", "label": "Game base folder", "widget": "folder", "common": true}],
              "shows": [{"kind": "report"}]},
             {"id": "eyerig", "title": "Eye rig", "command": "store.import_eyerig", "optional": true,
-             "help": "MakeHuman's helper eyeballs and their per-target moves, so eyeballs follow the character and eye models can be placed. It needs the pack imported with its macro base sliders: a pack registered at another state is refused (median skin distance over 2 mm).",
+             "help": "MakeHuman's helper eyeballs and their per-target moves, so eyeballs follow the character and eye models can be placed. It needs the pack imported with its macro base sliders: a pack registered at another state is refused (median skin distance over 2 mm). The eye models are seated in the base's lids, and the socket and inner lids are found, so the lids can be kept off the eyeballs.",
              "fields": [hidden("store", "$pack.input.store"), hidden("catalog", "$catalog.result.catalog"),
                         {"name": "makehuman", "label": "MakeHuman data folder", "widget": "folder", "common": true},
                         {"name": "macro", "label": "Macro definition", "widget": "file_open", "ext": ".json", "common": true}],
@@ -328,12 +345,14 @@ fn lids() -> Value {
         "summary": "Dense eyelid vertices pushed out of the eyeballs, with the area inside the eyes before and after.",
         "steps": [
             {"id": "collide", "title": "Collide", "command": "lids.collide",
-             "help": "Positions are base, shape:NAME or a dense .npy; the result is a dense .npy.",
+             "help": "Positions are base, shape:NAME or a dense .npy; the result is a dense .npy. With a store and a seated eye rig, the rig's socket and inner lids are left alone and every other vertex in front of an eye is pushed out, whatever way it faces; without them, only skin facing away from the eye is.",
              "fields": [{"name": "dense", "label": "Dense base folder", "widget": "folder", "common": true},
                         {"name": "positions", "label": "Positions", "common": true},
                         {"name": "eyes", "label": "Eyes file", "widget": "file_open", "ext": ".json", "common": true},
                         {"name": "out", "label": "Output .npy", "widget": "file_save", "ext": ".npy", "bind": "$dir/collided.npy", "common": true},
-                        {"name": "clearance", "label": "Clearance (mm)", "common": true}],
+                        {"name": "clearance", "label": "Clearance (mm)", "common": true},
+                        {"name": "store", "label": "Store folder", "widget": "folder", "bind": "$run.store"},
+                        {"name": "rig", "label": "Seated eye rig (sha256:...)"}],
              "shows": [{"kind": "report"}]},
         ],
     })

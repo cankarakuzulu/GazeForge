@@ -1275,7 +1275,7 @@ function eyeInput() {
   return input;
 }
 
-function eyeKey() { return D.eyeballs?.model ? `${D.eyeballs.rig}|${D.eyeballs.model.id}|${D.eyeballs.model.radius_mm ?? 12}` : `file|${opt("eyes") || ""}`; }
+function eyeKey() { return D.eyeballs?.model ? `${D.eyeballs.rig}|${D.eyeballs.model.id}|${D.eyeballs.model.radius_mm ?? 12}|${D.eyeballs.seat !== false}` : `file|${opt("eyes") || ""}`; }
 
 async function eyeLook(model) {
   if (!model || D.eyeLooks.has(model)) return;
@@ -1604,6 +1604,7 @@ function makeApi(panelId) {
     requestRender: () => request(false),
     grid: gridApi(),
     eyes: { get: () => (D.eyeballs ? JSON.parse(JSON.stringify(D.eyeballs)) : null), set: setEyeballs, rig: () => D.eyerig, placed: () => D.eyesPlaced, hasEyes: () => !!D.eyeBase?.length,
+            seated: (rig) => !!D.eyerigSeats?.[rig],
             onChange: (cb) => { if (typeof cb === "function") D.eyeListeners.push(cb); } },
     body: { get: () => (D.start.body ? JSON.parse(JSON.stringify(D.start.body)) : null), set: setBody },
     skin: { get: () => (D.start.skin ? JSON.parse(JSON.stringify(D.start.skin)) : null), set: setSkin, status: () => D.skinStatus, game: () => D.base.game,
@@ -2277,6 +2278,7 @@ async function main() {
   D.start = sl.start;
   D.eyeballs = sl.start.eyeballs ?? null;
   D.eyerig = sl.eyerig ?? null;
+  D.eyerigSeats = sl.eyerig_seats || {};
   if (!D.eyeballs && D.eyerig && !opt("eyes")) {
     D.eyeballs = defaultEyeballs(null);
     D.start.eyeballs = defaultEyeballs(null);

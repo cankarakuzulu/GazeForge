@@ -169,6 +169,41 @@ pub fn model_eyes(store: &Store, spec: &Spec) -> Result<Option<Vec<Eye>>, String
 }
 
 pub fn model_eyes_for(store: &Store, catalog: &str, eb: &gf_core::eyerig::EyeballSpec) -> Result<Option<Vec<Eye>>, String> {
+    Ok(model_eyes_seated(store, catalog, eb)?.map(|(eyes, _)| eyes))
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct SeatReport {
+    pub side: &'static str,
+    pub offset_mm: [f64; 3],
+    pub applied: bool,
+    pub interior_vertices: usize,
+}
+
+type Interiors = std::collections::HashMap<String, std::sync::Arc<Vec<bool>>>;
+static INTERIORS: std::sync::OnceLock<std::sync::Mutex<Interiors>> = std::sync::OnceLock::new();
+
+fn interiors(store: &Store, rig: &gf_core::eyerig::EyeRigManifest) -> Result<Option<gf_core::eyerig::Sides<std::sync::Arc<Vec<bool>>>>, String> {
+    let Some(seat) = &rig.seat else { return Ok(None) };
+    let key = |s: &gf_core::eyerig::SeatSide| format!("{}|{}|{}", store.root.display(), s.interior.blob, seat.vertices);
+    let cache = INTERIORS.get_or_init(Default::default);
+    if let Ok(held) = cache.lock()
+        && let (Some(l), Some(r)) = (held.get(&key(&seat.left)), held.get(&key(&seat.right)))
+    {
+        return Ok(Some(gf_core::eyerig::Sides { left: l.clone(), right: r.clone() }));
+    }
+    let loaded = store.load_eye_interior(rig)?.expect("a rig with a seat has interiors");
+    if let Ok(mut held) = cache.lock() {
+        if held.len() > 8 {
+            held.clear();
+        }
+        held.insert(key(&seat.left), loaded.left.clone());
+        held.insert(key(&seat.right), loaded.right.clone());
+    }
+    Ok(Some(loaded))
+}
+
+pub fn model_eyes_seated(store: &Store, catalog: &str, eb: &gf_core::eyerig::EyeballSpec) -> Result<Option<(Vec<Eye>, Vec<SeatReport>)>, String> {
     let eb = eb.canonical();
     let Some(choice) = eb.model.as_ref() else { return Ok(None) };
     let rig_ref = eb.rig.as_deref().ok_or("eyeballs.model needs eyeballs.rig")?;
@@ -179,14 +214,39 @@ pub fn model_eyes_for(store: &Store, catalog: &str, eb: &gf_core::eyerig::Eyebal
     let model = gf_core::eye_inventory::model(&choice.id).ok_or_else(|| format!("eye model {:?} is not in the inventory", choice.id))?;
     let shape = gf_geom::eyeball::EyeballShape { radius_mm: choice.radius_mm, ..model.shape };
     let mesh = shape.mesh()?;
+    let inside = interiors(store, &rig)?;
     let mut eyes = Vec::new();
-    for helper in [&rig.helpers.left, &rig.helpers.right] {
-        let n = helper.len().max(1) as f64;
-        let centre = [0, 1, 2].map(|k| helper.iter().map(|p| p[k]).sum::<f64>() / n);
+    let mut report = Vec::new();
+    for (k, helper) in [&rig.helpers.left, &rig.helpers.right].into_iter().enumerate() {
+        let mut centre = eyerig::helper_centre(helper);
+        if let Some(seat) = &rig.seat {
+            let offset_mm = seat.offset_mm(&rig, k == 0, MODEL_GAZE, choice.radius_mm);
+            if eb.seat {
+                let frame = eyerig::eye_frame(centre, MODEL_GAZE);
+                centre = [0, 1, 2].map(|c| centre[c] + (offset_mm[0] * frame.out[c] + offset_mm[1] * frame.up[c] + offset_mm[2] * frame.forward[c]) / 1000.0);
+            }
+            let interior_vertices = if k == 0 { seat.left.interior.count } else { seat.right.interior.count };
+            report.push(SeatReport { side: if k == 0 { "left" } else { "right" }, offset_mm, applied: eb.seat, interior_vertices });
+        }
         let placed = mesh.placed(centre, MODEL_GAZE)?;
-        eyes.push(gf_geom::lids::eye_from_mesh(centre, choice.radius_mm / 1000.0, MODEL_GAZE, &placed)?);
+        let mask = inside.as_ref().map(|s| if k == 0 { s.left.clone() } else { s.right.clone() });
+        eyes.push(gf_geom::lids::eye_from_mesh(centre, choice.radius_mm / 1000.0, MODEL_GAZE, &placed)?.with_interior(mask));
     }
-    Ok(Some(eyes))
+    Ok(Some((eyes, report)))
+}
+
+pub const LID_FRONT_DEG: f64 = 75.0;
+pub const LID_SMOOTH: usize = 8;
+
+pub fn clear_lids(spec: &Spec, dense: &mut [[f64; 3]], triangles: &[[u32; 3]], eyes: &[Eye]) -> Option<gf_geom::lids::CollideStats> {
+    let eb = spec.eyeballs.as_ref()?.canonical();
+    if eyes.is_empty() || eyes.iter().any(|e| e.interior.is_none()) {
+        return None;
+    }
+    let settings = gf_geom::lids::CollideSettings { clearance: eb.lid_clearance_mm / 1000.0, front_deg: LID_FRONT_DEG, smooth_iterations: LID_SMOOTH };
+    let (moved, stats) = gf_geom::lids::collide_dense(dense, triangles, eyes, &settings);
+    dense.copy_from_slice(&moved);
+    Some(stats)
 }
 
 pub fn place_eyes(store: &Store, spec: &Spec, pin: Option<&Pin>, eyes: Vec<Eye>) -> Result<(Vec<Eye>, Option<Vec<PlacedEye>>), String> {

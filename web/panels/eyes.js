@@ -10,6 +10,7 @@ const FIELDS = [
   ["scale", "scale", -1, 0.5, 1.5, 0.005],
 ];
 const FOLLOW = "makehuman-helper/1";
+const LID_GAP = 0.3;
 const blank = () => ({ offset_mm: [0, 0, 0], rotation_deg: [0, 0, 0], scale: 1 });
 const full = (a) => ({ ...blank(), ...(a || {}), offset_mm: [...(a?.offset_mm || [0, 0, 0])], rotation_deg: [...(a?.rotation_deg || [0, 0, 0])] });
 const read = (a, f) => (f[2] < 0 ? a[f[1]] : a[f[1]][f[2]]);
@@ -35,10 +36,15 @@ window.GF.registerPanel({
       const groups = inventory.families.map((f) => `<optgroup label="${tr(`eyes.family.${f}`, null, f)}">${inventory.models.filter((m) => m.family === f)
         .map((m) => `<option value="${m.id}" ${m.id === current ? "selected" : ""}>${tr(`eyes.model.${m.id}`, null, m.name || m.id)}</option>`).join("")}</optgroup>`).join("");
       const radius = s.model?.radius_mm ?? 12;
+      const gap = s.lid_clearance_mm ?? LID_GAP;
+      const seated = current && E.seated?.(rig);
       return `<label class="eye-row" title="${tr("eyes.model_title")}">${tr("eyes.model")}
           <select class="model"><option value="" ${current ? "" : "selected"}>${E.hasEyes() && !current ? tr("eyes.eyes_file") : tr("eyes.none")}</option>${groups}</select></label>
         ${current ? `<label class="eye-row" title="${tr("eyes.radius_title")}">${tr("eyes.radius")}
-          <input type="range" class="radius" min="5" max="20" step="0.1" value="${radius}"><output>${radius}</output></label>` : ""}`;
+          <input type="range" class="radius" min="5" max="20" step="0.1" value="${radius}"><output>${radius}</output></label>` : ""}
+        ${seated ? `<label title="${tr("eyes.seat_title")}"><input type="checkbox" class="seat" ${s.seat === false ? "" : "checked"}> ${tr("eyes.seat")}</label>
+          <label class="eye-row" title="${tr("eyes.lid_clearance_title")}">${tr("eyes.lid_clearance")}
+          <input type="range" class="lid-gap" min="0" max="2" step="0.05" value="${gap}"><output>${gap}</output></label>` : ""}`;
     };
     const render = () => {
       const s = spec(), rig = s.rig || E.rig();
@@ -78,6 +84,21 @@ window.GF.registerPanel({
         radius.addEventListener("input", () => { if (!rBefore) rBefore = E.get(); setRadius(+radius.value); });
         radius.addEventListener("change", () => { commit(tr("eyes.undo_radius", { mm: radius.value }), rBefore, E.get()); rBefore = null; });
         radius.addEventListener("dblclick", () => { const b = E.get(); radius.value = 12; setRadius(12); commit(tr("eyes.undo_radius_back"), b, E.get()); });
+      }
+      root.querySelector(".seat")?.addEventListener("change", (e) => {
+        const before = E.get(), after = spec();
+        if (e.target.checked) delete after.seat; else after.seat = false;
+        E.set(after, "eyes-panel");
+        commit(e.target.checked ? tr("eyes.undo_seat") : tr("eyes.undo_no_seat"), before, after);
+      });
+      const lidGap = root.querySelector(".lid-gap");
+      if (lidGap) {
+        let gBefore = null;
+        const setGap = (x) => { const next = spec(); if (x === LID_GAP) delete next.lid_clearance_mm; else next.lid_clearance_mm = x; E.set(next, "eyes-panel"); lidGap.nextElementSibling.textContent = x; };
+        lidGap.addEventListener("pointerdown", () => { gBefore = E.get(); });
+        lidGap.addEventListener("input", () => { if (!gBefore) gBefore = E.get(); setGap(+lidGap.value); });
+        lidGap.addEventListener("change", () => { commit(tr("eyes.undo_lid_clearance", { mm: lidGap.value }), gBefore, E.get()); gBefore = null; });
+        lidGap.addEventListener("dblclick", () => { const b = E.get(); lidGap.value = LID_GAP; setGap(LID_GAP); commit(tr("eyes.undo_lid_clearance_back"), b, E.get()); });
       }
       let before = null;
       for (const el of root.querySelectorAll("input[type=range][data-i]")) {

@@ -34,11 +34,15 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
               and [--f6-sliver-deg 6] [--f6-sliver-rounds 32]
               [--f6-sliver-relax 0.5] [--f6-sliver-seam 0.25] [--f6-sliver-eye 4,8]
   collide-lids --dense DIR --positions base|shape:NAME|FILE.npy --eyes EYES.json --out FILE.npy [--clearance 0]
-              [--front-deg 75] [--smooth 4]
+              [--front-deg 75] [--smooth 4] [--store DIR --rig sha256:... (skip the rig's socket and inner lids, push the rest whatever way it faces)]
   store import-pack --store DIR --dense DIR [--macro-base JSON|@FILE] [--pin-top Z_METRES]
   store import-catalog --store DIR --targets DIR --pack sha256:...
   store import-game --store DIR --base DIR --pack sha256:...
   store import-eyerig --store DIR --catalog sha256:... --makehuman MAKEHUMAN_DATA_DIR [--macro MACRO_JSON]
+              [--seat-gap-mm 0.6] [--seat-radius-mm 12] [--seat-central-mm 7]
+  store seat-eyerig --store DIR --rig sha256:...|--catalog sha256:... [--seat-gap-mm 0.6] [--seat-radius-mm 12] [--seat-central-mm 7]
+              [--seat-left-mm OUT,UP,FORWARD --seat-right-mm OUT,UP,FORWARD]
+              (a new rig whose eye models sit in the base's lids, and whose socket and inner lids the lid tests skip)
   character create --store DIR --pack sha256:... --catalog sha256:... --out FILE [--game sha256:...] [--placement NAME/VERSION]
               [--name NAME] [--weights JSON|@FILE] [--macro MACRO_JSON [--sliders JSON|@FILE] [--macro-mode gf|mpfb] [--head-scale 1]]
               [--residual-from FACE.npy [--quantum-mm 0.005]]

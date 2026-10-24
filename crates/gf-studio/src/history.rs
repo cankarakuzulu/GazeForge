@@ -274,7 +274,7 @@ impl World {
 
     pub fn journal_state(&self) -> Value {
         let name = |d: &Domain| format!("{d:?}").to_lowercase();
-        json!({"weights": self.shape.as_ref().map(|s| s.live.weights.clone()), "skin": self.skin.spec.as_ref().map(gf_core::skin_layers::SkinSpec::canonical),
+        json!({"weights": self.shape.as_ref().map(|s| s.live.weights.clone()), "eyeballs": self.shape.as_ref().map(|s| s.live.eyeballs.clone()), "skin": self.skin.spec.as_ref().map(gf_core::skin_layers::SkinSpec::canonical),
                "panels": self.panel_snapshot(), "categories": self.body_ui.store_wear.iter().filter(|w| w.kept).map(|w| (w.reference.clone(), json!(w.category))).collect::<Map<String, Value>>(), "done": self.journal.done.iter().map(name).collect::<Vec<_>>(), "undone": self.journal.undone.iter().map(name).collect::<Vec<_>>()})
     }
 

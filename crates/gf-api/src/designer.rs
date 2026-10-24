@@ -547,15 +547,15 @@ pub fn scene_eyes(input: &Value) -> Result<Vec<Value>, ApiError> {
                 return Err(ApiError::invalid(problems.join("; ")).details(json!({"problems": problems})));
             }
             let store = Store::open(Path::new(text(input, "store"))).map_err(ApiError::not_found)?;
-            gf_io::character::model_eyes_for(&store, text(input, "catalog"), &eb).map_err(ApiError::invalid)?.map(|eyes| (eb, eyes))
+            gf_io::character::model_eyes_seated(&store, text(input, "catalog"), &eb).map_err(ApiError::invalid)?.map(|(eyes, seats)| (eb, eyes, seats))
         }
         None => None,
     };
-    let (model_id, list) = match model {
-        Some((eb, eyes)) => (eb.model.map(|m| m.id), eyes),
+    let (model_id, list, seats) = match model {
+        Some((eb, eyes, seats)) => (eb.model.map(|m| m.id), eyes, seats),
         None => match input.get("eyes").and_then(Value::as_str) {
-            Some(p) => (None, gf_io::load_eyes(Path::new(p)).map_err(ApiError::invalid)?),
-            None => (None, Vec::new()),
+            Some(p) => (None, gf_io::load_eyes(Path::new(p)).map_err(ApiError::invalid)?, Vec::new()),
+            None => (None, Vec::new(), Vec::new()),
         },
     };
     Ok(list
@@ -568,6 +568,10 @@ pub fn scene_eyes(input: &Value) -> Result<Vec<Value>, ApiError> {
                 v["model"] = json!(id);
                 v["uvs_f32_b64"] = json!(f32_base64(e.uvs.iter().flatten().copied()));
                 v["parts"] = json!(e.parts.iter().map(|p| json!({"name": p.name, "first_triangle": p.first_triangle, "triangles": p.triangles})).collect::<Vec<_>>());
+            }
+            let side = if e.centre[0] < 0.0 { "right" } else { "left" };
+            if let Some(seat) = seats.iter().find(|s| s.side == side) {
+                v["seat"] = json!(seat);
             }
             v
         })
@@ -676,13 +680,19 @@ pub fn sliders(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
         Ok(r) => (r, None),
         Err(e) => (None, Some(e)),
     };
-    let new_eyeballs = eyerig.as_ref().map(|r| EyeballSpec { follow: er::FOLLOW_HELPER.into(), rig: Some(r.clone()), model: None, left: Default::default(), right: Default::default() });
+    let mut eyerig_seats = serde_json::Map::new();
+    for r in eyerig.iter().chain(spec.as_ref().and_then(|s| s.eyeballs.as_ref()).and_then(|e| e.rig.as_ref())) {
+        if let Ok(rig) = store.load_eyerig(r) {
+            eyerig_seats.insert(r.clone(), json!(rig.seat.is_some()));
+        }
+    }
+    let new_eyeballs = eyerig.as_ref().map(|r| EyeballSpec::new(er::FOLLOW_HELPER, Some(r.clone()), None));
     let start = match &spec {
         Some(s) => json!({"name": s.name, "placement": s.base.placement, "weights": s.weights, "macros": s.macros, "residual": s.residual, "eyeballs": s.eyeballs, "skin": s.skin, "body": s.body}),
         None => json!({"name": "character", "placement": gp::DEFAULT.to_string(), "weights": {}, "macros": null, "residual": null, "eyeballs": new_eyeballs, "skin": null, "body": null}),
     };
     Ok(json!({"pack": pack, "catalog": catalog, "game": game, "head_categories": HEAD_CATEGORIES, "categories": categories,
-              "targets": targets, "eyerig": eyerig, "eyerig_problem": eyerig_problem,
+              "targets": targets, "eyerig": eyerig, "eyerig_problem": eyerig_problem, "eyerig_seats": eyerig_seats,
               "macros": {"available": reason.is_none(), "reason": reason, "mode": "gf", "sliders": macro_sliders,
                          "head_only": "option E: the similarity is stripped and the neck seam pinned, so macros change the head only"},
               "start": start}))
@@ -967,8 +977,9 @@ pub fn settle_mesh(input: &Value) -> Result<Settled, ApiError> {
     let version = PlacementVersion::parse(&spec.base.placement).map_err(ApiError::invalid)?;
     let draft = input.get("fast").and_then(Value::as_bool).unwrap_or(false) && matches!(version.name, "f3" | "f4");
     let t0 = started.elapsed().as_secs_f64();
-    let (dense, trace) = loaded.evaluate_traced(&spec, source.as_ref())?;
+    let (mut dense, trace) = loaded.evaluate_traced(&spec, source.as_ref())?;
     let (eyes, eye_report) = loaded.place_eyes(&spec, trace.as_ref(), eyes)?;
+    let lids = ch::clear_lids(&spec, &mut dense, &loaded.dense.triangles, &eyes);
     let placement = placer(version, eyes, draft)?;
     let t1 = started.elapsed().as_secs_f64();
     let mut measurements = serde_json::Map::new();
@@ -991,10 +1002,14 @@ pub fn settle_mesh(input: &Value) -> Result<Settled, ApiError> {
     } else {
         None
     };
+    let mut report = placed.report;
+    if let Some(stats) = lids {
+        report.insert("lids".into(), lids_report(&stats));
+    }
     Ok(Settled {
         positions: placed.game,
         triangle_uvs,
-        report: placed.report,
+        report,
         measurements,
         revision: spec.revision(),
         placement: placement.version().to_string(),
@@ -1005,6 +1020,10 @@ pub fn settle_mesh(input: &Value) -> Result<Settled, ApiError> {
         started,
         eyes: eye_report,
     })
+}
+
+pub fn lids_report(stats: &gf_geom::lids::CollideStats) -> Value {
+    json!({"stats": stats, "rule": "the eye rig's interior (socket and inner lids) is skipped; every other dense vertex within 0.5..1.3 eye radii of an eye centre and 75 degrees of its gaze is pushed along the eye's radius to the eye surface plus eyeballs.lid_clearance_mm, whatever way it faces, and the push is spread over its neighbours"})
 }
 
 pub fn settle(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
@@ -1160,8 +1179,9 @@ pub fn rig_face(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     let spec = spec_of(input, &loaded, source.as_ref())?;
     let eyes = eyes_for(&loaded, &spec, input)?;
     let version = PlacementVersion::parse(&spec.base.placement).map_err(ApiError::invalid)?;
-    let (dense, trace) = loaded.evaluate_traced(&spec, source.as_ref())?;
+    let (mut dense, trace) = loaded.evaluate_traced(&spec, source.as_ref())?;
     let (eyes, _) = loaded.place_eyes(&spec, trace.as_ref(), eyes)?;
+    ch::clear_lids(&spec, &mut dense, &loaded.dense.triangles, &eyes);
     let eye_spheres: Vec<([f64; 3], f64)> = eyes.iter().map(|e| (e.centre, e.radius)).collect();
     let mut eye_centres: Vec<[f64; 3]> = eyes.iter().map(|e| e.centre).collect();
     eye_centres.sort_by(|a, b| b[0].total_cmp(&a[0]));

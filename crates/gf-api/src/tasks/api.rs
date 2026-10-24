@@ -1,6 +1,6 @@
 use serde_json::{Map, Value, json};
 
-use super::data::{IMPORT_CATALOG_KEYS, IMPORT_EYERIG_KEYS, IMPORT_GAME_KEYS, IMPORT_PACK_KEYS, LABELS_KEYS, WEIGHTS_KEYS};
+use super::data::{IMPORT_CATALOG_KEYS, IMPORT_EYERIG_KEYS, IMPORT_GAME_KEYS, IMPORT_PACK_KEYS, LABELS_KEYS, SEAT_EYERIG_KEYS, WEIGHTS_KEYS};
 use super::mesh::{BODY_KEYS, BODY_RIG_KEYS, GAME_KEYS, GLB_KEYS, LID_EXPORT_KEYS, LIDS_GATE_KEYS, PATH_KEYS, SHELL_KEYS, VRM_KEYS};
 use super::topology::{IMPROVE_KEYS, INSPECT_KEYS};
 use super::{BUILD_KEYS, COLLIDE_KEYS, EXPORT_KEYS, F2_KEYS, F3_KEYS, F4_KEYS, F5_KEYS, F6_KEYS, FIT_KEYS, OPTIMAL_KEYS, Options, data, mesh, rig, topology};
@@ -87,6 +87,9 @@ const NUMBERS: &[&str] = &[
     "f6-sliver-seam",
     "clearance",
     "front-deg",
+    "seat-gap-mm",
+    "seat-radius-mm",
+    "seat-central-mm",
     "pin-top",
     "head-scale",
     "rough-mm",
@@ -230,6 +233,12 @@ const TEXT: &[(&str, &str)] = &[
     ("shape-targets", "catalog targets scored one at a time: all, head (designer categories, expressions and macro keys) or none"),
     ("samples", "random combinations of head targets (and expressions) scored as well"),
     ("seed", "seed of the random combinations"),
+    ("seat-gap-mm", "how far the lid rim's central part stands off the eye model when the seat is fitted, in mm (default 0.6)"),
+    ("seat-radius-mm", "the eye model radius the seat is fitted for, in mm (default 12; other radii are refitted from the rim)"),
+    ("seat-central-mm", "the rim's central part: rim vertices within this many mm of the eye's vertical line are fitted (default 7)"),
+    ("seat-left-mm", "a given seat for the left eye instead of the fit: out,up,forward in mm from the helper eyeball's centre (with seat-right-mm)"),
+    ("seat-right-mm", "a given seat for the right eye: out,up,forward in mm (with seat-left-mm)"),
+    ("rig", "an eye rig reference (sha256:...)"),
     ("below", "only edges of triangles whose worst angle over the shape range is below this many degrees are tried"),
     ("min-gain", "a flip must raise the worst angle of its two triangles by at least this many degrees"),
     ("max-fold", "degrees: in every scored shape, each new triangle's normal stays within this of the old pair's normal"),
@@ -351,6 +360,14 @@ pub fn import_eyerig_input() -> Value {
 
 pub fn import_eyerig(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     run(input, |o| data::run("store", "import-eyerig", o))
+}
+
+pub fn seat_eyerig_input() -> Value {
+    schema(&[SEAT_EYERIG_KEYS], &["store"])
+}
+
+pub fn seat_eyerig(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
+    run(input, |o| data::run("store", "seat-eyerig", o))
 }
 
 pub fn build_input() -> Value {
@@ -540,6 +557,7 @@ mod tests {
             import_catalog_input(),
             import_game_input(),
             import_eyerig_input(),
+            seat_eyerig_input(),
             build_input(),
             obj_input(),
             glb_input(),

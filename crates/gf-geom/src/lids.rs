@@ -52,6 +52,41 @@ pub struct Eye {
     pub triangles: Vec<[u32; 3]>,
     pub uvs: Vec<[f64; 2]>,
     pub parts: Vec<crate::eyeball::Part>,
+    pub interior: Option<std::sync::Arc<Vec<bool>>>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Ids<'a> {
+    Unknown,
+    Dense,
+    Of(&'a [u32]),
+}
+
+impl Ids<'_> {
+    pub fn get(&self, i: usize) -> Option<usize> {
+        match self {
+            Ids::Unknown => None,
+            Ids::Dense => Some(i),
+            Ids::Of(map) => map.get(i).map(|&d| d as usize),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Rule {
+    Facing,
+    Any,
+    Skip,
+}
+
+impl Rule {
+    pub fn admits(self, normal: [f64; 3], dir: [f64; 3]) -> bool {
+        match self {
+            Rule::Facing => dot(normal, dir) > 0.0,
+            Rule::Any => true,
+            Rule::Skip => false,
+        }
+    }
 }
 
 fn unit(v: [f64; 3]) -> [f64; 3] {
@@ -107,7 +142,19 @@ impl Eye {
         let helper = if gaze[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
         let side = unit(cross(gaze, helper));
         let up = cross(gaze, side);
-        let mut eye = Eye { centre: entry.centre, radius: entry.radius, gaze, side, up, table: Vec::new(), vertices: entry.vertices.clone(), triangles: entry.triangles.clone(), uvs: entry.uvs.clone(), parts: entry.parts.clone() };
+        let mut eye = Eye {
+            centre: entry.centre,
+            radius: entry.radius,
+            gaze,
+            side,
+            up,
+            table: Vec::new(),
+            vertices: entry.vertices.clone(),
+            triangles: entry.triangles.clone(),
+            uvs: entry.uvs.clone(),
+            parts: entry.parts.clone(),
+            interior: None,
+        };
         let front: Vec<[u32; 3]> = entry.surface().into_iter().filter(|t| t.iter().any(|&i| dot(sub(entry.vertices[i as usize], entry.centre), gaze) >= 0.0)).collect();
         let mut table = vec![0.0; (POLAR_STEPS + 1) * AZIMUTH_STEPS];
         for i in 0..=POLAR_STEPS {
@@ -122,6 +169,35 @@ impl Eye {
 
     pub fn gaze(&self) -> [f64; 3] {
         self.gaze
+    }
+
+    pub fn with_interior(mut self, interior: Option<std::sync::Arc<Vec<bool>>>) -> Eye {
+        self.interior = interior;
+        self
+    }
+
+    pub fn rule(&self, dense: Option<usize>) -> Rule {
+        match (&self.interior, dense) {
+            (Some(mask), Some(d)) => {
+                if mask.get(d).copied().unwrap_or(false) {
+                    Rule::Skip
+                } else {
+                    Rule::Any
+                }
+            }
+            _ => Rule::Facing,
+        }
+    }
+
+    pub fn rule_triangle(&self, dense: [Option<usize>; 3]) -> Rule {
+        let r = dense.map(|d| self.rule(d));
+        if r.iter().all(|&x| x == Rule::Any) {
+            Rule::Any
+        } else if r.iter().all(|&x| x == Rule::Skip) {
+            Rule::Skip
+        } else {
+            Rule::Facing
+        }
     }
 
     pub fn vertex_normals(&self) -> Vec<[f64; 3]> {
@@ -165,6 +241,7 @@ impl Eye {
             triangles: self.triangles.clone(),
             uvs: self.uvs.clone(),
             parts: self.parts.clone(),
+            interior: self.interior.clone(),
         }
     }
 
@@ -223,14 +300,14 @@ pub struct CollideStats {
     pub inside_after: usize,
 }
 
-fn violation(eye: &Eye, p: [f64; 3], normal: [f64; 3], clearance: f64, front_deg: f64) -> Option<([f64; 3], f64)> {
+fn violation(eye: &Eye, p: [f64; 3], normal: [f64; 3], rule: Rule, clearance: f64, front_deg: f64) -> Option<([f64; 3], f64)> {
     let offset = sub(p, eye.centre);
     let d = length(offset);
     if d < 0.5 * eye.radius || d > 1.3 * eye.radius {
         return None;
     }
     let dir = offset.map(|x| x / d);
-    if eye.polar_deg(dir) > front_deg || dot(normal, dir) <= 0.0 {
+    if eye.polar_deg(dir) > front_deg || !rule.admits(normal, dir) {
         return None;
     }
     let need = eye.surface(dir)? + clearance - d;
@@ -241,9 +318,12 @@ pub fn collide_dense(positions: &[[f64; 3]], triangles: &[[u32; 3]], eyes: &[Eye
     collide_dense_forced(positions, triangles, eyes, settings, &[])
 }
 
-pub fn push_out(eyes: &[Eye], p: [f64; 3], front_deg: f64, clearance: f64) -> Option<[f64; 3]> {
+pub fn push_out(eyes: &[Eye], p: [f64; 3], dense: Option<usize>, front_deg: f64, clearance: f64) -> Option<[f64; 3]> {
     let mut best: Option<(f64, [f64; 3])> = None;
     for eye in eyes {
+        if eye.rule(dense) == Rule::Skip {
+            continue;
+        }
         let offset = sub(p, eye.centre);
         let d = length(offset);
         if d < 0.5 * eye.radius || d > 1.3 * eye.radius {
@@ -268,7 +348,9 @@ pub fn collide_dense_forced(
     settings: &CollideSettings,
     forced: &[u32],
 ) -> (Vec<[f64; 3]>, CollideStats) {
-    let normals = pl::angle_weighted_normals(positions, triangles);
+    let masked = !eyes.is_empty() && eyes.iter().all(|e| e.interior.is_some());
+    let normals = if masked { Vec::new() } else { pl::angle_weighted_normals(positions, triangles) };
+    let normal = |normals: &[[f64; 3]], i: usize| normals.get(i).copied().unwrap_or([0.0; 3]);
     let mut out = positions.to_vec();
     let mut stats = CollideStats::default();
     let n = positions.len();
@@ -279,15 +361,18 @@ pub fn collide_dense_forced(
         }
     }
     let near: Vec<bool> = positions.iter().map(|&p| eyes.iter().any(|e| length(sub(p, e.centre)) < 1.4 * e.radius)).collect();
+    let near_list: Vec<usize> = (0..n).filter(|&i| near[i]).collect();
     let mut displacement = vec![[0.0f64; 3]; n];
     let mut limit: Vec<Option<(usize, f64)>> = vec![None; n];
-    for (i, &p) in positions.iter().enumerate() {
-        if !near[i] {
-            continue;
-        }
+    for &i in &near_list {
+        let p = positions[i];
         for (k, eye) in eyes.iter().enumerate() {
-            let normal = if force[i] { sub(p, eye.centre) } else { normals[i] };
-            if let Some((dir, need)) = violation(eye, p, normal, settings.clearance, settings.front_deg) {
+            let rule = eye.rule(Some(i));
+            if rule == Rule::Skip {
+                continue;
+            }
+            let rule = if force[i] { Rule::Any } else { rule };
+            if let Some((dir, need)) = violation(eye, p, normal(&normals, i), rule, settings.clearance, settings.front_deg) {
                 if need > settings.clearance {
                     stats.inside_before += 1;
                 }
@@ -315,27 +400,30 @@ pub fn collide_dense_forced(
             }
         }
         let mut active: Vec<bool> = limit.iter().map(|l| l.is_some()).collect();
+        let pushed_list: Vec<usize> = near_list.iter().copied().filter(|&i| limit[i].is_some()).collect();
         for _ in 0..settings.smooth_iterations {
-            let grown: Vec<usize> = (0..n).filter(|&i| !active[i] && near[i] && neighbours[i].iter().any(|&j| active[j as usize])).collect();
+            let grown: Vec<usize> = near_list.iter().copied().filter(|&i| !active[i] && neighbours[i].iter().any(|&j| active[j as usize])).collect();
             for i in grown {
                 active[i] = true;
             }
-            let next: Vec<[f64; 3]> = (0..n)
+            let next: Vec<(usize, [f64; 3])> = near_list
+                .iter()
+                .copied()
+                .filter(|&i| active[i])
                 .map(|i| {
-                    if !active[i] {
-                        return displacement[i];
-                    }
                     let mut s = displacement[i];
                     for &j in &neighbours[i] {
                         for k in 0..3 {
                             s[k] += displacement[j as usize][k];
                         }
                     }
-                    s.map(|x| x / (1 + neighbours[i].len()) as f64)
+                    (i, s.map(|x| x / (1 + neighbours[i].len()) as f64))
                 })
                 .collect();
-            displacement = next;
-            for i in 0..n {
+            for (i, d) in next {
+                displacement[i] = d;
+            }
+            for &i in &pushed_list {
                 if let Some((k, reach)) = limit[i] {
                     let moved = [0, 1, 2].map(|c| positions[i][c] + displacement[i][c]);
                     let offset = sub(moved, eyes[k].centre);
@@ -352,9 +440,10 @@ pub fn collide_dense_forced(
     for i in 0..n {
         out[i] = [0, 1, 2].map(|c| positions[i][c] + displacement[i][c]);
     }
-    let after = pl::angle_weighted_normals(&out, triangles);
-    stats.inside_after = (0..n)
-        .filter(|&i| near[i] && eyes.iter().any(|e| violation(e, out[i], after[i], 0.0, settings.front_deg).is_some_and(|(_, need)| need > 1e-7)))
+    let after = if masked { Vec::new() } else { pl::angle_weighted_normals(&out, triangles) };
+    stats.inside_after = near_list
+        .iter()
+        .filter(|&&i| eyes.iter().any(|e| violation(e, out[i], normal(&after, i), e.rule(Some(i)), 0.0, settings.front_deg).is_some_and(|(_, need)| need > 1e-7)))
         .count();
     (out, stats)
 }
@@ -374,7 +463,7 @@ pub struct LidCheck {
     pub pass: bool,
 }
 
-pub fn lid_check(points: &[[f64; 3]], normals: &[[f64; 3]], eyes: &[Eye], front_deg: f64, tolerance: f64) -> LidCheck {
+pub fn lid_check(points: &[[f64; 3]], normals: &[[f64; 3]], ids: Ids, eyes: &[Eye], front_deg: f64, tolerance: f64) -> LidCheck {
     let mut c = LidCheck {
         vertices: points.len(),
         inside_per_eye: vec![0; eyes.len()],
@@ -392,7 +481,7 @@ pub fn lid_check(points: &[[f64; 3]], normals: &[[f64; 3]], eyes: &[Eye], front_
                 continue;
             }
             let dir = offset.map(|x| x / d);
-            if eye.polar_deg(dir) > front_deg || dot(n, dir) <= 0.0 {
+            if eye.polar_deg(dir) > front_deg || !eye.rule(ids.get(i)).admits(n, dir) {
                 continue;
             }
             candidate = true;
@@ -489,7 +578,8 @@ pub fn dense_clearance(points: &[[f64; 3]], normals: &[[f64; 3]], eyes: &[Eye], 
     points
         .iter()
         .zip(normals)
-        .map(|(&p, &n)| {
+        .enumerate()
+        .map(|(i, (&p, &n))| {
             eyes.iter()
                 .filter_map(|eye| {
                     let offset = sub(p, eye.centre);
@@ -498,7 +588,7 @@ pub fn dense_clearance(points: &[[f64; 3]], normals: &[[f64; 3]], eyes: &[Eye], 
                         return None;
                     }
                     let dir = offset.map(|x| x / d);
-                    if eye.polar_deg(dir) > front_deg || dot(n, dir) <= 0.0 {
+                    if eye.polar_deg(dir) > front_deg || !eye.rule(Some(i)).admits(n, dir) {
                         return None;
                     }
                     Some(d - eye.surface(dir)?)
@@ -524,7 +614,12 @@ pub fn clear_game<F: Fn([f64; 3]) -> f64>(game: &mut [[f64; 3]], mesh: &Decimate
             let tri = mesh.triangles[t as usize];
             let p = tri.map(|g| game[g as usize]);
             let normal = unit(pl::triangle_normal(p));
+            let dense = tri.map(|g| mesh.kept.get(g as usize).map(|&d| d as usize));
             for (k, eye) in eyes.iter().enumerate() {
+                let rule = eye.rule_triangle(dense);
+                if rule == Rule::Skip {
+                    continue;
+                }
                 let mut short = Vec::new();
                 for b in &grid {
                     let s = [0, 1, 2].map(|c| b[0] * p[0][c] + b[1] * p[1][c] + b[2] * p[2][c]);
@@ -534,7 +629,7 @@ pub fn clear_game<F: Fn([f64; 3]) -> f64>(game: &mut [[f64; 3]], mesh: &Decimate
                         continue;
                     }
                     let dir = offset.map(|x| x / d);
-                    if eye.polar_deg(dir) > settings.front_deg || dot(normal, dir) <= 0.0 {
+                    if eye.polar_deg(dir) > settings.front_deg || !rule.admits(normal, dir) {
                         continue;
                     }
                     if let Some(surface) = eye.surface(dir) {
@@ -600,7 +695,7 @@ pub fn clear_game<F: Fn([f64; 3]) -> f64>(game: &mut [[f64; 3]], mesh: &Decimate
     stats
 }
 
-pub fn penetration_area(points: &[[f64; 3]], triangles: &[[u32; 3]], eyes: &[Eye], front_deg: f64, samples: usize) -> (f64, f64) {
+pub fn penetration_area(points: &[[f64; 3]], triangles: &[[u32; 3]], ids: Ids, eyes: &[Eye], front_deg: f64, samples: usize) -> (f64, f64) {
     let grid = barycentric_grid(samples.max(1));
     let mut area = 0.0;
     let mut deepest = 0.0f64;
@@ -612,17 +707,19 @@ pub fn penetration_area(points: &[[f64; 3]], triangles: &[[u32; 3]], eyes: &[Eye
         let n = pl::triangle_normal(p);
         let a = 0.5 * length(n);
         let normal = unit(n);
+        let dense = tri.map(|g| ids.get(g as usize));
+        let rules: Vec<Rule> = eyes.iter().map(|e| e.rule_triangle(dense)).collect();
         let mut inside = 0usize;
         for b in &grid {
             let s = [0, 1, 2].map(|c| b[0] * p[0][c] + b[1] * p[1][c] + b[2] * p[2][c]);
-            if eyes.iter().any(|eye| {
+            if eyes.iter().zip(&rules).any(|(eye, &rule)| {
                 let offset = sub(s, eye.centre);
                 let d = length(offset);
                 if d < 0.5 * eye.radius || d > 1.3 * eye.radius {
                     return false;
                 }
                 let dir = offset.map(|x| x / d);
-                if eye.polar_deg(dir) > front_deg || dot(normal, dir) <= 0.0 {
+                if eye.polar_deg(dir) > front_deg || !rule.admits(normal, dir) {
                     return false;
                 }
                 match eye.surface(dir) {
@@ -677,14 +774,80 @@ mod tests {
         let out = [0.0, 0.0, 1.0];
         let points = [[0.0, 0.0, 0.011], [0.0, 0.0, 0.011], [0.0, 0.0, 0.0125], [0.0108, 0.0, -0.002], [0.0, 0.004, 0.0105]];
         let normals = [out, [0.0, 0.0, -1.0], out, [1.0, 0.0, 0.0], unit([0.0, 0.3, 0.9])];
-        let c = lid_check(&points, &normals, &[eye], 75.0, 0.0);
+        let c = lid_check(&points, &normals, Ids::Unknown, &[eye], 75.0, 0.0);
         assert_eq!(c.candidates, 3);
         assert_eq!(c.inside, 2);
         assert_eq!(c.worst_vertex, Some(0));
         assert!((c.deepest_mm - 1.0).abs() < 0.01, "{}", c.deepest_mm);
         assert!(!c.pass);
         let eye = Eye::new(&sphere(0.012, 24, 48)).unwrap();
-        assert!(lid_check(&points[2..3], &normals[2..3], &[eye], 75.0, 0.0).pass);
+        assert!(lid_check(&points[2..3], &normals[2..3], Ids::Unknown, &[eye], 75.0, 0.0).pass);
+    }
+
+    #[test]
+    fn with_an_interior_mask_the_check_skips_the_lining_and_counts_inward_facing_skin() {
+        let points = [[0.0, 0.0, 0.011], [0.0, 0.0, 0.011], [0.0, 0.0, 0.0125], [0.0108, 0.0, -0.002], [0.0, 0.004, 0.0105]];
+        let out = [0.0, 0.0, 1.0];
+        let normals = [out, [0.0, 0.0, -1.0], out, [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
+        let plain = Eye::new(&sphere(0.012, 24, 48)).unwrap();
+        let old = lid_check(&points, &normals, Ids::Dense, &[plain.clone()], 75.0, 0.0);
+        assert_eq!((old.candidates, old.inside), (2, 1), "no mask: only skin facing away from the centre");
+        let mask = std::sync::Arc::new(vec![false, false, false, false, true]);
+        let eye = plain.with_interior(Some(mask));
+        let masked = lid_check(&points, &normals, Ids::Dense, &[eye.clone()], 75.0, 0.0);
+        assert_eq!((masked.candidates, masked.inside), (3, 2), "the inward-facing point 1 is skin and counts; the lining point 4 does not");
+        assert_eq!(masked.inside_vertices, vec![0, 1]);
+        let unknown = lid_check(&points, &normals, Ids::Unknown, &[eye.clone()], 75.0, 0.0);
+        assert_eq!((unknown.candidates, unknown.inside), (old.candidates, old.inside), "without dense ids the old rule holds");
+        let mapped = lid_check(&points[3..5], &normals[3..5], Ids::Of(&[0, 4]), &[eye], 75.0, 0.0);
+        assert_eq!((mapped.candidates, mapped.inside), (0, 0), "point 4 maps to a lining vertex");
+    }
+
+    #[test]
+    fn a_masked_collide_pushes_inward_facing_skin_and_leaves_the_lining() {
+        let positions = vec![[-0.002, -0.002, 0.0115], [0.002, -0.002, 0.0115], [0.0, 0.003, 0.0115], [0.0, 0.0, 0.0105], [0.001, 0.0, 0.0104], [0.0, 0.001, 0.0104]];
+        let triangles = vec![[0, 2, 1], [3, 4, 5]];
+        let settings = CollideSettings { clearance: 0.0002, front_deg: 75.0, smooth_iterations: 0 };
+        let plain = Eye::new(&sphere(0.012, 24, 48)).unwrap();
+        let (_, old) = collide_dense(&positions, &triangles, &[plain.clone()], &settings);
+        assert_eq!(old.pushed, 3, "no mask: the triangle facing the centre is left, the one facing away is pushed");
+        let eye = plain.with_interior(Some(std::sync::Arc::new(vec![false, false, false, true, true, true])));
+        let (out, stats) = collide_dense(&positions, &triangles, &[eye], &settings);
+        assert_eq!(stats.pushed, 3);
+        for p in &out[..3] {
+            assert!(length(*p) >= 0.0119 + 0.0002 - 1e-9, "skin facing the centre is pushed out too: {}", length(*p));
+        }
+        assert_eq!(&out[3..], &positions[3..], "the lining stays");
+        assert_eq!(stats.inside_after, 0);
+    }
+
+    #[test]
+    fn a_masked_triangle_test_skips_lining_triangles_and_tests_skin_whatever_way_it_faces() {
+        let mesh = Decimated {
+            kept: vec![10, 11, 12],
+            owner: vec![0, 1, 2],
+            triangles: vec![[0, 2, 1]],
+            triangle_uvs: vec![[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]],
+            stats: Default::default(),
+        };
+        let start = vec![[-0.004, -0.004, 0.0116], [0.004, -0.004, 0.0116], [0.0, 0.005, 0.0116]];
+        let settings = ClearSettings { along_gaze: false, reach: 0.002, depth: [0.003, 0.006], clearance: 0.00005, front_deg: 75.0, rounds: 12, samples: 6 };
+        let mut game = start.clone();
+        let plain = Eye::new(&sphere(0.012, 24, 48)).unwrap();
+        assert_eq!(clear_game(&mut game, &mesh, &[false; 3], &[plain.clone()], |_| f64::INFINITY, &settings).short_before, 0, "no mask: a triangle facing the centre is not tested");
+        let skin = plain.clone().with_interior(Some(std::sync::Arc::new(vec![false; 13])));
+        let stats = clear_game(&mut game, &mesh, &[false; 3], &[skin.clone()], |_| f64::INFINITY, &settings);
+        assert!(stats.short_before > 0 && stats.short_after == 0, "{} -> {}", stats.short_before, stats.short_after);
+        let (area, _) = penetration_area(&start, &mesh.triangles, Ids::Of(&mesh.kept), &[skin], 75.0, 6);
+        assert!(area > 0.0);
+        let mut lining = vec![false; 13];
+        lining[10..13].copy_from_slice(&[true; 3]);
+        let lined = plain.with_interior(Some(std::sync::Arc::new(lining)));
+        let (area, _) = penetration_area(&start, &mesh.triangles, Ids::Of(&mesh.kept), &[lined.clone()], 75.0, 6);
+        assert_eq!(area, 0.0);
+        let mut game = start.clone();
+        assert_eq!(clear_game(&mut game, &mesh, &[false; 3], &[lined], |_| f64::INFINITY, &settings).short_before, 0);
+        assert_eq!(game, start);
     }
 
     #[test]
@@ -777,7 +940,7 @@ mod tests {
         let settings = ClearSettings { along_gaze: false, reach: 0.002, depth: [0.003, 0.006], clearance: 0.00005, front_deg: 75.0, rounds: 12, samples: 6 };
         let stats = clear_game(&mut game, &mesh, &[false; 3], &[eye], |_| f64::INFINITY, &settings);
         assert!(stats.short_before > 0 && stats.short_after == 0, "{} -> {}", stats.short_before, stats.short_after);
-        let (area, _) = penetration_area(&game, &mesh.triangles, &[Eye::new(&sphere(0.012, 24, 48)).unwrap()], 75.0, 6);
+        let (area, _) = penetration_area(&game, &mesh.triangles, Ids::Of(&mesh.kept), &[Eye::new(&sphere(0.012, 24, 48)).unwrap()], 75.0, 6);
         assert_eq!(area, 0.0);
     }
 

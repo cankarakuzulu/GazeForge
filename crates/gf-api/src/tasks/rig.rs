@@ -438,7 +438,7 @@ pub fn gates_rig(opts: &Options) -> Result<Value, String> {
                 let check = |pp: &[Point], nn: &[Point]| {
                     let wp: Vec<Point> = unique.iter().map(|&i| from_gltf(pp[i].map(|x| x as f32))).collect();
                     let wn: Vec<Point> = unique.iter().map(|&i| from_gltf(nn[i].map(|x| x as f32))).collect();
-                    lids::lid_check(&wp, &wn, eyes, front, tolerance)
+                    lids::lid_check(&wp, &wn, lids::Ids::Unknown, eyes, front, tolerance)
                 };
                 let joint_lids = check(&p, &n);
                 let blend_lids = blend.as_ref().map(|(bp, bn)| check(bp, bn));
