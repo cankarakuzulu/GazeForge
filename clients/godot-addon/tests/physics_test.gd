@@ -2,8 +2,12 @@ extends SceneTree
 
 # usage: godot --headless --path clients/godot-addon --script res://tests/physics_test.gd -- CHARACTER.glb [REPORT.json]
 # CHARACTER.glb is an export-glb character worn with "physics": "springbone" (not shipped here: it is made by the
-# exporter). A path outside the project is read at run time with GLTFDocument; a res:// path is loaded as the editor
-# imported it (run godot --headless --import first), which checks that the settings survive the saved scene. Passes when the import builds one SpringBoneSimulator3D setting per spring, each from its root to its end
+# exporter). A res:// path is loaded as the editor imported it (run godot --headless --import first), which checks that
+# the settings survive the saved scene; any other path is loaded at run time through the GazeForge runtime, or with the
+# word standalone through the gazeforge_physics extension alone. On the first two the bones carry the humanoid profile's names (the file's GAZEFORGE_humanoid table
+# finds them) and the rest is re-posed to a T-pose with the Character's scale folded into the bones, so every reference
+# is drawn through the skin's bind poses at the rest, which on a rest left as the file has it is the file's own frame.
+# Passes when the import builds one SpringBoneSimulator3D setting per spring, each from its root to its end
 # joint, one capsule per collider whose segment starts at its bone's rest head (the frames agree) and whose node sits on
 # the collider's centre, when turning the first chain's parent bone makes the chain's tip lag behind it with the simulator
 # on and follow it rigidly with it off, and when the capsules hold the chains: turning the head both ways, the joints go
@@ -13,12 +17,14 @@ extends SceneTree
 # chain's root are left out of the depth (a root fixed to a bone that enters a capsule drags them in; the report keeps
 # their depth as with_joints_near_a_root_mm).
 # Each spring's collider_radii must become its own shrunk copy of that capsule (the original excluded for that chain,
-# the copy for every other) and each setting's radius its hit_radius_m; settle_tip_mm reports how far each chain's tip
-# moves from the rest pose with nothing moving, the number the bake's tip_settled_mm reproduces.
+# the copy for every other) and each setting's radius its hit_radius_m, both scaled from the file's frame to the world;
+# settle_tip_mm reports how far each chain's tip moves from the rest pose with nothing moving, the number the bake's
+# tip_settled_mm reproduces.
 # The tip is sampled inside Skeleton3D.skeleton_updated: a SkeletonModifier3D's result exists only during that update and
 # is restored afterwards, so a read from outside sees the unmodified pose and reports a still chain.
 
 const Extension := preload("res://addons/gazeforge_physics/gazeforge_physics_extension.gd")
+const Runtime := preload("res://addons/gazeforge/gazeforge_runtime.gd")
 const TURN_DEG := 60.0
 const SETTLE_FRAMES := 60
 const SWING_FRAMES := 90
@@ -43,8 +49,8 @@ func run() -> void:
 		report["path"] = "editor import"
 		var scene = load(glb)
 		root = (scene as PackedScene).instantiate() if scene is PackedScene else null
-	else:
-		report["path"] = "runtime GLTFDocument"
+	elif "standalone" in args:
+		report["path"] = "runtime GLTFDocument, gazeforge_physics alone"
 		var ext := Extension.new()
 		GLTFDocument.register_gltf_document_extension(ext)
 		var doc := GLTFDocument.new()
@@ -52,10 +58,21 @@ func run() -> void:
 		if doc.append_from_file(glb, state) == OK:
 			root = doc.generate_scene(state)
 		GLTFDocument.unregister_gltf_document_extension(ext)
+	else:
+		report["path"] = "runtime GazeForge.load_character"
+		var rt := Runtime.new()
+		get_root().add_child(rt)
+		rt.register()
+		root = rt.load_character(glb)
+		rt.queue_free()
 	if root == null or json.is_empty():
 		finish(report, PackedStringArray(["%s did not load" % glb]), report_path)
 		return
 	get_root().add_child(root)
+	var renamed := {}
+	var table: Dictionary = json.get("extensions", {}).get("GAZEFORGE_humanoid", {}).get("godot", {})
+	for p in table:
+		renamed[str(table[p])] = str(p)
 	var phys: Dictionary = json["extensions"]["GAZEFORGE_physics"]
 	var springs: Array = phys.get("springs", [])
 	var names := Extension.joint_names(json)
@@ -64,8 +81,15 @@ func run() -> void:
 		finish(report, PackedStringArray(["no %s node after import" % Extension.SIMULATOR]), report_path)
 		return
 	var skeleton := sim.get_parent() as Skeleton3D
+	var bone_of := func(file_name: String) -> int:
+		var b := skeleton.find_bone(file_name)
+		return b if b >= 0 else skeleton.find_bone(str(renamed.get(file_name, "")))
+	var binds := bind_poses(root, skeleton)
+	var drawn := func(b: int, p: Vector3) -> Vector3:
+		return skeleton.get_bone_global_rest(b) * ((binds[b] as Transform3D) * p)
 	report["settings"] = sim.setting_count
 	report["world_scale"] = Extension.world_scale(root, skeleton)
+	report["file_scale"] = file_scale(json)
 	report["setting0"] = {"stiffness": sim.get_stiffness(0), "drag": sim.get_drag(0), "gravity": sim.get_gravity(0), "radius": sim.get_radius(0),
 						  "root": sim.get_root_bone(0), "end": sim.get_end_bone(0), "joints": sim.get_joint_count(0),
 						  "all_child_collisions": sim.are_all_child_collisions_enabled(0)}
@@ -82,11 +106,17 @@ func run() -> void:
 		problems.append("%d capsules for %d colliders" % [capsules.size(), colliders.size()])
 	var to_skeleton := Extension.frame_to_skeleton(root, skeleton)
 	var worst := 0.0
+	var unbound := PackedStringArray()
 	for c in colliders:
-		var bone := skeleton.find_bone(str(c["bone"]))
-		if bone >= 0:
-			worst = maxf(worst, skeleton.get_bone_global_rest(bone).origin.distance_to(to_skeleton * Extension.vec(c["head"])))
+		var bone: int = bone_of.call(str(c["bone"]))
+		if bone < 0 or not binds.has(bone):
+			unbound.append(str(c["bone"]))
+			continue
+		worst = maxf(worst, skeleton.get_bone_global_rest(bone).origin.distance_to(drawn.call(bone, to_skeleton * Extension.vec(c["head"]))))
 	report["collider_head_off_bone_mm"] = worst * 1000.0
+	report["colliders_checked"] = colliders.size() - unbound.size()
+	if not unbound.is_empty():
+		problems.append("colliders on bones the skeleton has not or no skin binds: %s" % ", ".join(unbound))
 	if worst > 0.001:
 		problems.append("a collider head sits %.2f mm from its bone's rest head: the frames disagree" % (worst * 1000.0))
 	for k in 5:
@@ -94,14 +124,13 @@ func run() -> void:
 	var placed := {"unresolved": PackedStringArray(), "worst_mm": 0.0, "worst": ""}
 	var by_bone := {}
 	for c in colliders:
-		by_bone[str(c["bone"])] = c
+		by_bone[bone_of.call(str(c["bone"]))] = c
 	for cap in capsules:
-		var c: Dictionary = by_bone.get(str(cap.bone_name), {})
-		if cap.get_bone() < 0:
+		var c: Dictionary = by_bone.get(cap.get_bone(), {})
+		if c.is_empty() or not binds.has(cap.get_bone()):
 			placed["unresolved"].append(str(cap.bone_name))
-		if c.is_empty():
 			continue
-		var want: Vector3 = skeleton.global_transform * (to_skeleton * ((Extension.vec(c["head"]) + Extension.vec(c["tail"])) * 0.5))
+		var want: Vector3 = skeleton.global_transform * drawn.call(cap.get_bone(), to_skeleton * ((Extension.vec(c["head"]) + Extension.vec(c["tail"])) * 0.5))
 		var off: float = cap.global_position.distance_to(want) * 1000.0
 		if off > placed["worst_mm"]:
 			placed["worst_mm"] = off
@@ -129,8 +158,8 @@ func run() -> void:
 			var node := sim.get_node_or_null(NodePath(name)) as SpringBoneCollisionCapsule3D
 			if node == null:
 				problems.append("no capsule %s for spring %d's shrunk collider" % [name, i])
-			elif absf(node.radius - float(r["radius"]) * float(report["world_scale"])) > 1e-6:
-				problems.append("%s has radius %.5f, the spring gives %.5f" % [name, node.radius, float(r["radius"]) * float(report["world_scale"])])
+			elif absf(node.radius - float(r["radius"]) * float(report["file_scale"])) > 1e-6:
+				problems.append("%s has radius %.5f, the spring gives %.5f" % [name, node.radius, float(r["radius"]) * float(report["file_scale"])])
 		own_of.append(own)
 	for i in mini(sim.setting_count, springs.size()):
 		var expect := []
@@ -156,7 +185,7 @@ func run() -> void:
 		got.sort()
 		if got != expect:
 			problems.append("setting %d excludes %s, the springs make %s" % [i, str(got), str(expect)])
-		var radius: float = float(springs[i].get("hit_radius_m", hit_default)) * float(report["world_scale"])
+		var radius: float = float(springs[i].get("hit_radius_m", hit_default)) * float(report["file_scale"])
 		if absf(sim.get_radius(i) - radius) > 1e-6:
 			problems.append("setting %d has radius %.5f, the spring's hit radius makes %.5f" % [i, sim.get_radius(i), radius])
 		exclusions.append({"setting": i, "excluded": got, "radius": sim.get_radius(i)})
@@ -302,6 +331,42 @@ func swing(skeleton: Skeleton3D, sim: SpringBoneSimulator3D, names: PackedString
 		await process_frame
 	skeleton.skeleton_updated.disconnect(sample)
 	return {"active": active, "parent": skeleton.get_bone_name(parent), "tip": skeleton.get_bone_name(tip), "lag_mm": lag * 1000.0, "finite": finite, "samples": seen["samples"], "swing_samples": swing_samples}
+
+
+func bind_poses(root: Node, skeleton: Skeleton3D) -> Dictionary:
+	var out := {}
+	for mi in root.find_children("*", "MeshInstance3D", true, false):
+		var skin: Skin = mi.skin
+		if skin == null or mi.get_node_or_null(mi.skeleton) != skeleton:
+			continue
+		for j in skin.get_bind_count():
+			var bone := skin.get_bind_bone(j)
+			if bone < 0:
+				bone = skeleton.find_bone(skin.get_bind_name(j))
+			if bone >= 0 and not out.has(bone):
+				out[bone] = skin.get_bind_pose(j)
+	return out
+
+
+func file_scale(json: Dictionary) -> float:
+	var nodes: Array = json.get("nodes", [])
+	var joints := {}
+	for j in json.get("skins", [{}])[0].get("joints", []):
+		joints[int(j)] = true
+	var parent := {}
+	for i in nodes.size():
+		for c in nodes[i].get("children", []):
+			parent[int(c)] = i
+	var at := -1
+	for j in joints:
+		if not joints.has(parent.get(j, -1)):
+			at = parent.get(j, -1)
+			break
+	var s := 1.0
+	while at >= 0:
+		s *= float(nodes[at].get("scale", [1.0])[0])
+		at = parent.get(at, -1)
+	return s
 
 
 func read_glb_json(path: String) -> Dictionary:

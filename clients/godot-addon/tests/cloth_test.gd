@@ -2,9 +2,13 @@ extends SceneTree
 
 # usage: godot --headless --fixed-fps 60 --path clients/godot-addon --script res://tests/cloth_test.gd -- CHARACTER.glb [REPORT.json]
 # CHARACTER.glb is an export-glb character wearing an item with "physics": "cloth" (made by the exporter, not shipped).
-# A res:// path is loaded as the editor imported it. Passes when every cloth item became a GazeForgeCloth whose pinned
-# points are exactly the vertices with _PIN >= 0.5 in the file, the pinned points sit on their skinned positions at rest
-# (within 1 mm of the rest vertex, an independent target) and while the spine bends (within 1 mm of the skin), the free
+# A res:// path is loaded as the editor imported it; any other path at run time through the GazeForge runtime, or with
+# the word standalone through the gazeforge_physics extension alone. Passes when every cloth item became a
+# GazeForgeCloth whose pinned points are exactly the vertices with _PIN >= 0.5 in the file, the pinned points sit on
+# their skinned positions at rest (within 1 mm of the vertex drawn through the hidden original mesh's own skin at the
+# skeleton's rest, an independent target: on a rest left as the file has it that is the raw vertex, on the T-pose rest
+# with the Character's scale folded into the bones it is where the renderer draws it) and while the spine bends (within
+# 1 mm of the skin), the free
 # cloth stays finite and hangs (no point further than 0.5 m from rest), and with the capsule bodies the free points
 # reach less than half as deep into the body as with the bodies removed whenever the bend pushes them in (by more than
 # 5 mm). Bends ramp over half a second (a bend in one frame teleports the capsules through the cloth); free points
@@ -13,6 +17,7 @@ extends SceneTree
 
 const Extension := preload("res://addons/gazeforge_physics/gazeforge_physics_extension.gd")
 const Cloth := preload("res://addons/gazeforge_physics/gazeforge_cloth.gd")
+const Runtime := preload("res://addons/gazeforge/gazeforge_runtime.gd")
 const SETTLE := 120
 const BEND_FRAMES := 90
 const BEND_DEG := 35.0
@@ -37,8 +42,8 @@ func run() -> void:
 		report["path"] = "editor import"
 		var scene = load(glb)
 		root = (scene as PackedScene).instantiate() if scene is PackedScene else null
-	else:
-		report["path"] = "runtime GLTFDocument"
+	elif "standalone" in args:
+		report["path"] = "runtime GLTFDocument, gazeforge_physics alone"
 		var ext := Extension.new()
 		GLTFDocument.register_gltf_document_extension(ext)
 		var doc := GLTFDocument.new()
@@ -46,6 +51,13 @@ func run() -> void:
 		if doc.append_from_file(glb, state) == OK:
 			root = doc.generate_scene(state)
 		GLTFDocument.unregister_gltf_document_extension(ext)
+	else:
+		report["path"] = "runtime GazeForge.load_character"
+		var rt := Runtime.new()
+		get_root().add_child(rt)
+		rt.register()
+		root = rt.load_character(glb)
+		rt.queue_free()
 	if root == null or file.is_empty():
 		finish(report, PackedStringArray(["%s did not load" % glb]), report_path)
 		return
@@ -71,12 +83,38 @@ func run() -> void:
 		problems.append("pinned %d points, the file pins %d" % [cloth.pinned.size(), want.size()])
 	var skeleton := cloth.get_node(cloth.skeleton_path) as Skeleton3D
 	var original := root.find_child(str(entries[0]["nodes"][0]), true, false) as MeshInstance3D
-	var verts: PackedVector3Array = cloth.cloth_mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
+	var arrays := cloth.cloth_mesh.surface_get_arrays(0)
+	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
 	var rest := PackedVector3Array()
 	var to_world := original.global_transform
 	report["original_hidden"] = not original.visible
-	for v in verts:
-		rest.append(to_world * v)
+	report["original_under_skeleton_off_mm"] = (to_world.origin - skeleton.global_transform.origin).length() * 1000.0
+	var skin: Skin = original.skin
+	var bones: PackedInt32Array = arrays[Mesh.ARRAY_BONES]
+	var weights: PackedFloat32Array = arrays[Mesh.ARRAY_WEIGHTS]
+	var per := bones.size() / maxi(verts.size(), 1)
+	for i in verts.size():
+		var p := Vector3.ZERO
+		for k in per:
+			var w := weights[i * per + k]
+			if w > 0.0:
+				var j := bones[i * per + k]
+				var b := skin.get_bind_bone(j)
+				if b < 0:
+					b = skeleton.find_bone(skin.get_bind_name(j))
+				p += (skeleton.get_bone_global_rest(b) * (skin.get_bind_pose(j) * verts[i])) * w
+		rest.append(to_world * p)
+	var bend_bone := skeleton.find_bone(BEND_BONE)
+	if bend_bone < 0:
+		var table: Dictionary = file["json"]["extensions"].get("GAZEFORGE_humanoid", {}).get("godot", {})
+		for profile in table:
+			if str(table[profile]) == BEND_BONE:
+				bend_bone = skeleton.find_bone(str(profile))
+	report["bend_bone"] = skeleton.get_bone_name(bend_bone) if bend_bone >= 0 else ""
+	if bend_bone < 0:
+		problems.append("the skeleton has no bone %s to bend, by that name or its humanoid profile name" % BEND_BONE)
+		finish(report, problems, report_path)
+		return
 	for k in SETTLE:
 		await physics_frame
 	var at_rest := 0.0
@@ -96,13 +134,13 @@ func run() -> void:
 		problems.append("the cloth did not hang: furthest point %.0f mm from rest, finite %s" % [hang * 1000.0, finite])
 	var bends := {}
 	for deg in [BEND_DEG, -BEND_DEG]:
-		var with_bodies: Dictionary = await bend(cloth, skeleton, deg)
+		var with_bodies: Dictionary = await bend(cloth, skeleton, bend_bone, deg)
 		bends["%+d" % int(deg)] = {"with_bodies": with_bodies}
 	var bodies := cloth.get_children().filter(func(n): return n is AnimatableBody3D)
 	for b in bodies:
 		cloth.remove_child(b)
 	for deg in [BEND_DEG, -BEND_DEG]:
-		bends["%+d" % int(deg)]["without_bodies"] = await bend(cloth, skeleton, deg)
+		bends["%+d" % int(deg)]["without_bodies"] = await bend(cloth, skeleton, bend_bone, deg)
 	for b in bodies:
 		cloth.add_child(b)
 	report["bends"] = bends
@@ -116,8 +154,7 @@ func run() -> void:
 	finish(report, problems, report_path)
 
 
-func bend(cloth: Cloth, skeleton: Skeleton3D, deg: float) -> Dictionary:
-	var bone := skeleton.find_bone(BEND_BONE)
+func bend(cloth: Cloth, skeleton: Skeleton3D, bone: int, deg: float) -> Dictionary:
 	var rest_rotation := skeleton.get_bone_pose_rotation(bone)
 	var deepest := 0.0
 	var off_skin := 0.0

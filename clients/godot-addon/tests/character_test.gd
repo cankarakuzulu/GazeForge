@@ -7,7 +7,8 @@ extends SceneTree
 # GazeForge runtime (bones renamed and the rest fixed by the addon). The rest fix re-poses the arms, so every reference
 # below is rigid against the bone it checks. Passes when:
 # - the profile's required bones exist by their profile names on the skeleton GeneralSkeleton, and nothing GazeForge
-#   logged an error;
+#   logged an error; the hips' rest stands within 1 mm of where the file's scene stands the bone mapped to Hips (the
+#   rest fix drops the Character node's translation, the addon puts it back);
 # - every collider of the file became a capsule on a bone of the skeleton (none skipped), named as the file's bone after
 #   the rename, with the file's radius; and each capsule keeps its place on its bone: its distances to its bone's head
 #   and its child bones' heads at rest match the file's within 1 mm, and so do its distances to the twelve nearest
@@ -116,6 +117,15 @@ func run() -> void:
 	var file_joints := {}
 	for n in joint_names(json):
 		file_joints[n] = (file_frame(json, n) * trs(node_named(json, n))).origin
+	var hips_file := str(table.get("Hips", ""))
+	if file_joints.has(hips_file) and skeleton.find_bone("Hips") >= 0:
+		var hips_at := skeleton.global_transform * skeleton.get_bone_global_rest(skeleton.find_bone("Hips")).origin
+		var off := hips_at.distance_to(root.global_transform * (file_joints[hips_file] as Vector3)) * 1000.0
+		report["hips_off_file_mm"] = off
+		if off > PLACE_MM:
+			problems.append("the hips stand %.2f mm from where the file stands %s" % [off, hips_file])
+	else:
+		problems.append("no Hips to place against the file's %s" % hips_file)
 	var placement := []
 	var worst_place := 0.0
 	for c in colliders:
