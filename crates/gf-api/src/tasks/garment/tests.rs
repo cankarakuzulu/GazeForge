@@ -159,15 +159,21 @@ fn a_garment_inside_the_body_is_refused_and_one_pushed_out_is_not() {
 #[test]
 fn a_scarf_s_hanging_ends_hand_over_from_the_head_to_the_body_and_the_rest_follows_the_head() {
     let grid = |name: &str| Piece::grid(name, 5, 3, 0.01, |i, j| [j as f64 * 0.01, 0.1, 1.5 - i as f64 * 0.05]);
-    let cloth = Cloth { pieces: vec![grid("cap"), grid("point"), grid("left tail"), grid("knot")] };
-    let s = super::headscarf::follow_shares(&cloth);
-    assert_eq!(s.len(), cloth.vertices());
-    assert!(s[..15].iter().all(|&x| x == 1.0) && s[45..].iter().all(|&x| x == 1.0), "cap and knot follow the head");
+    let nape = Cloth { pieces: vec![grid("cap"), grid("point"), grid("left tail"), grid("knot")] };
+    let s = super::headscarf::follow_shares(&nape);
+    assert_eq!(s.len(), nape.vertices());
+    assert!(s[..15].iter().all(|&x| x == 1.0) && s[45..].iter().all(|&x| x == 1.0), "cap and a nape knot follow the head");
     for tail in [&s[15..30], &s[30..45]] {
         assert_eq!((tail[0], tail[14]), (1.0, 0.0), "the top follows the head, the bottom the body");
         assert!(tail.windows(3).step_by(3).all(|w| w[0] == w[2]), "a row shares one weight");
         assert!((0..4).all(|r| tail[3 * r] > tail[3 * (r + 1)]), "falling row by row: {tail:?}");
     }
+    let chin = Cloth { pieces: vec![grid("cap"), grid("left strap"), grid("knot"), grid("right end")] };
+    let s = super::headscarf::follow_shares(&chin);
+    assert!(s[..15].iter().all(|&x| x == 1.0), "the cap follows the head");
+    assert_eq!((s[15], s[29]), (1.0, 0.5), "a strap runs from the head at the jaw to half at the knot");
+    assert!(s[30..45].iter().all(|&x| x == 0.5), "a chin knot is shared by head and neck");
+    assert_eq!((s[45], s[59]), (0.5, 0.0), "its ends run on from the knot's share to the body");
 }
 
 #[test]

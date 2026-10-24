@@ -35,6 +35,7 @@ const POLE: Point = [0.0, 0.35, 0.94];
 const RETRY_DZ_M: [f64; 7] = [0.0, 0.004, -0.004, 0.008, -0.008, 0.012, -0.012];
 const NEAR_M: f64 = 0.04;
 const ASYMMETRY_M: f64 = 0.02;
+const CHIN_KNOT_SHARE: f64 = 0.5;
 
 fn on_side(f: &Figure, centre: Point, q: Point, near: f64) -> Option<Point> {
     let h = unit([q[0] - centre[0], q[1] - centre[1], 0.0]);
@@ -50,18 +51,28 @@ fn on_side(f: &Figure, centre: Point, q: Point, near: f64) -> Option<Point> {
 }
 
 pub fn follow_shares(cloth: &Cloth) -> Vec<f32> {
+    let chin = cloth.pieces.iter().any(|p| p.name.ends_with("strap"));
+    let knot = if chin { CHIN_KNOT_SHARE } else { 1.0 };
     let mut out = Vec::with_capacity(cloth.vertices());
     for piece in &cloth.pieces {
-        if piece.name == "point" || piece.name.ends_with("tail") {
-            let top = piece.positions.iter().map(|q| q[2]).fold(f64::NEG_INFINITY, f64::max);
-            let bottom = piece.positions.iter().map(|q| q[2]).fold(f64::INFINITY, f64::min);
-            out.extend(piece.positions.iter().map(|q| {
-                let t = ((top - q[2]) / (top - bottom).max(1e-6)).clamp(0.0, 1.0);
-                (1.0 - t * t * (3.0 - 2.0 * t)) as f32
-            }));
+        let name = piece.name.as_str();
+        let (top_share, bottom_share) = if name == "point" || name.ends_with("tail") {
+            (1.0, 0.0)
+        } else if name.ends_with(" end") {
+            (knot, 0.0)
+        } else if name.ends_with("strap") {
+            (1.0, knot)
+        } else if name == "knot" {
+            (knot, knot)
         } else {
-            out.extend(std::iter::repeat_n(1.0f32, piece.positions.len()));
-        }
+            (1.0, 1.0)
+        };
+        let top = piece.positions.iter().map(|q| q[2]).fold(f64::NEG_INFINITY, f64::max);
+        let bottom = piece.positions.iter().map(|q| q[2]).fold(f64::INFINITY, f64::min);
+        out.extend(piece.positions.iter().map(|q| {
+            let t = ((top - q[2]) / (top - bottom).max(1e-6)).clamp(0.0, 1.0);
+            (bottom_share + (top_share - bottom_share) * (1.0 - t * t * (3.0 - 2.0 * t))) as f32
+        }));
     }
     out
 }
