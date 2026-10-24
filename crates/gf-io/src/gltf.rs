@@ -240,6 +240,7 @@ pub fn glb_rigged(lods: &[Lod], morph_names: &[String], mode: Sparse, extras: Va
     glb_full(lods, &[], morph_names, mode, extras, generator, rig)
 }
 
+#[derive(Default)]
 pub struct Material {
     pub name: String,
     pub base_color: [f32; 4],
@@ -1232,7 +1233,7 @@ mod tests {
             alpha_cutoff: None,
             double_sided: false,
             extension,
-            repeat: false,
+            ..Default::default()
         }
     }
 

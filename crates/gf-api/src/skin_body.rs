@@ -212,6 +212,7 @@ pub fn material(skin: &BodySkin) -> Result<gltf::Material, String> {
         alpha_cutoff: None,
         double_sided: false,
         extension: None,
+        ..Default::default()
     })
 }
 

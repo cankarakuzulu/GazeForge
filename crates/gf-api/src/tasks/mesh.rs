@@ -1113,7 +1113,7 @@ fn eye_materials(m: &gf_core::eye_inventory::EyeModel) -> Result<Vec<gltf::Mater
                 alpha_cutoff: None,
                 double_sided: false,
                 extension: None,
-                repeat: false,
+                ..Default::default()
             })
         })
         .collect()
@@ -2518,7 +2518,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
             alpha_cutoff: None,
             double_sided: false,
             extension: None,
-            repeat: false,
+            ..Default::default()
         };
         let index = materials.len();
         materials.push(far);
@@ -2555,7 +2555,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
             alpha_cutoff: None,
             double_sided: false,
             extension: None,
-            repeat: false,
+            ..Default::default()
         });
         for l in lods.iter_mut().chain(body_lods.iter_mut()).filter(|l| l.material.is_none()) {
             l.material = Some(neutral);
