@@ -71,6 +71,16 @@ pub struct SkinWork {
     pads: Vec<(u32, u32)>,
     pub albedo: Vec<u8>,
     pub roughness: Vec<u8>,
+    kept: Vec<u32>,
+    pub body: Option<BodyPreview>,
+}
+
+pub struct BodyPreview {
+    pub pack: String,
+    work: crate::skin_body::BodyWork,
+    look: Option<SkinLook>,
+    pub albedo: Vec<u8>,
+    pub report: Value,
 }
 
 fn layer_key(l: &SkinLayer) -> String {
@@ -115,6 +125,8 @@ impl SkinWork {
             pads,
             albedo: vec![0; size * size * 4],
             roughness: vec![0; size * size],
+            kept: mesh.kept.clone(),
+            body: None,
             map,
         };
         work.sync(store, skin)?;
@@ -238,6 +250,28 @@ impl SkinWork {
         if only.is_none() { Some(Dirty::full(self.size)) } else { dirty }
     }
 
+    pub fn sync_body(&mut self, store: &Store, pack: Option<&str>) -> Result<bool, String> {
+        let Some(reference) = pack else {
+            return Ok(self.body.take().is_some());
+        };
+        if self.body.as_ref().is_none_or(|b| b.pack != reference) {
+            let (_, neutral) = store.load_body(reference)?;
+            let view = crate::skin_body::HeadView { map: &self.map, albedo: &self.base.albedo, orm: &self.base.orm, positions: &self.positions, triangles: &self.triangles, kept: &self.kept };
+            let work = crate::skin_body::BodyWork::new(&neutral, self.size, &view)?;
+            self.body = Some(BodyPreview { pack: reference.to_string(), work, look: None, albedo: Vec::new(), report: Value::Null });
+        }
+        let body = self.body.as_mut().expect("set above");
+        if body.look.as_ref() == self.look.as_ref() {
+            return Ok(false);
+        }
+        let look = self.look.clone().ok_or("the skin has no look yet")?;
+        let made = body.work.paint(&look, &self.base.albedo, &self.base.orm)?;
+        body.albedo = crate::skin_body::flip_rows(&made.textures.albedo, made.textures.size);
+        body.report = made.report;
+        body.look = Some(look);
+        Ok(true)
+    }
+
     pub fn mask(&self, index: usize) -> Option<&[u8]> {
         self.layers.get(index).map(|c| c.bytes.as_slice())
     }
@@ -274,14 +308,16 @@ pub fn preview_input() -> Value {
         json!({"store": {"type": "string", "minLength": 1},
                "game": {"type": "string", "minLength": 1, "description": "the game base whose UVs the texture follows"},
                "skin": {"type": "object", "description": "a character spec's skin (look, landmarks, size, layers)"},
-               "size": {"type": "integer", "minimum": 256, "maximum": 2048, "description": "preview texture edge in pixels, default 1024"}}),
+               "size": {"type": "integer", "minimum": 256, "maximum": 2048, "description": "preview texture edge in pixels, default 1024"},
+               "body": {"type": "string", "minLength": 1, "description": "a body pack in the store (the character's body.pack): also return the body's albedo, its tone fitted to the head's at the neck seam"}}),
         &["store", "game", "skin"],
     )
 }
 
 pub fn preview_output() -> Value {
     shape(json!({"size": {"type": "integer"}, "vertices": {"type": "integer"}, "albedo_rgba_u8_b64": {"type": "string"},
-                 "problems": {"type": "array", "items": {"type": "string"}}, "rebuilt": {"type": "boolean"}, "seconds": {"type": "number"}}))
+                 "problems": {"type": "array", "items": {"type": "string"}}, "rebuilt": {"type": "boolean"}, "seconds": {"type": "number"},
+                 "body": {"type": ["object", "null"], "description": "with body: size, albedo_rgba_u8_b64 (rows in the order of the stitched mesh's triangle_uvs, whose v grows upward: the glb's image flipped), delta_e2000 (head and body means at the neck seam) and repainted"}}))
 }
 
 pub fn preview(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
@@ -306,8 +342,13 @@ pub fn preview(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
         }
     }
     .map_err(ApiError::invalid)?;
+    let mut work = work;
+    let body_ref = input.get("body").and_then(Value::as_str);
+    let repainted = work.sync_body(&store, body_ref).map_err(ApiError::invalid)?;
+    let body = work.body.as_ref().map(|b| json!({"pack": b.pack, "size": work.size, "albedo_rgba_u8_b64": crate::designer::base64(&b.albedo), "repainted": repainted,
+                                                 "delta_e2000": b.report["seam"]["delta_e2000_after"], "seconds": b.report["seconds"]}));
     let out = json!({"size": work.size, "vertices": work.positions.len(), "albedo_rgba_u8_b64": crate::designer::base64(&work.albedo),
-                     "problems": spec.problems(), "rebuilt": rebuilt, "seconds": started.elapsed().as_secs_f64()});
+                     "problems": spec.problems(), "rebuilt": rebuilt, "seconds": started.elapsed().as_secs_f64(), "body": body});
     *slot = Some((key, work));
     Ok(out)
 }

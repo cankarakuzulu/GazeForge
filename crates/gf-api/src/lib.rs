@@ -24,6 +24,7 @@ pub mod project;
 pub mod resources;
 pub mod schema;
 pub mod skin;
+pub mod skin_body;
 pub mod skin_work;
 pub mod zipsafe;
 

@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::error::{self, ApiError};
 use crate::tasks::api;
-use crate::{CommandDef, Ctx, Kind, anim, body, designer, eyes, grid, jobs, photo, photo_fit, photo_gate, project, registry, skin, skin_work, wear, wizards};
+use crate::{CommandDef, Ctx, Kind, anim, body, designer, eyes, grid, jobs, photo, photo_fit, photo_gate, project, registry, skin, skin_body, skin_work, wear, wizards};
 
 pub static REGISTRY: &[CommandDef] = &[
     CommandDef {
@@ -293,6 +293,15 @@ pub static REGISTRY: &[CommandDef] = &[
         input: skin::generate_input,
         output: skin::generate_output,
         run: skin::generate,
+    },
+    CommandDef {
+        name: "skin.body",
+        kind: Kind::Mutation,
+        summary: "Write the skin of a body pack as PNG on the body's UVs (genitals included in their own corner of the atlas): albedo, a tangent-space normal map and an occlusion-roughness-metallic map from a look, with lighter palms and soles and darker, redder knuckles, elbows and knees, its tone fitted to a head's albedo at the neck seam so the two meet without a visible change. The head is the look's own or any albedo on the game base's UVs, such as skin.project's.",
+        limits: "Overwrites body.albedo.png, body.normal.png and body.orm.png in out. The head's lips, under-eyes, stubble and T-zone have no body counterpart; skin layers are not drawn on the body; no body hair.",
+        input: skin_body::input,
+        output: skin_body::output,
+        run: skin_body::run,
     },
     CommandDef {
         name: "skin.layers",

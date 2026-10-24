@@ -1159,6 +1159,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
     let (manifest, base) = store.load_game(&game_ref)?;
     let mut world: Option<gf_core::body_shape::Similarity> = None;
     let mut shaped_report = Value::Null;
+    let mut body_from_spec = false;
     let body = match body_options(opts)? {
         Some(b) => Some(b),
         None => match &spec.body {
@@ -1166,6 +1167,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                 let s = crate::body::spec_body(&store, &spec, source.as_ref(), pin.as_ref())?;
                 world = Some(s.similarity);
                 shaped_report = s.report;
+                body_from_spec = true;
                 Some((s.pack, s.manifest, s.controls))
             }
             None => None,
@@ -1762,6 +1764,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
     let genitals = spec.body.as_ref().is_some_and(|b| b.canonical().genitals == "male");
     let mut genital_rows: Vec<Value> = Vec::new();
     let mut wear_slots: Vec<(usize, usize)> = Vec::new();
+    let mut skin_slots: Vec<usize> = Vec::new();
     let mut physics_ext: Option<Value> = None;
     let mut wear_materials: Vec<gltf::Material> = Vec::new();
     let mut cap_parts: Vec<(String, Vec<f32>, [f32; 3])> = Vec::new();
@@ -1954,6 +1957,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
             };
             rows.push(json!({"node": name, "body_lod": body_lod, "head_node": level.name, "vertices": surface.source.len(),
                              "triangles": st.triangles.len(), "seam_points": seam.len(), "gates": report}));
+            skin_slots.push(body_lods.len());
             body_lods.push(Lod {
                 name,
                 positions: surface.source.iter().map(|&v| gm::to_gltf(st.positions[v as usize])).collect(),
@@ -1974,6 +1978,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                 let level = pack.fine.as_ref().map_or(2, |f| f.level).saturating_sub(i);
                 let (lod, report) = genital_lod(pack, controls, level, &st.positions, &normals, body_rig.as_ref().map(|br| &br.by_obj), format!("Genitals_LOD{i}"), body_cap)?;
                 genital_rows.push(report);
+                skin_slots.push(body_lods.len());
                 body_lods.push(lod);
             }
             if !worn.is_empty() {
@@ -2389,11 +2394,28 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
     let skin_report = match &spec.skin {
         Some(skin) => {
             crate::jobs::progress("skin", 0, 1, "textures and layers");
-            let (material, report) = crate::skin::head_material(&store, skin, &dense.positions, &base)?;
+            let (material, mut report, head) = crate::skin::head_material(&store, skin, &dense.positions, &base)?;
             for lod in lods.iter_mut() {
                 lod.material = Some(materials.len());
             }
             materials.push(material);
+            if let (Some((pack, _, _)), false) = (&body, skin_slots.is_empty()) {
+                crate::jobs::progress("skin", 0, 1, "body textures");
+                let reloaded = match (body_from_spec, &spec.body) {
+                    (true, Some(b)) => Some(store.load_body(&b.canonical().pack)?.1),
+                    _ => None,
+                };
+                let neutral = reloaded.as_ref().unwrap_or(pack);
+                let view = crate::skin_body::HeadView { map: &head.map, albedo: &head.albedo, orm: &head.orm, positions: &head.positions, triangles: &base.triangles, kept: &base.kept };
+                let made = crate::skin_body::body_skin(neutral, &skin.look, skin.size, &view)?;
+                let slot = materials.len();
+                materials.push(crate::skin_body::material(&made)?);
+                for &i in &skin_slots {
+                    body_lods[i].material = Some(slot);
+                }
+                report["body"] = made.report;
+                report["body"]["nodes"] = json!(skin_slots.iter().map(|&i| body_lods[i].name.clone()).collect::<Vec<_>>());
+            }
             Some(report)
         }
         None => None,

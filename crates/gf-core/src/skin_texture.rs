@@ -94,12 +94,12 @@ pub fn to_srgb(c: f32) -> f32 {
     if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
 }
 
-fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+pub(crate) fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     let t = t.clamp(0.0, 1.0);
     [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t)
 }
 
-fn mul3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+pub(crate) fn mul3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] * b[0], a[1] * b[1], a[2] * b[2]]
 }
 
@@ -133,7 +133,7 @@ pub fn fit_tone(target: [f32; 3]) -> (f32, f32, f32, f32) {
     (best.1, best.2, best.3, best.0.sqrt())
 }
 
-fn hash3(x: i64, y: i64, z: i64, seed: u32) -> u64 {
+pub(crate) fn hash3(x: i64, y: i64, z: i64, seed: u32) -> u64 {
     let mut h = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
         ^ (y as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
         ^ (z as u64).wrapping_mul(0x1656_67B1_9E37_79F9)
@@ -145,7 +145,7 @@ fn hash3(x: i64, y: i64, z: i64, seed: u32) -> u64 {
     h ^ (h >> 33)
 }
 
-fn unit(h: u64, shift: u32) -> f32 {
+pub(crate) fn unit(h: u64, shift: u32) -> f32 {
     ((h >> shift) & 0xFF_FFFF) as f32 / (1u64 << 24) as f32
 }
 
@@ -217,7 +217,7 @@ const T_ZONE: usize = 13;
 
 type W = [f32; crate::skin_regions::NAMES.len()];
 
-fn resolved(feature_mm: f32, texel_mm: f32) -> f32 {
+pub(crate) fn resolved(feature_mm: f32, texel_mm: f32) -> f32 {
     smoothstep(1.5, 3.0, feature_mm / texel_mm.max(1e-6))
 }
 
@@ -250,7 +250,7 @@ fn moles(look: &SkinLook, positions: &[Point], normals: &[Point], regions: &Regi
 
 type Wedge = (u32, u32, u32);
 
-fn tangent_frames(positions: &[Point], triangles: &[[u32; 3]], uvs: &[[Uv; 3]]) -> Vec<[[f32; 3]; 2]> {
+pub(crate) fn tangent_frames(positions: &[Point], triangles: &[[u32; 3]], uvs: &[[Uv; 3]]) -> Vec<[[f32; 3]; 2]> {
     let mut acc: HashMap<Wedge, ([f64; 3], [f64; 3])> = HashMap::new();
     for (t, tri) in triangles.iter().enumerate() {
         let p = tri.map(|i| positions[i as usize]);
@@ -286,13 +286,49 @@ fn tangent_frames(positions: &[Point], triangles: &[[u32; 3]], uvs: &[[Uv; 3]]) 
         .collect()
 }
 
-fn normalize(v: [f32; 3]) -> [f32; 3] {
+pub(crate) fn normalize(v: [f32; 3]) -> [f32; 3] {
     let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-20);
     v.map(|x| x / l)
 }
 
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub(crate) fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+pub(crate) fn texel_sizes(size: usize, pos32: &[[f32; 3]], triangles: &[[u32; 3]], uvs: &[[Uv; 3]]) -> Vec<f32> {
+    triangles
+        .iter()
+        .zip(uvs)
+        .map(|(t, w)| {
+            let p = t.map(|i| pos32[i as usize]);
+            let e1 = [0, 1, 2].map(|k| p[1][k] - p[0][k]);
+            let e2 = [0, 1, 2].map(|k| p[2][k] - p[0][k]);
+            let c = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+            let area3 = 0.5 * dot(c, c).sqrt();
+            let s = size as f32;
+            let area2 = 0.5 * ((w[1][0] - w[0][0]) * (w[2][1] - w[0][1]) - (w[2][0] - w[0][0]) * (w[1][1] - w[0][1])).abs() * s * s;
+            if area2 > 1e-12 { (area3 / area2).sqrt() } else { 1.0 }
+        })
+        .collect()
+}
+
+pub(crate) fn tangent_normal(corners: &[[[f32; 3]; 2]], b: [f32; 3], nn: [f32; 3], mm: [f32; 3], height: impl Fn([f32; 3]) -> f32) -> [u8; 3] {
+    let tu = normalize([0, 1, 2].map(|j| b[0] * corners[0][0][j] + b[1] * corners[1][0][j] + b[2] * corners[2][0][j]));
+    let tv = normalize([0, 1, 2].map(|j| b[0] * corners[0][1][j] + b[1] * corners[1][1][j] + b[2] * corners[2][1][j]));
+    let tan = normalize([0, 1, 2].map(|j| tu[j] - dot(tu, nn) * nn[j]));
+    // glTF normal maps are +Y up in the image, and image rows grow with v, so green follows -dP/dv.
+    let up = [0, 1, 2].map(|j| -tv[j]);
+    let bit = normalize([0, 1, 2].map(|j| up[j] - dot(up, nn) * nn[j] - dot(up, tan) * tan[j]));
+    let eps = 0.05f32;
+    let probe = |dir: [f32; 3]| {
+        let a = height([0, 1, 2].map(|j| mm[j] + eps * dir[j]));
+        let b = height([0, 1, 2].map(|j| mm[j] - eps * dir[j]));
+        (a - b) / (2.0 * eps)
+    };
+    let strength = 0.35;
+    let (gx, gy) = (probe(tan), probe(bit));
+    let tn = normalize([-strength * gx, -strength * gy, 1.0]);
+    tn.map(|x| ((x * 0.5 + 0.5) * 255.0 + 0.5) as u8)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -303,20 +339,7 @@ pub fn generate(map: &TexelMap, positions: &[Point], normals: &[Point], triangle
     let frames = tangent_frames(positions, triangles, uvs);
     let mole_list: Vec<([f32; 3], f32)> = moles(look, positions, normals, regions).into_iter().map(|(p, r)| (p.map(|x| (x * 1000.0) as f32), r)).collect();
     let hair = look.hair.map(to_linear);
-    let texel_mm: Vec<f32> = triangles
-        .iter()
-        .zip(uvs)
-        .map(|(t, w)| {
-            let p = t.map(|i| pos32[i as usize]);
-            let e1 = [0, 1, 2].map(|k| p[1][k] - p[0][k]);
-            let e2 = [0, 1, 2].map(|k| p[2][k] - p[0][k]);
-            let c = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
-            let area3 = 0.5 * dot(c, c).sqrt();
-            let s = map.size as f32;
-            let area2 = 0.5 * ((w[1][0] - w[0][0]) * (w[2][1] - w[0][1]) - (w[2][0] - w[0][0]) * (w[1][1] - w[0][1])).abs() * s * s;
-            if area2 > 1e-12 { (area3 / area2).sqrt() } else { 1.0 }
-        })
-        .collect();
+    let texel_mm = texel_sizes(map.size, &pos32, triangles, uvs);
     let mut albedo = vec![0u8; n * 4];
     let mut normal = vec![0u8; n * 3];
     let mut orm = vec![0u8; n * 3];
@@ -374,26 +397,7 @@ pub fn generate(map: &TexelMap, positions: &[Point], normals: &[Point], triangle
             px[j] = (to_srgb(c[j]) * 255.0 + 0.5) as u8;
         }
         px[3] = 255;
-        let corner = |j: usize| frames[t * 3 + j];
-        let tu = normalize([0, 1, 2].map(|j| b[0] * corner(0)[0][j] + b[1] * corner(1)[0][j] + b[2] * corner(2)[0][j]));
-        let tv = normalize([0, 1, 2].map(|j| b[0] * corner(0)[1][j] + b[1] * corner(1)[1][j] + b[2] * corner(2)[1][j]));
-        let tan = normalize([0, 1, 2].map(|j| tu[j] - dot(tu, nn) * nn[j]));
-        // glTF normal maps are +Y up in the image, and image rows grow with v, so green follows -dP/dv.
-        let up = [0, 1, 2].map(|j| -tv[j]);
-        let bit = normalize([0, 1, 2].map(|j| up[j] - dot(up, nn) * nn[j] - dot(up, tan) * tan[j]));
-        let eps = 0.05f32;
-        let probe = |dir: [f32; 3]| {
-            let a = height([0, 1, 2].map(|j| mm[j] + eps * dir[j]), &w, look, texel_mm[t]);
-            let b = height([0, 1, 2].map(|j| mm[j] - eps * dir[j]), &w, look, texel_mm[t]);
-            (a - b) / (2.0 * eps)
-        };
-        let strength = 0.35;
-        let (gx, gy) = (probe(tan), probe(bit));
-        let tn = normalize([-strength * gx, -strength * gy, 1.0]);
-        let np = &mut normal[k * 3..k * 3 + 3];
-        for j in 0..3 {
-            np[j] = ((tn[j] * 0.5 + 0.5) * 255.0 + 0.5) as u8;
-        }
+        normal[k * 3..k * 3 + 3].copy_from_slice(&tangent_normal(&frames[t * 3..t * 3 + 3], b, nn, mm, |p| height(p, &w, look, texel_mm[t])));
         let rough = (0.52 - 0.2 * look.oil * w[T_ZONE] - 0.12 * w[LIPS] - 0.25 * w[MOUTH] + 0.1 * beard + 0.06 * look.age).clamp(0.05, 1.0);
         orm[k * 3..k * 3 + 3].copy_from_slice(&[255, (rough * 255.0 + 0.5) as u8, 0]);
     }

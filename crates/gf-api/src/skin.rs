@@ -101,7 +101,14 @@ pub fn stamp_images(store: &Store, skin: &SkinSpec) -> Result<gf_core::skin_auth
     Ok(images)
 }
 
-pub fn head_material(store: &Store, skin: &SkinSpec, dense: &[[f64; 3]], mesh: &Decimated) -> Result<(gltf::Material, Value), String> {
+pub struct HeadSkin {
+    pub map: skin_map::TexelMap,
+    pub albedo: Vec<u8>,
+    pub orm: Vec<u8>,
+    pub positions: Vec<[f64; 3]>,
+}
+
+pub fn head_material(store: &Store, skin: &SkinSpec, dense: &[[f64; 3]], mesh: &Decimated) -> Result<(gltf::Material, Value, HeadSkin), String> {
     let started = Instant::now();
     let raw = store.get_ref(&skin.landmarks).map_err(|e| format!("skin.landmarks: {e}"))?;
     let landmarks = parse_landmarks(&raw, dense).map_err(|e| format!("skin.landmarks: {e}"))?;
@@ -110,6 +117,7 @@ pub fn head_material(store: &Store, skin: &SkinSpec, dense: &[[f64; 3]], mesh: &
     let regions = skin_regions::build(&positions, &normals, &mesh.triangles, &landmarks)?;
     let map = skin_map::build(&mesh.triangle_uvs, skin.size, PAD);
     let mut tex = st::generate(&map, &positions, &normals, &mesh.triangles, &mesh.triangle_uvs, &regions, &skin.look);
+    let (unlayered, unlayered_orm) = (tex.albedo.clone(), tex.orm.clone());
     let surface = sl::Surface { map: &map, positions: &positions, normals: &normals, triangles: &mesh.triangles, uvs: &mesh.triangle_uvs, regions: &regions, landmarks: &landmarks };
     let texels = sl::texels(&surface);
     let grid = gf_core::skin_authored::Grid::new(&texels, GRID_MM);
@@ -148,7 +156,7 @@ pub fn head_material(store: &Store, skin: &SkinSpec, dense: &[[f64; 3]], mesh: &
     };
     let report = json!({"look": skin.look.id, "size": skin.size, "layers": rows, "mask_textures": live.len().div_ceil(4),
                         "covered_fraction": map.covered() as f64 / (skin.size * skin.size) as f64, "seconds": started.elapsed().as_secs_f64()});
-    Ok((material, report))
+    Ok((material, report, HeadSkin { map, albedo: unlayered, orm: unlayered_orm, positions }))
 }
 
 pub fn layers_input() -> Value {
