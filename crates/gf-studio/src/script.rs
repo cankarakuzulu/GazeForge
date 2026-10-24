@@ -1008,6 +1008,12 @@ pub fn run(script: &str, out: &str) -> Result<Value, (Value, String)> {
     let fail = |msg: String| (json!({}), msg);
     let text = std::fs::read_to_string(script).map_err(|e| fail(format!("{script}: {e}")))?;
     let doc: Value = serde_json::from_str(&text).map_err(|e| fail(format!("{script}: {e}")))?;
+    let steps = match doc.get("steps").and_then(Value::as_array) {
+        Some(s) if !s.is_empty() => s.clone(),
+        Some(_) => return Err(fail(format!("{script}: \"steps\" is empty; nothing would be checked"))),
+        None if doc.is_array() => return Err(fail(format!("{script}: a script is an object {{\"steps\": [...]}} (optionally size, theme, dpr), not a bare list"))),
+        None => return Err(fail(format!("{script}: no \"steps\" array"))),
+    };
     let out = PathBuf::from(out);
     std::fs::create_dir_all(&out).map_err(|e| fail(format!("{}: {e}", out.display())))?;
     let size = doc.get("size").and_then(Value::as_array).map(|a| [a.first(), a.get(1)].map(|v| v.and_then(Value::as_u64).unwrap_or(0) as u32)).unwrap_or([1280, 800]);
@@ -1023,7 +1029,6 @@ pub fn run(script: &str, out: &str) -> Result<Value, (Value, String)> {
     let info = &off.gpu.info;
     let mut report = json!({"ok": true, "adapter": {"name": info.name, "backend": format!("{:?}", info.backend), "driver": info.driver, "driver_info": info.driver_info, "device_type": format!("{:?}", info.device_type)},
                             "size": size, "gpu_init_ms": gpu_ms, "steps": []});
-    let steps = doc.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
     let mut failed = None;
     for (i, step) in steps.iter().enumerate() {
         let t = Instant::now();
