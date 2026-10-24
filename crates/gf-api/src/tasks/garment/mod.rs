@@ -14,10 +14,11 @@ pub mod figure;
 pub mod headscarf;
 pub mod parts;
 pub mod shawl;
+pub mod strap;
 #[cfg(test)]
 mod tests;
 
-pub const KINDS: [&str; 3] = ["headscarf", "shawl", "apron"];
+pub const KINDS: [&str; 4] = ["headscarf", "shawl", "apron", "strap"];
 const AVOID_BONES: &[&str] = &["lowerarm", "hand", "thumb", "index", "middle", "ring", "pinky"];
 const PUSH_OUT_M: f64 = 0.002;
 pub const INSIDE_LIMIT_M: f64 = 0.001;
@@ -42,7 +43,8 @@ pub const COMMON_KEYS: &[&str] = &["store", "spec", "macro", "base", "kind", "na
 pub const HEADSCARF_KEYS: &[&str] = &["tie", "ears", "tail", "front-mm"];
 pub const SHAWL_KEYS: &[&str] = &["back", "front", "knot"];
 pub const APRON_KEYS: &[&str] = &["length", "width", "flare-deg", "bib"];
-pub const KEYS: &[&[&str]] = &[COMMON_KEYS, HEADSCARF_KEYS, SHAWL_KEYS, APRON_KEYS];
+pub const STRAP_KEYS: &[&str] = &["route", "width-mm", "hip"];
+pub const KEYS: &[&[&str]] = &[COMMON_KEYS, HEADSCARF_KEYS, SHAWL_KEYS, APRON_KEYS, STRAP_KEYS];
 
 struct Kind {
     name: &'static str,
@@ -56,10 +58,11 @@ struct Kind {
     hide_reach_m: f64,
 }
 
-const SPECS: [Kind; 3] = [
+const SPECS: [Kind; 4] = [
     Kind { name: "headscarf", keys: HEADSCARF_KEYS, ease_mm: 8.0, spacing_mm: 9.0, tile_mm: 110.0, colour: "#7a2430", pattern: fabric::Pattern::Print, z_depth: 60.0, hide_reach_m: 0.03 },
     Kind { name: "shawl", keys: SHAWL_KEYS, ease_mm: 10.0, spacing_mm: 13.0, tile_mm: 80.0, colour: "#5b4a3c", pattern: fabric::Pattern::Knit, z_depth: 70.0, hide_reach_m: 0.04 },
     Kind { name: "apron", keys: APRON_KEYS, ease_mm: 6.0, spacing_mm: 16.0, tile_mm: 120.0, colour: "#c9c2ae", pattern: fabric::Pattern::Twill, z_depth: 65.0, hide_reach_m: 0.03 },
+    Kind { name: "strap", keys: STRAP_KEYS, ease_mm: 5.0, spacing_mm: 8.0, tile_mm: 60.0, colour: "#5a3a22", pattern: fabric::Pattern::Twill, z_depth: 80.0, hide_reach_m: 0.0 },
 ];
 
 fn choice<'a>(opts: &'a Options, key: &str, options: &[&'a str], default: &'a str) -> Result<&'a str, String> {
@@ -121,6 +124,25 @@ pub fn run(opts: &Options) -> Result<Value, String> {
             parameters.insert("front".into(), format!("{}", p.front));
             parameters.insert("knot".into(), knot.into());
             shawl::make(&figure, &p)?
+        }
+        "strap" => {
+            let route = choice(opts, "route", &["left", "right", "both", "belt"], "left")?;
+            let p = strap::Strap {
+                route: match route {
+                    "right" => strap::Route::Right,
+                    "both" => strap::Route::Both,
+                    "belt" => strap::Route::Belt,
+                    _ => strap::Route::Left,
+                },
+                width: bounded(opts, "width-mm", 30.0, 10.0, 80.0)? / 1000.0,
+                hip: bounded(opts, "hip", 1.0, 0.5, 1.6)?,
+                ease,
+                spacing,
+            };
+            parameters.insert("route".into(), route.into());
+            parameters.insert("width_mm".into(), format!("{}", p.width * 1000.0));
+            parameters.insert("hip".into(), format!("{}", p.hip));
+            strap::make(&figure, &p)?
         }
         _ => {
             let bib = choice(opts, "bib", &["on", "off"], "off")?;

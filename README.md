@@ -526,7 +526,7 @@ Clothes, shoes, hats, hair, beards and rigid items live in the store as wearable
 gazeforge wearable import --store DIR --mhclo A.mhclo,B.mhclo
 gazeforge wearable bind   --store DIR --spec FILE --obj GARMENT.obj|.glb --base BASE_OBJ [--name N] [--diffuse PNG]
 gazeforge wearable attach --store DIR --spec FILE --obj SOLID.obj|.glb --bone NAME [--rig game_engine] [--scale none|bone]
-gazeforge wearable make   --store DIR --spec FILE --base BASE_OBJ --kind headscarf|shawl|apron [--name N] [--colour #rrggbb]
+gazeforge wearable make   --store DIR --spec FILE --base BASE_OBJ --kind headscarf|shawl|apron|strap [--name N] [--colour #rrggbb]
 ```
 
 ```json
@@ -561,6 +561,15 @@ gazeforge wearable make   --store DIR --spec FILE --base BASE_OBJ --kind headsca
     widening towards the hem (`--flare-deg 6`). The panel is laid round the body, so the flare wraps the hips and legs
     and the hem stands off them like a cone. A band runs round the waist and is knotted at the back with two ties, and
     `--bib on` adds a bib held by a neck strap.
+  - `--kind strap`: a bag strap or a belt, `--width-mm 30` wide (10-80). `--route left` runs over the left shoulder,
+    across the chest to the right hip and up the back; `right` mirrors it; `both` crosses the two over the chest, the
+    second one layer above the first; `belt` goes round the waist half way between the rig's `pelvis` and `spine_01`.
+    `--hip` sets where a shoulder strap meets the far hip, as a share of the way from `spine_01` down to `pelvis`
+    (default 1, 0.5-1.6). The band is pulled taut over the body through its key points (the shoulder 75 % of the way
+    from the clavicle to the upper arm, the chest and back half way down, the hip), 5 mm off it; twill, `z_depth` 80, so
+    it is worn over the other clothes. The report lists the key points it placed. Crossed straps on a child's body
+    (age 0.17, weight 0.25): 870 vertices, all quads, texel density 1.00-1.01 of the intended over the middle 90 % of
+    the area.
   - Common options: `--ease-mm` (distance from the body), `--spacing-mm` (edge length, which sets the vertex count),
     `--colour`, `--tile-mm` (the cloth one texture repeat covers) and `--out-obj` (the mesh as made).
 

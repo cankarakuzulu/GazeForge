@@ -208,10 +208,10 @@ fn bind_garment() -> Value {
 fn make_garment() -> Value {
     json!({
         "id": "make_garment", "title": "Make a garment on the character", "group": "Body", "developer": false,
-        "summary": "A headscarf, a shawl or an apron the libraries do not have, shaped on the character from its own body and head, with a tiling fabric, and stored as a wearable every body can wear.",
+        "summary": "A headscarf, a shawl, an apron, or a strap or belt the libraries do not have, shaped on the character from its own body and head, with a tiling fabric, and stored as a wearable every body can wear.",
         "steps": [
             {"id": "make", "title": "Garment", "command": "wearable.make",
-             "help": "Kind: headscarf, shawl or apron. A headscarf is tied under the chin (tie chin) or at the nape (tie nape), over or behind the ears; a shawl is knotted or crossed at the chest; an apron hangs from the waist, flares towards the hem and can have a bib. Only the options of the chosen kind apply; leave the others empty. A garment that would lie inside the body is refused. Wear the result from the Body shape, clothes and hair panel, or use Make a garment there, which wears it at once. Paths are on this machine.",
+             "help": "Kind: headscarf, shawl, apron or strap. A headscarf is tied under the chin (tie chin) or at the nape (tie nape), over or behind the ears; a shawl is knotted or crossed at the chest; an apron hangs from the waist, flares towards the hem and can have a bib; a strap runs over one shoulder to the other hip (route left or right), both crossed (both), or round the waist as a belt (belt). Only the options of the chosen kind apply; leave the others empty. A garment that would lie inside the body is refused. Wear the result from the Body shape, clothes and hair panel, or use Make a garment there, which wears it at once. Paths are on this machine.",
              "fields": [
                  {"name": "store", "label": "Store folder", "widget": "folder", "bind": "$run.store", "common": true},
                  {"name": "spec", "label": "The character to make it on (spec)", "bind": "$run.spec", "common": true},
@@ -224,12 +224,15 @@ fn make_garment() -> Value {
                  {"name": "knot", "label": "Shawl: knotted or crossed", "common": true},
                  {"name": "bib", "label": "Apron: bib", "common": true},
                  {"name": "flare_deg", "label": "Apron: flare (degrees)", "common": true},
+                 {"name": "route", "label": "Strap: over the left or right shoulder, both crossed, or a belt", "common": true},
                  {"name": "tail", "label": "Headscarf: point or tails (share of the way to the shoulder blades)"},
                  {"name": "front_mm", "label": "Headscarf: front edge below the hairline (mm)"},
                  {"name": "back", "label": "Shawl: back point depth"},
                  {"name": "front", "label": "Shawl: front ends length"},
                  {"name": "length", "label": "Apron: hem (share of the way to the knee)"},
                  {"name": "width", "label": "Apron: width (share of hip to hip)"},
+                 {"name": "width_mm", "label": "Strap: width (mm)"},
+                 {"name": "hip", "label": "Strap: hip end (1 is the hip joint, more is lower)"},
                  {"name": "ease_mm", "label": "Ease off the body (mm)"},
                  {"name": "spacing_mm", "label": "Edge length (mm)"},
                  {"name": "tile_mm", "label": "Fabric repeat (mm)"},

@@ -8,6 +8,12 @@ open, with its last measurement, rather than left out.
 
 ### Added
 
+- **Straps and belts made on the character (`wearable make --kind strap`).** A bag strap over the left or right
+  shoulder to the other hip, two crossed over the chest (`--route both`, the second a layer above the first), or a belt
+  round the waist (`--route belt`); `--width-mm` and `--hip` (where a shoulder strap meets the far hip). Pulled taut
+  over the body through key points taken from the rig's joints, 5 mm off it, worn over other clothes. In both clients'
+  Make a garment… form and the task list.
+
 - **A textured body.** With a skin in the spec, `export-glb` gives every body level of detail and the genitals a
   `body_skin` material (albedo, normal, ORM) on the body's own UVs, painted from the same look as the head with body
   regions of its own (palms and soles lighter; knuckles, elbows and knees darker and redder). Its colour is fitted to

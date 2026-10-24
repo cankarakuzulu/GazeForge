@@ -388,7 +388,7 @@ pub fn made_category(garment: &str) -> Option<&'static str> {
     match garment {
         "headscarf" => Some("hat"),
         "shawl" => Some("top"),
-        "apron" => Some("accessory"),
+        "apron" | "strap" => Some("accessory"),
         _ => None,
     }
 }

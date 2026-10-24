@@ -84,8 +84,8 @@ function mount(root, api) {
   const groomInputs = new Map();
   const groomOn = el('input', { type: 'checkbox', 'data-body': 'groom', title: tr('body.groom_on_tip') });
   const groomBox = el('div', { class: 'gf-body-groom' });
-  const GARMENT_COLOURS = { headscarf: '#7a2430', shawl: '#5b4a3c', apron: '#c9c2ae' };
-  const garment = { kind: 'headscarf', colour: GARMENT_COLOURS.headscarf, name: '', tie: 'chin', ears: 'over', tail: 1, front_mm: 10, knot: 'knot', back: 1, front: 1, bib: false, length: 1, width: 1, flare_deg: 6, busy: false };
+  const GARMENT_COLOURS = { headscarf: '#7a2430', shawl: '#5b4a3c', apron: '#c9c2ae', strap: '#5a3a22' };
+  const garment = { kind: 'headscarf', colour: GARMENT_COLOURS.headscarf, name: '', tie: 'chin', ears: 'over', tail: 1, front_mm: 10, knot: 'knot', back: 1, front: 1, bib: false, length: 1, width: 1, flare_deg: 6, route: 'left', width_mm: 30, hip: 1, busy: false };
   const garmentOpen = el('button', { type: 'button', 'data-body': 'garment-open', text: tr('garment.open'), title: tr('garment.open_tip') });
   const garmentBox = el('div', { class: 'gf-fabric-form', 'data-body': 'garment-form', role: 'group', 'aria-label': tr('garment.title') });
   garmentBox.hidden = true;
@@ -96,6 +96,7 @@ function mount(root, api) {
     const input = { kind: g.kind, colour: g.colour };
     if (g.kind === 'headscarf') Object.assign(input, { tie: g.tie, ears: g.ears, tail: Number(g.tail), front_mm: Number(g.front_mm) });
     else if (g.kind === 'shawl') Object.assign(input, { knot: g.knot, back: Number(g.back), front: Number(g.front) });
+    else if (g.kind === 'strap') Object.assign(input, { route: g.route, width_mm: Number(g.width_mm), hip: Number(g.hip) });
     else Object.assign(input, { bib: g.bib ? 'on' : 'off', length: Number(g.length), width: Number(g.width), flare_deg: Number(g.flare_deg) });
     if (String(g.name).trim()) input.name = String(g.name).trim();
     return input;
@@ -127,7 +128,7 @@ function mount(root, api) {
       });
       return i;
     };
-    const fields = [row(tr('garment.kind'), pick('kind', ['headscarf', 'shawl', 'apron'], (v) => tr(`garment.kind.${v}`)), tr('garment.kind_tip'))];
+    const fields = [row(tr('garment.kind'), pick('kind', ['headscarf', 'shawl', 'apron', 'strap'], (v) => tr(`garment.kind.${v}`)), tr('garment.kind_tip'))];
     if (g.kind === 'headscarf') {
       fields.push(row(tr('garment.tie'), pick('tie', ['chin', 'nape'], (v) => tr(`garment.tie.${v}`)), tr('garment.tie_tip')),
         row(tr('garment.ears'), pick('ears', ['over', 'behind'], (v) => tr(`garment.ears.${v}`)), tr('garment.ears_tip')),
@@ -137,6 +138,10 @@ function mount(root, api) {
       fields.push(row(tr('garment.knot'), pick('knot', ['knot', 'cross'], (v) => tr(`garment.knot.${v}`)), tr('garment.knot_tip')),
         row(tr('garment.back'), num('back', 0.3, 2, 0.05), tr('garment.back_tip')),
         row(tr('garment.front'), num('front', 0.2, 2.5, 0.05), tr('garment.front_tip')));
+    } else if (g.kind === 'strap') {
+      fields.push(row(tr('garment.route'), pick('route', ['left', 'right', 'both', 'belt'], (v) => tr(`garment.route.${v}`)), tr('garment.route_tip')),
+        row(tr('garment.width_mm'), num('width_mm', 10, 80, 1), tr('garment.width_mm_tip')),
+        row(tr('garment.hip'), num('hip', 0.5, 1.6, 0.05), tr('garment.hip_tip')));
     } else {
       const bib = el('input', { type: 'checkbox', 'data-garment-field': 'bib' });
       bib.checked = g.bib;

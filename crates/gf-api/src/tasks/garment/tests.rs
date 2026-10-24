@@ -190,3 +190,48 @@ fn a_point_on_the_surface_is_never_inside() {
     let p: Point = f.keep_out([0.0, 0.05, 0.0], 0.01);
     assert!((f.signed(p, 0.3).unwrap() - 0.01).abs() < 1e-3, "pushed out to the ease: {p:?}");
 }
+
+fn torso() -> Figure {
+    let unit_ball = sphere(1.0, 32);
+    let points: Vec<Point> = unit_ball.points.iter().map(|p| [0.18 * p[0], 0.12 * p[1], 1.2 + 0.38 * p[2]]).collect();
+    let mut f = Figure::new(points, unit_ball.triangles.clone(), 0);
+    for (name, p) in [("pelvis", [0.0, 0.0, 0.95]), ("spine_01", [0.0, 0.0, 1.05]), ("neck_01", [0.0, 0.0, 1.47]), ("clavicle_l", [0.03, 0.0, 1.42]),
+                      ("upperarm_l", [0.15, 0.0, 1.40]), ("clavicle_r", [-0.03, 0.0, 1.42]), ("upperarm_r", [-0.15, 0.0, 1.40])] {
+        f.joints.insert(name.to_string(), p);
+    }
+    f
+}
+
+#[test]
+fn crossed_straps_run_over_each_shoulder_to_the_other_hip_outside_the_body() {
+    use super::strap::{Route, Strap, make};
+    let f = torso();
+    let (cloth, report) = make(&f, &Strap { route: Route::Both, width: 0.03, hip: 1.0, ease: 0.005, spacing: 0.008 }).unwrap();
+    assert_eq!(cloth.pieces.len(), 2, "{report}");
+    let (inside, deepest, _) = cloth.inside(&f, 0.001);
+    assert_eq!(inside, 0, "strap vertices inside the body, deepest {deepest}");
+    for (piece, side) in cloth.pieces.iter().zip([1.0, -1.0]) {
+        assert!(consistent(piece), "{}: faces wound both ways", piece.name);
+        let top = piece.positions.iter().cloned().fold([0.0, 0.0, f64::MIN], |a: Point, p| if p[2] > a[2] { p } else { a });
+        let low = piece.positions.iter().cloned().fold([0.0, 0.0, f64::MAX], |a: Point, p| if p[2] < a[2] { p } else { a });
+        assert!(top[0] * side > 0.04 && top[2] > 1.45, "{}: the top {top:?} is not over its own shoulder", piece.name);
+        assert!(low[0] * side < -0.08 && low[2] < 1.08, "{}: the low end {low:?} is not at the other hip", piece.name);
+    }
+}
+
+#[test]
+fn a_belt_goes_round_the_waist_at_its_height() {
+    use super::strap::{Route, Strap, make};
+    let f = torso();
+    let (cloth, _) = make(&f, &Strap { route: Route::Belt, width: 0.04, hip: 1.0, ease: 0.005, spacing: 0.008 }).unwrap();
+    assert_eq!(cloth.pieces.len(), 1);
+    let z = 0.95 + 0.5 * (1.05 - 0.95);
+    let p = &cloth.pieces[0].positions;
+    assert!(p.iter().all(|q| (q[2] - z).abs() < 0.04), "the belt leaves its band round z {z}");
+    let mut quadrants = [false; 4];
+    for q in p {
+        quadrants[(if q[0] >= 0.0 { 0 } else { 1 }) + (if q[1] >= 0.0 { 0 } else { 2 })] = true;
+    }
+    assert!(quadrants.iter().all(|&b| b), "the belt does not go all the way round: {quadrants:?}");
+    assert_eq!(cloth.inside(&f, 0.001).0, 0, "belt vertices inside the body");
+}

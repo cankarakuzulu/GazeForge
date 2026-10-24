@@ -113,6 +113,9 @@ pub struct GarmentDraft {
     pub length: f64,
     pub width: f64,
     pub flare_deg: f64,
+    pub route: String,
+    pub width_mm: f64,
+    pub hip: f64,
     pub status: Option<String>,
     pub progress: Option<(f32, String)>,
     pub started: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
@@ -142,6 +145,9 @@ impl GarmentDraft {
             length: 1.0,
             width: 1.0,
             flare_deg: 6.0,
+            route: "left".into(),
+            width_mm: 30.0,
+            hip: 1.0,
             status: None,
             progress: None,
             started: None,
@@ -178,6 +184,11 @@ impl GarmentDraft {
                 v["knot"] = json!(self.knot);
                 v["back"] = json!(self.back);
                 v["front"] = json!(self.front);
+            }
+            "strap" => {
+                v["route"] = json!(self.route);
+                v["width_mm"] = json!(self.width_mm);
+                v["hip"] = json!(self.hip);
             }
             _ => {
                 v["bib"] = json!(if self.bib { "on" } else { "off" });
@@ -1243,6 +1254,11 @@ impl crate::studio::Studio<'_> {
                                     choice(ui, "knot", &mut d.knot, &["knot", "cross"]);
                                     number(ui, "back", &mut d.back, 0.3, 2.0, 0.01);
                                     number(ui, "front", &mut d.front, 0.2, 2.5, 0.01);
+                                }
+                                "strap" => {
+                                    choice(ui, "route", &mut d.route, &["left", "right", "both", "belt"]);
+                                    number(ui, "width_mm", &mut d.width_mm, 10.0, 80.0, 0.5);
+                                    number(ui, "hip", &mut d.hip, 0.5, 1.6, 0.01);
                                 }
                                 _ => {
                                     ui.label(tr("garment.bib")).on_hover_text(tr("garment.bib_tip"));
