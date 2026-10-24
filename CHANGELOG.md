@@ -31,8 +31,9 @@ open, with its last measurement, rather than left out.
   eyelashes, teeth and tongue, in the exported glb against its own head: no eyebrow vertex more than 0.3 mm inside the
   skin; the upper eyelashes' root vertices stay within 0.6 mm of the lid at rest and within 1.4 mm (2.4 mm on the
   child) at eyeBlink 0.5 and 1 while the lid moves 5.5 mm down; teeth vertices more than 0.5 mm in the tissue 2-4 of
-  4,494 at rest and 6-47 at jawOpen 1 on the adults; on the child 323 and 861 before the mouth fit, 42 and 167 after it
-  (the lower teeth stop at the 80 % floor). Cost per level of detail: card eyebrows 124 to 32 vertices, card eyelashes
+  4,494 at rest and 6-47 at jawOpen 1 on the adults; on the child 323 and 861 before the mouth fit, 48 and 220 after it
+  (the upper teeth at 88 %, the lower teeth stop at the 80 % floor; shrunk toward the front teeth, which stay in
+  view behind the lips, where shrinking about the centre left 42 and 167 but drew the incisors back under the lip). Cost per level of detail: card eyebrows 124 to 32 vertices, card eyelashes
   250 to 32, a strand pair 14,544 and 12,528 at LOD0. A spec without face parts exports the same glb bytes as before.
   Open: the child's lower teeth still reach into the tissue; the eyelash cards dip up to 6 mm under the closed lid at
   full blink; the joint-driven face animations were not measured on the parts (their weights are the head's own).

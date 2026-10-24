@@ -462,7 +462,7 @@ pub fn fit_inside(garment: &mut [Point], groups: &[Vec<usize>], skin: &Skin) -> 
     for group in groups.iter().filter(|g| !g.is_empty()) {
         let original: Vec<Point> = group.iter().map(|&v| garment[v]).collect();
         let n = original.len() as f64;
-        let centre = original.iter().fold([0.0; 3], |a, p| add(a, *p)).map(|x| x / n);
+        let centre = original.iter().copied().min_by(|a, b| a[1].total_cmp(&b[1])).unwrap_or([0.0; 3]);
         let at = |s: f64| -> Vec<Point> { original.iter().map(|&p| add(centre, sub(p, centre).map(|x| x * s))).collect() };
         let inside = |pts: &[Point]| pts.iter().filter(|&&p| skin.signed(p, MOUTH_REACH_M).is_some_and(|d| d < -INSIDE_TISSUE_M)).count();
         let before = inside(&original);
@@ -477,7 +477,7 @@ pub fn fit_inside(garment: &mut [Point], groups: &[Vec<usize>], skin: &Skin) -> 
         }
         rows.push(json!({"vertices": group.len(), "inside_before": before, "inside_after": now, "scale": scale}));
     }
-    json!({"groups": rows, "meaning": format!("each rigid group shrunk about its centre, 1 % at a time down to {MOUTH_SCALE_MIN}, until at most {} % of its vertices lie more than {} mm inside the head's tissue (behind the mouth cavity's wall, by the closest head triangle within {} mm)", MOUTH_INSIDE_SHARE * 100.0, INSIDE_TISSUE_M * 1000.0, MOUTH_REACH_M * 1000.0)})
+    json!({"groups": rows, "meaning": format!("each rigid group shrunk toward its most forward point (the front teeth stay behind the lips, the arch and gums draw in), 1 % at a time down to {MOUTH_SCALE_MIN}, until at most {} % of its vertices lie more than {} mm inside the head's tissue (behind the mouth cavity's wall, by the closest head triangle within {} mm)", MOUTH_INSIDE_SHARE * 100.0, INSIDE_TISSUE_M * 1000.0, MOUTH_REACH_M * 1000.0)})
 }
 
 pub fn mouth_groups(part: Part, binding: &Binding) -> Vec<Vec<usize>> {
@@ -694,7 +694,8 @@ mod tests {
     fn mouth_parts_shrink_until_they_leave_the_tissue() {
         let (p, t) = plane(0.0, 0.1);
         let skin = Skin::new(&p, &t);
-        let mut teeth: Vec<Point> = (0..100).map(|k| if k < 10 { [0.04 + 0.001 * k as f64, 0.05, -0.001] } else { [0.04 + 0.0002 * k as f64, 0.05, 0.021] }).collect();
+        let mut teeth: Vec<Point> = (0..100).map(|k| if k < 10 { [0.04 + 0.001 * k as f64, 0.06, -0.001] } else { [0.04 + 0.0002 * k as f64, 0.04 + 0.0001 * k as f64, 0.021] }).collect();
+        let front = teeth[10];
         let r = fit_inside(&mut teeth, &[(0..100).collect()], &skin);
         let g = &r["groups"][0];
         assert_eq!(g["inside_before"], 10);
@@ -702,6 +703,7 @@ mod tests {
         let scale = g["scale"].as_f64().unwrap();
         assert!((0.8..1.0).contains(&scale), "{r}");
         assert!(teeth.iter().all(|q| q[2] >= -INSIDE_TISSUE_M - 1e-12));
+        assert_eq!(teeth[10], front, "the most forward point stays where it was");
         let mut clear: Vec<Point> = (0..50).map(|k| [0.04 + 0.0002 * k as f64, 0.05, 0.005]).collect();
         let before = clear.clone();
         let r = fit_inside(&mut clear, &[(0..50).collect()], &skin);

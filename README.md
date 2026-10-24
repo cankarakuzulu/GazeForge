@@ -698,8 +698,8 @@ when a store kept the generic `facial_hair` or `other` for it before these categ
 - **Teeth and a tongue in the mouth.** They sit on MakeHuman's helper geometry, shaped like the body, then each rigid
   group (upper teeth; lower teeth with the tongue) takes the rigid motion that best follows how this character's head
   moved away from that shape around it (the head fit the rig's joints follow). The head base has a mouth cavity; a
-  group that still lies in its wall (a child's mouth is smaller than MakeHuman's teeth) is shrunk about its centre, 1 %
-  at a time down to 80 %, until at most 0.5 % of its vertices are more than 0.5 mm inside the tissue.
+  group that still lies in its wall (a child's mouth is smaller than MakeHuman's teeth) is shrunk toward its front
+  teeth, 1 % at a time down to 80 %, until at most 0.5 % of its vertices are more than 0.5 mm inside the tissue.
 - **Levels of detail.** Cards are thinned whole, as hair cards are. A strand item (many small parts) keeps whole hairs
   on its coarser levels, never a decimated hair.
 - **Painted brows.** Photo projection removes the photos' brows by default (`skin.project` `brows: remove`). When a
