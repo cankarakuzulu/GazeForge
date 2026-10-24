@@ -216,7 +216,7 @@ pub fn make(f: &Figure, p: &Scarf) -> Result<(Cloth, Value), String> {
         let centre_k = scale(centre_k, 1.0 / knot.positions.len() as f64);
         for (i, s) in strap_start.iter().enumerate() {
             let mid = f.keep_out(scale(add(add(*s, centre_k), [0.0, 0.0, -0.01 * k]), 0.5), p.ease + LAYER_M);
-            let piece = parts::strap(f, if i == 0 { "left strap" } else { "right strap" }, &[*s, mid, centre_k], false, (0.045 * k, 0.03 * k), 4, p.ease + LAYER_M, p.spacing);
+            let piece = parts::strap(f, if i == 0 { "left strap" } else { "right strap" }, &[*s, mid, centre_k], false, parts::Band { width: (0.045 * k, 0.03 * k), across: 4 }, p.ease + LAYER_M, p.spacing);
             pieces.push(piece);
         }
         let low = centre_k[2] - knot_r[1] * 0.6;

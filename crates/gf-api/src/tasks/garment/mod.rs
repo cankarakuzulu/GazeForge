@@ -18,6 +18,7 @@ pub mod shawl;
 mod tests;
 
 pub const KINDS: [&str; 3] = ["headscarf", "shawl", "apron"];
+const AVOID_BONES: &[&str] = &["lowerarm", "hand", "thumb", "index", "middle", "ring", "pinky"];
 pub const COMMON_KEYS: &[&str] = &["store", "spec", "macro", "base", "kind", "name", "ease-mm", "spacing-mm", "colour", "tile-mm", "out-obj"];
 pub const HEADSCARF_KEYS: &[&str] = &["tie", "ears", "tail", "front-mm"];
 pub const SHAWL_KEYS: &[&str] = &["back", "front", "knot"];
@@ -60,10 +61,10 @@ pub fn run(opts: &Options) -> Result<Value, String> {
     only(opts, "wearable make", KEYS)?;
     let kind_name = need(opts, "kind")?;
     let kind = SPECS.iter().find(|k| k.name == kind_name).ok_or_else(|| format!("--kind takes {}, got {kind_name}", KINDS.join(", ")))?;
-    for (key, _) in opts {
+    for key in opts.keys() {
         let common = COMMON_KEYS.contains(&key.as_str());
         if !common && !kind.keys.contains(&key.as_str()) {
-            return Err(format!("--{key} is not an option of a {}; it takes {}", kind.name, kind.keys.iter().map(|k| format!("--{k}")).collect::<Vec<_>>().join(" ")));
+            return Err(format!("--{key} is not an option of the {}; it takes {}", kind.name, kind.keys.iter().map(|k| format!("--{k}")).collect::<Vec<_>>().join(" ")));
         }
     }
     let store = gf_io::store::Store::open(Path::new(need(opts, "store")?))?;
@@ -170,6 +171,7 @@ pub fn run(opts: &Options) -> Result<Value, String> {
         keys: vec![("z_depth".into(), format!("{}", kind.z_depth)), ("garment".into(), kind.name.into())],
         normal: Some(normal_path.clone()),
         fabric: Some(fabric_record),
+        avoid_bones: AVOID_BONES,
     };
     let bound = super::wearable::bind_made(&bind, made)?;
     let bind_ms = bound_at.elapsed().as_millis();

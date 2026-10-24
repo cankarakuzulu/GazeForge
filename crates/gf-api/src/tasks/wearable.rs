@@ -483,7 +483,7 @@ pub fn bind(opts: &Options) -> Result<Value, String> {
 }
 
 pub fn bind_with(opts: &Options, levels: Vec<gf_io::wearable_store::Level>) -> Result<Value, String> {
-    bind_made(opts, Made { levels, hide_reach_m: HIDE_REACH_M, keys: Vec::new(), normal: None, fabric: None })
+    bind_made(opts, Made { levels, hide_reach_m: HIDE_REACH_M, keys: Vec::new(), normal: None, fabric: None, avoid_bones: &[] })
 }
 
 pub struct Made {
@@ -492,10 +492,23 @@ pub struct Made {
     pub keys: Vec<(String, String)>,
     pub normal: Option<std::path::PathBuf>,
     pub fabric: Option<gf_io::wearable_store::Fabric>,
+    pub avoid_bones: &'static [&'static str],
+}
+
+const AVOID_FROM: f64 = 0.5;
+
+fn without_bones(faces: &[[u32; 3]], prefixes: &[&str]) -> Result<Vec<[u32; 3]>, String> {
+    let (rig_json, weights_json) = gf_core::rig_presets::preset("game_engine")?;
+    let rig = gf_core::body_rig::RigDef::parse(&rig_json)?;
+    let (by_obj, _) = gf_core::body_rig::rig_weights(&weights_json, &rig)?;
+    let avoided = |v: u32| {
+        by_obj.get(&v).is_some_and(|infl| infl.iter().filter(|(j, _)| prefixes.iter().any(|p| rig.bones[*j].name.starts_with(p))).map(|(_, w)| w).sum::<f64>() > AVOID_FROM)
+    };
+    Ok(faces.iter().copied().filter(|f| !f.iter().any(|&v| avoided(v))).collect())
 }
 
 pub fn bind_made(opts: &Options, made: Made) -> Result<Value, String> {
-    let Made { levels, hide_reach_m, keys, normal, fabric } = made;
+    let Made { levels, hide_reach_m, keys, normal, fabric, avoid_bones } = made;
     only(opts, "wearable bind", &[BIND_KEYS])?;
     let store = gf_io::store::Store::open(Path::new(need(opts, "store")?))?;
     let spec = ch::read_spec(Path::new(need(opts, "spec")?))?;
@@ -521,7 +534,8 @@ pub fn bind_made(opts: &Options, made: Made) -> Result<Value, String> {
     };
     let canonical: Vec<Point> = garment.positions.iter().map(|&p| if world { shaped.similarity.invert(p) } else { p }).collect();
     let mh: Vec<Point> = canonical.iter().map(|&p| frame.to_makehuman(p)).collect();
-    let mut binding = gf_core::wearable::bind_to_surface(&mh, &base, &faces, [scales[0], scales[1], scales[2]])?;
+    let bind_faces = if avoid_bones.is_empty() { faces.clone() } else { without_bones(&faces, avoid_bones)? };
+    let mut binding = gf_core::wearable::bind_to_surface(&mh, &base, &bind_faces, [scales[0], scales[1], scales[2]])?;
     let name = opts.get("name").cloned().unwrap_or_else(|| obj_path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "wearable".into()));
     binding.keys.insert("name".into(), name.clone());
     binding.keys.insert("obj_file".into(), obj_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());

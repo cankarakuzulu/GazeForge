@@ -35,7 +35,7 @@ struct Front {
 }
 
 impl Front {
-    fn new(f: &Figure, origin: Point, half: f64, band: (f64, f64), planes: usize, chain: &dyn Fn(&[[f64; 2]]) -> Option<Vec<[f64; 2]>>, ease: f64) -> Result<Front, String> {
+    fn new(f: &Figure, origin: Point, half: f64, band: (f64, f64), planes: usize, chain: drape::Chain, ease: f64) -> Result<Front, String> {
         let ahead = [0.0, -1.0, 0.0];
         let mut qs = Vec::with_capacity(planes);
         let mut curves = Vec::with_capacity(planes);
@@ -164,7 +164,7 @@ pub fn make(figure: &mut Figure, p: &Apron) -> Result<(Cloth, Value), String> {
         };
         let strap_z = neck[2] + 0.01 * k;
         let keys = [right, ring(-100f64.to_radians(), strap_z)?, ring(-45f64.to_radians(), strap_z + 0.01 * k)?, ring(0.0, strap_z + 0.015 * k)?, ring(45f64.to_radians(), strap_z + 0.01 * k)?, ring(100f64.to_radians(), strap_z)?, left];
-        let strap = parts::strap(f, "neck strap", &keys, true, (0.025 * k, 0.025 * k), 3, p.ease + LAYER_M, p.spacing);
+        let strap = parts::strap(f, "neck strap", &keys, true, parts::Band { width: (0.025 * k, 0.025 * k), across: 3 }, p.ease + LAYER_M, p.spacing);
         bib_report = json!({"top_z_m": top_z, "half_width_m": bib_half, "rows": bib_rows, "columns": bib_cols});
         pieces.insert(1, bib);
         pieces.push(strap);

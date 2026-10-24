@@ -71,7 +71,13 @@ pub fn hanging(f: &Figure, name: &str, s: &Strip, y_ref: f64) -> Result<Piece, S
     Ok(p)
 }
 
-pub fn strap(f: &Figure, name: &str, keys: &[Point], pin_keys: bool, width: (f64, f64), across: usize, ease: f64, spacing: f64) -> Piece {
+pub struct Band {
+    pub width: (f64, f64),
+    pub across: usize,
+}
+
+pub fn strap(f: &Figure, name: &str, keys: &[Point], pin_keys: bool, band: Band, ease: f64, spacing: f64) -> Piece {
+    let Band { width, across } = band;
     let mut path = Vec::new();
     let mut pinned = Vec::new();
     for w in keys.windows(2) {

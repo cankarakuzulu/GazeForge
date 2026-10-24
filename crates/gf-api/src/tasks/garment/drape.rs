@@ -26,7 +26,7 @@ pub fn lean(points: &[[f64; 2]], start: [f64; 2], floor: f64, tilt: f64) -> Vec<
         for p in points {
             let (da, dz) = (p[0] - q[0], p[1] - q[1]);
             let d = (da * da + dz * dz).sqrt();
-            if d < 1e-5 || d > REACH_M || p[1] < floor {
+            if !(1e-5..=REACH_M).contains(&d) || p[1] < floor {
                 continue;
             }
             let theta = da.atan2(-dz) + tilt;
@@ -95,6 +95,9 @@ pub fn offset(chain: &[[f64; 2]], ease: f64) -> Vec<[f64; 2]> {
         })
         .collect()
 }
+
+pub type Start<'a> = &'a dyn Fn(&[[f64; 2]], f64) -> Option<[f64; 2]>;
+pub type Chain<'a> = &'a dyn Fn(&[[f64; 2]]) -> Option<Vec<[f64; 2]>>;
 
 pub struct Curve {
     origin: Point,
@@ -213,7 +216,7 @@ pub fn horizontal(angle: f64) -> Point {
     [angle.sin(), angle.cos(), 0.0]
 }
 
-pub fn around(figure: &Figure, origin: Point, angles: &[f64], band: (f64, f64), start: &dyn Fn(&[[f64; 2]], f64) -> Option<[f64; 2]>, ease: f64, period: Option<f64>) -> Result<Drape, String> {
+pub fn around(figure: &Figure, origin: Point, angles: &[f64], band: (f64, f64), start: Start, ease: f64, period: Option<f64>) -> Result<Drape, String> {
     let mut curves = Vec::with_capacity(angles.len());
     for &a in angles {
         let h = horizontal(a);

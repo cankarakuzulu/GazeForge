@@ -107,7 +107,7 @@ fn the_obj_keeps_the_knot_s_own_uvs_and_tiles_the_rest() {
     assert_eq!(count("vt "), gv + 4 * kf, "the knot has a UV per face corner");
     let first_vt: Vec<f64> = text.lines().filter(|l| l.starts_with("vt ")).nth(1).unwrap().split_whitespace().skip(1).map(|x| x.parse().unwrap()).collect();
     assert!((first_vt[0].abs() - 1.0).abs() < 1e-6, "UVs are in tiles: 0.1 m with a 0.1 m tile is 1: {first_vt:?}");
-    let last_face = text.lines().filter(|l| l.starts_with("f ")).last().unwrap();
+    let last_face = text.lines().rfind(|l| l.starts_with("f ")).unwrap();
     let ids: Vec<usize> = last_face.split_whitespace().skip(1).map(|c| c.split('/').next().unwrap().parse().unwrap()).collect();
     assert!(ids.iter().all(|&i| i > gv && i <= gv + kv), "the knot's faces index its own vertices: {last_face}");
 }
