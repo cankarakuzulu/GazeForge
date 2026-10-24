@@ -22,8 +22,92 @@ pub struct StoreWear {
     pub kept: bool,
 }
 
+pub struct StoreFabric {
+    pub reference: String,
+    pub name: String,
+    pub repeats_per_m: f64,
+}
+
+pub enum MaterialEdit {
+    Tint(Option<[f64; 3]>),
+    Fabric(Option<String>),
+    Mode(String),
+    Scale(Option<f64>),
+    Roughness(Option<f64>),
+}
+
+pub struct FabricDraft {
+    pub asset: String,
+    pub name: String,
+    pub kind: String,
+    pub colour: [u8; 3],
+    pub two: bool,
+    pub colour2: [u8; 3],
+    pub pattern: String,
+    pub pattern_mm: f64,
+    pub patches: u32,
+    pub wear: f64,
+    pub dirt: f64,
+    pub seed: u64,
+    pub tile_mm: f64,
+    pub thread_on: bool,
+    pub thread_mm: f64,
+    pub size: usize,
+    pub status: Option<String>,
+    pub job: Option<std::sync::mpsc::Receiver<Result<Value, String>>>,
+}
+
+impl FabricDraft {
+    pub fn new(asset: &str) -> FabricDraft {
+        FabricDraft {
+            asset: asset.to_string(),
+            name: String::new(),
+            kind: "plain".into(),
+            colour: [0x7a, 0x6a, 0x58],
+            two: false,
+            colour2: [0xd8, 0xd0, 0xc0],
+            pattern: "none".into(),
+            pattern_mm: 10.0,
+            patches: 0,
+            wear: 0.0,
+            dirt: 0.0,
+            seed: 1,
+            tile_mm: 100.0,
+            thread_on: false,
+            thread_mm: 1.0,
+            size: 512,
+            status: None,
+            job: None,
+        }
+    }
+
+    pub fn input(&self, store: &str) -> Value {
+        let lin = |c: [u8; 3]| c.map(|x| (gf_core::fabric::to_linear(x) as f64 * 1e4).round() / 1e4);
+        let mut v = json!({"store": store, "kind": self.kind, "colour": lin(self.colour), "pattern": self.pattern, "pattern_mm": self.pattern_mm, "patches": self.patches,
+                           "wear": self.wear, "dirt": self.dirt, "seed": self.seed, "tile_mm": self.tile_mm, "size": self.size});
+        if self.two {
+            v["colour2"] = json!(lin(self.colour2));
+        }
+        if self.thread_on {
+            v["thread_mm"] = json!(self.thread_mm);
+        }
+        if !self.name.trim().is_empty() {
+            v["name"] = json!(self.name.trim());
+        }
+        v
+    }
+}
+
+pub fn srgb_of(lin: [f64; 3]) -> [u8; 3] {
+    lin.map(|c| gf_core::fabric::to_srgb_u8(c as f32))
+}
+
 #[derive(Default)]
 pub struct BodyUi {
+    pub fabrics: Vec<StoreFabric>,
+    pub fabric_key: String,
+    pub fabric_job: Option<std::sync::mpsc::Receiver<(String, Vec<StoreFabric>)>>,
+    pub fabric_draft: Option<FabricDraft>,
     pub key: String,
     pub pairs: Vec<Pair>,
     pub compounds: Vec<String>,
@@ -38,6 +122,7 @@ pub struct BodyUi {
     pub wear_filter: String,
     pub filter: String,
     live: BTreeMap<String, f64>,
+    colour_live: BTreeMap<String, [u8; 3]>,
     groom_colour: Option<(&'static str, [u8; 3])>,
     retry_at: Option<std::time::Instant>,
 }
@@ -227,7 +312,136 @@ impl World {
         self.body_ui.store_wear.iter().find(|w| w.reference == asset).map_or_else(|| asset.trim_start_matches("sha256:").get(..8).unwrap_or(asset).to_string(), |w| w.name.clone())
     }
 
+    pub fn fabrics_load(&mut self) {
+        let Some(s) = &self.session else { return };
+        if self.body_ui.fabric_key == s.store {
+            return;
+        }
+        self.body_ui.fabric_key = s.store.clone();
+        let store = s.store.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let env = gf_api::call(&gf_api::Ctx::from_env(), "fabric.list", &json!({"store": store}));
+            let rows = env["result"]["fabrics"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|f| Some(StoreFabric { reference: f["fabric"].as_str()?.to_string(), name: f["name"].as_str().unwrap_or("").to_string(), repeats_per_m: f["repeats_per_m"].as_f64().unwrap_or(10.0) }))
+                .collect();
+            let _ = tx.send((store, rows));
+        });
+        self.body_ui.fabric_job = Some(rx);
+    }
+
+    pub fn body_wear_material(&mut self, asset: &str, edit: MaterialEdit) -> Result<bool, String> {
+        match &edit {
+            MaterialEdit::Tint(Some(t)) if !t.iter().all(|x| x.is_finite() && (0.0..=gf_core::body_shape::TINT_MAX).contains(x)) => return Err(format!("tint {t:?} is not three factors from 0 to {}", gf_core::body_shape::TINT_MAX)),
+            MaterialEdit::Fabric(Some(f)) if !f.starts_with("sha256:") => return Err(format!("{f} is not a fabric reference (sha256:...)")),
+            MaterialEdit::Mode(m) if !gf_core::fabric::MODES.contains(&m.as_str()) => return Err(format!("fabric mode {m} is not one of {:?}", gf_core::fabric::MODES)),
+            MaterialEdit::Scale(Some(s)) if !(s.is_finite() && *s > 0.0 && *s <= 1000.0) => return Err(format!("fabric scale {s} is not above 0 and up to 1000 repeats per metre")),
+            MaterialEdit::Roughness(Some(r)) if !(r.is_finite() && (0.0..=1.0).contains(r)) => return Err(format!("roughness {r} is not from 0 to 1")),
+            _ => {}
+        }
+        Ok(self.body_edit(|b| {
+            for w in b.get_mut("wearables").and_then(Value::as_array_mut).into_iter().flatten() {
+                if w["asset"] != asset {
+                    continue;
+                }
+                let Some(o) = w.as_object_mut() else { continue };
+                let mut m = o.get("material").and_then(Value::as_object).cloned().unwrap_or_default();
+                match &edit {
+                    MaterialEdit::Tint(Some(t)) if *t != [1.0; 3] => {
+                        m.insert("tint".into(), json!(t.map(|x| (x * 1e4).round() / 1e4)));
+                    }
+                    MaterialEdit::Tint(_) => {
+                        m.remove("tint");
+                    }
+                    MaterialEdit::Fabric(Some(f)) => {
+                        m.insert("fabric".into(), json!({"asset": f}));
+                    }
+                    MaterialEdit::Fabric(None) => {
+                        m.remove("fabric");
+                    }
+                    MaterialEdit::Mode(mode) => {
+                        if let Some(f) = m.get_mut("fabric").and_then(Value::as_object_mut) {
+                            if mode == "replace" {
+                                f.remove("mode");
+                            } else {
+                                f.insert("mode".into(), json!(mode));
+                            }
+                        }
+                    }
+                    MaterialEdit::Scale(s) => {
+                        if let Some(f) = m.get_mut("fabric").and_then(Value::as_object_mut) {
+                            match s {
+                                Some(s) => f.insert("scale".into(), json!(s)),
+                                None => f.remove("scale"),
+                            };
+                        }
+                    }
+                    MaterialEdit::Roughness(Some(r)) => {
+                        m.insert("roughness".into(), json!(r));
+                    }
+                    MaterialEdit::Roughness(None) => {
+                        m.remove("roughness");
+                    }
+                }
+                if m.is_empty() {
+                    o.remove("material");
+                } else {
+                    o.insert("material".into(), Value::Object(m));
+                }
+            }
+        }))
+    }
+
+    pub fn fabric_make_start(&mut self) {
+        let Some(store) = self.session.as_ref().map(|s| s.store.clone()) else { return };
+        let Some(d) = self.body_ui.fabric_draft.as_mut() else { return };
+        if d.job.is_some() {
+            return;
+        }
+        let input = d.input(&store);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let env = gf_api::call(&gf_api::Ctx::from_env(), "fabric.make", &input);
+            let _ = tx.send(if env["ok"] == true { Ok(env["result"].clone()) } else { Err(env["error"]["message"].as_str().unwrap_or("fabric.make failed").to_string()) });
+        });
+        d.status = Some(tr("fabric.making").into());
+        d.job = Some(rx);
+    }
+
+    pub fn fabric_make_poll(&mut self) {
+        let Some(d) = self.body_ui.fabric_draft.as_mut() else { return };
+        let Some(rx) = &d.job else { return };
+        let Ok(out) = rx.try_recv() else { return };
+        d.job = None;
+        match out {
+            Ok(r) => {
+                let asset = d.asset.clone();
+                let fabric = r["fabric"].as_str().unwrap_or_default().to_string();
+                self.body_ui.fabric_draft = None;
+                self.body_ui.fabric_key.clear();
+                self.fabrics_load();
+                match self.body_wear_material(&asset, MaterialEdit::Fabric(Some(fabric))) {
+                    Ok(_) => self.note(trf("fabric.made", &[("name", &r["name"].as_str().unwrap_or("")), ("mm", &r["thread_mm"])])),
+                    Err(e) => self.body_ui.edit_error = Some(e),
+                }
+            }
+            Err(e) => d.status = Some(trf("fabric.failed", &[("error", &e)])),
+        }
+    }
+
     pub fn wearables_poll(&mut self) {
+        self.fabric_make_poll();
+        if let Some(rx) = &self.body_ui.fabric_job
+            && let Ok((store, rows)) = rx.try_recv()
+        {
+            self.body_ui.fabric_job = None;
+            if store == self.body_ui.fabric_key {
+                self.body_ui.fabrics = rows;
+            }
+        }
         let Some(rx) = &self.body_ui.wear_job else { return };
         match rx.try_recv() {
             Ok((store, rows)) => {
@@ -483,6 +697,7 @@ impl crate::studio::Studio<'_> {
             }
             self.world.body_sliders_load();
             self.world.wearables_load();
+            self.world.fabrics_load();
             if let Some(e) = &self.world.body_ui.error {
                 ui.colored_label(ui.visuals().error_fg_color, trf("body.sliders_failed", &[("error", e)]));
                 return;
@@ -568,6 +783,9 @@ impl crate::studio::Studio<'_> {
             let mut strands_commit: Option<(String, bool)> = None;
             let hair_of = |asset: &str| body["wearables"].as_array().into_iter().flatten().find(|w| w["asset"] == asset).and_then(|w| w["hair"].as_str()).unwrap_or("tuck").to_string();
             let mut hair_commit: Option<(String, String)> = None;
+            let material_of = |asset: &str| body["wearables"].as_array().into_iter().flatten().find(|w| w["asset"] == asset).map_or(Value::Null, |w| w["material"].clone());
+            let mut material_commit: Option<(String, MaterialEdit)> = None;
+            let mut fabric_new: Option<String> = None;
             let mut category_commit: Option<(String, String)> = None;
             let category_label = |c: &str| tr(&format!("wearable.category.{c}")).to_string();
             let label = |asset: &str| {
@@ -696,6 +914,169 @@ impl crate::studio::Studio<'_> {
                             .on_hover_text(tr("body.wear_hair_tip"));
                     }
                 }));
+                let m = material_of(asset);
+                let title = if m.is_object() { tr("body.wear_material_set") } else { tr("body.wear_material") };
+                egui::CollapsingHeader::new(egui::RichText::new(title).weak()).id_salt(("wear_look", asset.as_str())).default_open(false).show(ui, |ui| ui.horizontal_wrapped(|ui| {
+                    let tint = m["tint"].as_array().filter(|t| t.len() == 3).map(|t| [0, 1, 2].map(|k| t[k].as_f64().unwrap_or(1.0)));
+                    let key = format!("t:{asset}");
+                    let mut c = ui_state.colour_live.get(&key).copied().unwrap_or_else(|| srgb_of(tint.unwrap_or([1.0; 3])));
+                    ui.label(tr("body.wear_tint")).on_hover_text(tr("body.wear_tint_tip"));
+                    if ui.color_edit_button_srgb(&mut c).on_hover_text(tr("body.wear_tint_tip")).changed() {
+                        ui_state.colour_live.insert(key.clone(), c);
+                    }
+                    if ui_state.colour_live.contains_key(&key) && !egui::Popup::is_any_open(ui.ctx()) {
+                        ui_state.colour_live.remove(&key);
+                        material_commit = Some((asset.clone(), MaterialEdit::Tint(Some(c.map(|x| (gf_core::fabric::to_linear(x) as f64 * 1e4).round() / 1e4)))));
+                    }
+                    if ui.add_enabled(tint.is_some(), egui::Button::new(tr("body.wear_tint_reset")).small()).clicked() {
+                        material_commit = Some((asset.clone(), MaterialEdit::Tint(None)));
+                    }
+                    let fabric = m["fabric"]["asset"].as_str().map(str::to_string);
+                    let fabric_text = |r: &str| {
+                        let short = r.trim_start_matches("sha256:").get(..8).unwrap_or(r).to_string();
+                        match ui_state.fabrics.iter().find(|f| f.reference == r) {
+                            Some(f) if ui_state.fabrics.iter().any(|x| x.name == f.name && x.reference != r) => format!("{} ({short})", f.name),
+                            Some(f) => f.name.clone(),
+                            None => short,
+                        }
+                    };
+                    ui.label(tr("body.wear_fabric")).on_hover_text(tr("body.wear_fabric_tip"));
+                    egui::ComboBox::from_id_salt(("wear_fabric", asset.as_str()))
+                        .selected_text(fabric.as_deref().map_or_else(|| tr("body.wear_fabric_none").to_string(), fabric_text))
+                        .show_ui(ui, |ui| {
+                            if ui.selectable_label(fabric.is_none(), tr("body.wear_fabric_none")).clicked() && fabric.is_some() {
+                                material_commit = Some((asset.clone(), MaterialEdit::Fabric(None)));
+                            }
+                            for f in &ui_state.fabrics {
+                                let on = fabric.as_deref() == Some(f.reference.as_str());
+                                if ui.selectable_label(on, fabric_text(&f.reference)).clicked() && !on {
+                                    material_commit = Some((asset.clone(), MaterialEdit::Fabric(Some(f.reference.clone()))));
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text(tr("body.wear_fabric_tip"));
+                    if ui.small_button(tr("body.wear_fabric_new")).clicked() {
+                        fabric_new = Some(asset.clone());
+                    }
+                    ui.add_enabled_ui(fabric.is_some(), |ui| {
+                        let mode = m["fabric"]["mode"].as_str().unwrap_or("replace").to_string();
+                        let mode_label = |k: &str| tr(&format!("body.wear_fabric_mode.{k}")).to_string();
+                        ui.label(tr("body.wear_fabric_mode")).on_hover_text(tr("body.wear_fabric_mode_tip"));
+                        egui::ComboBox::from_id_salt(("wear_fabric_mode", asset.as_str())).selected_text(mode_label(&mode)).show_ui(ui, |ui| {
+                            for k in gf_core::fabric::MODES {
+                                if ui.selectable_label(mode == k, mode_label(k)).clicked() && mode != k {
+                                    material_commit = Some((asset.clone(), MaterialEdit::Mode(k.to_string())));
+                                }
+                            }
+                        });
+                        let own = fabric.as_deref().and_then(|r| ui_state.fabrics.iter().find(|f| f.reference == r)).map_or(10.0, |f| f.repeats_per_m);
+                        let set = m["fabric"]["scale"].as_f64();
+                        let key = format!("s:{asset}");
+                        let mut v = ui_state.live.get(&key).copied().unwrap_or(set.unwrap_or(own));
+                        ui.label(tr("body.wear_fabric_scale")).on_hover_text(tr("body.wear_fabric_scale_tip"));
+                        let r = ui.add(egui::DragValue::new(&mut v).range(0.01..=1000.0).speed(0.1).max_decimals(2)).on_hover_text(tr("body.wear_fabric_scale_tip"));
+                        if r.changed() {
+                            ui_state.live.insert(key.clone(), v);
+                        }
+                        if (r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged() && !r.has_focus())) && ui_state.live.remove(&key).is_some() {
+                            material_commit = Some((asset.clone(), MaterialEdit::Scale(Some((v * 100.0).round() / 100.0))));
+                        }
+                        if ui.add_enabled(set.is_some(), egui::Button::new(tr("body.wear_fabric_scale_own")).small()).clicked() {
+                            material_commit = Some((asset.clone(), MaterialEdit::Scale(None)));
+                        }
+                    });
+                    let set = m["roughness"].as_f64();
+                    let key = format!("r:{asset}");
+                    let mut v = ui_state.live.get(&key).copied().unwrap_or(set.unwrap_or(gf_api::fabric::WEARABLE_ROUGHNESS as f64));
+                    ui.label(tr("body.wear_roughness")).on_hover_text(tr("body.wear_roughness_tip"));
+                    let r = ui.add(egui::DragValue::new(&mut v).range(0.0..=1.0).speed(0.01).max_decimals(2)).on_hover_text(tr("body.wear_roughness_tip"));
+                    if r.changed() {
+                        ui_state.live.insert(key.clone(), v);
+                    }
+                    if (r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged() && !r.has_focus())) && ui_state.live.remove(&key).is_some() {
+                        material_commit = Some((asset.clone(), MaterialEdit::Roughness(Some((v * 100.0).round() / 100.0))));
+                    }
+                    if ui.add_enabled(set.is_some(), egui::Button::new(tr("body.wear_roughness_default")).small()).clicked() {
+                        material_commit = Some((asset.clone(), MaterialEdit::Roughness(None)));
+                    }
+                }));
+            }
+            let mut make_fabric = false;
+            if let Some(d) = ui_state.fabric_draft.as_mut() {
+                let mut open = true;
+                egui::Window::new(tr("fabric.title")).id(egui::Id::new("fabric_dialog")).collapsible(false).resizable(false).open(&mut open).show(ui.ctx(), |ui| {
+                    egui::Grid::new("fabric_fields").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                        ui.label(tr("fabric.name"));
+                        ui.add(egui::TextEdit::singleline(&mut d.name).hint_text(tr("fabric.name_placeholder")));
+                        ui.end_row();
+                        let kind_label = |k: &str| tr(&format!("fabric.kind.{k}")).to_string();
+                        ui.label(tr("fabric.kind")).on_hover_text(tr("fabric.kind_tip"));
+                        egui::ComboBox::from_id_salt("fabric_kind").selected_text(kind_label(&d.kind)).show_ui(ui, |ui| {
+                            for k in gf_core::fabric::KINDS {
+                                ui.selectable_value(&mut d.kind, k.to_string(), kind_label(k));
+                            }
+                        });
+                        ui.end_row();
+                        ui.label(tr("fabric.colour"));
+                        ui.color_edit_button_srgb(&mut d.colour);
+                        ui.end_row();
+                        ui.checkbox(&mut d.two, tr("fabric.colour2_on")).on_hover_text(tr("fabric.colour2_tip"));
+                        ui.add_enabled_ui(d.two, |ui| ui.color_edit_button_srgb(&mut d.colour2));
+                        ui.end_row();
+                        let pattern_label = |k: &str| tr(&format!("fabric.pattern.{k}")).to_string();
+                        ui.label(tr("fabric.pattern")).on_hover_text(tr("fabric.pattern_tip"));
+                        egui::ComboBox::from_id_salt("fabric_pattern").selected_text(pattern_label(&d.pattern)).show_ui(ui, |ui| {
+                            for k in gf_core::fabric::PATTERNS {
+                                ui.selectable_value(&mut d.pattern, k.to_string(), pattern_label(k));
+                            }
+                        });
+                        ui.end_row();
+                        ui.label(tr("fabric.pattern_mm")).on_hover_text(tr("fabric.pattern_mm_tip"));
+                        ui.add(egui::DragValue::new(&mut d.pattern_mm).range(1.0..=1000.0).speed(0.5));
+                        ui.end_row();
+                        ui.label(tr("fabric.patches")).on_hover_text(tr("fabric.patches_tip"));
+                        ui.add(egui::DragValue::new(&mut d.patches).range(0..=12));
+                        ui.end_row();
+                        ui.label(tr("fabric.wear"));
+                        ui.add(egui::Slider::new(&mut d.wear, 0.0..=1.0));
+                        ui.end_row();
+                        ui.label(tr("fabric.dirt"));
+                        ui.add(egui::Slider::new(&mut d.dirt, 0.0..=1.0));
+                        ui.end_row();
+                        ui.label(tr("fabric.tile_mm")).on_hover_text(tr("fabric.tile_mm_tip"));
+                        ui.add(egui::DragValue::new(&mut d.tile_mm).range(10.0..=1000.0).speed(1.0));
+                        ui.end_row();
+                        ui.checkbox(&mut d.thread_on, tr("fabric.thread_mm")).on_hover_text(tr("fabric.thread_mm_tip"));
+                        ui.add_enabled(d.thread_on, egui::DragValue::new(&mut d.thread_mm).range(0.3..=20.0).speed(0.05));
+                        ui.end_row();
+                        ui.label(tr("fabric.seed"));
+                        ui.add(egui::DragValue::new(&mut d.seed));
+                        ui.end_row();
+                        ui.label(tr("fabric.size")).on_hover_text(tr("fabric.size_tip"));
+                        egui::ComboBox::from_id_salt("fabric_size").selected_text(d.size.to_string()).show_ui(ui, |ui| {
+                            for s in [256usize, 512, 1024, 2048] {
+                                ui.selectable_value(&mut d.size, s, s.to_string());
+                            }
+                        });
+                        ui.end_row();
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(d.job.is_none(), egui::Button::new(tr("fabric.make"))).clicked() {
+                            make_fabric = true;
+                        }
+                        if d.job.is_some() {
+                            ui.spinner();
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                        }
+                    });
+                    if let Some(s) = &d.status {
+                        ui.label(s);
+                    }
+                });
+                if !open && d.job.is_none() {
+                    ui_state.fabric_draft = None;
+                }
             }
             let mut free: Vec<&StoreWear> = ui_state.store_wear.iter().filter(|w| !worn.iter().any(|x| x.0 == w.reference)).collect();
             let rank = |w: &StoreWear| gf_io::wearable_store::CATEGORIES.iter().position(|c| *c == w.category).unwrap_or(gf_io::wearable_store::CATEGORIES.len());
@@ -888,6 +1269,17 @@ impl crate::studio::Studio<'_> {
                 && let Err(e) = self.world.body_wear_hair(&asset, &mode)
             {
                 self.world.body_ui.edit_error = Some(e);
+            }
+            if let Some((asset, edit)) = material_commit
+                && let Err(e) = self.world.body_wear_material(&asset, edit)
+            {
+                self.world.body_ui.edit_error = Some(e);
+            }
+            if let Some(asset) = fabric_new {
+                self.world.body_ui.fabric_draft = Some(FabricDraft::new(&asset));
+            }
+            if make_fabric {
+                self.world.fabric_make_start();
             }
             if let Some((asset, hide)) = wear_commit {
                 let worn_now = worn.iter().any(|w| w.0 == asset);

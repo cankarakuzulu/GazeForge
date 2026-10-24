@@ -10,6 +10,15 @@ function el(tag, attrs, children) {
   return e;
 }
 
+function toLinear(c) {
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function toHex(lin) {
+  const srgb = (c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055);
+  return `#${lin.map((c) => Math.round(Math.max(0, Math.min(1, srgb(c))) * 255).toString(16).padStart(2, '0')).join('')}`;
+}
+
 function weight(body, id) {
   return (id && body.weights && Number(body.weights[id])) || 0;
 }
@@ -53,6 +62,8 @@ function mount(root, api) {
   let physics = [];
   let storeWear = [];
   let categories = [];
+  let fabrics = [];
+  let fabricKey = '';
   let wearKey = '';
   const catName = (c) => tr(`wearable.category.${c}`, null, c);
   const rows = new Map();
@@ -298,6 +309,187 @@ function mount(root, api) {
     }
   }
 
+  const lookOpen = new Set();
+  const drafts = new Map();
+
+  function fabricName(f) {
+    const short = f.fabric.replace('sha256:', '').slice(0, 8);
+    return fabrics.some((x) => x.name === f.name && x.fabric !== f.fabric) ? `${f.name} (${short})` : f.name;
+  }
+
+  async function loadFabrics(store) {
+    try {
+      const r = await api.call('fabric.list', { store });
+      fabrics = (r && r.fabrics) || [];
+    } catch (e) {
+      fabrics = [];
+    }
+    fabricKey = store;
+  }
+
+  function withMaterial(b, asset, edit) {
+    return withWear(b, (list) => list.map((x) => {
+      if (x.asset !== asset) return x;
+      const next = { ...x };
+      const m = edit(JSON.parse(JSON.stringify(x.material || {})));
+      if (m.fabric && !m.fabric.asset) delete m.fabric;
+      if (Object.keys(m).length) next.material = m;
+      else delete next.material;
+      return next;
+    }));
+  }
+
+  function setMaterial(asset, edit, line) {
+    const b = api.body.get();
+    if (b) apply(withMaterial(b, asset, edit), line);
+  }
+
+  function numberField(attrs, value, commit) {
+    const input = el('input', { type: 'number', class: 'gf-wear-layer', ...attrs });
+    input.value = value === undefined || value === null ? '' : String(value);
+    input.addEventListener('change', () => {
+      const text = input.value.trim();
+      const v = Number(text);
+      const lo = Number(attrs.min), hi = Number(attrs.max);
+      if (text === '') commit(null);
+      else if (Number.isFinite(v) && v >= lo && v <= hi) commit(v);
+      else input.value = value === undefined || value === null ? '' : String(value);
+    });
+    return input;
+  }
+
+  function fabricForm(asset) {
+    const d = drafts.get(asset) || { name: '', kind: 'plain', colour: '#7a6a58', two: false, colour2: '#d8d0c0', pattern: 'none', pattern_mm: 10, patches: 0, wear: 0, dirt: 0, seed: 1, tile_mm: 100, thread_mm: '', size: 512 };
+    drafts.set(asset, d);
+    const field = (key, input, label, tip) => {
+      input.addEventListener('input', () => { d[key] = input.type === 'checkbox' ? input.checked : input.value; });
+      input.addEventListener('change', () => { d[key] = input.type === 'checkbox' ? input.checked : input.value; });
+      return el('label', { title: tip || '' }, [el('span', { text: label }), input]);
+    };
+    const pick = (key, values, label) => {
+      const s = el('select', { 'data-fabric-field': key });
+      s.replaceChildren(...values.map((v) => el('option', { value: String(v), text: label ? label(v) : String(v) })));
+      s.value = String(d[key]);
+      return s;
+    };
+    const num = (key, min, max, step) => {
+      const i = el('input', { type: 'number', min: String(min), max: String(max), step: String(step), class: 'gf-wear-layer', 'data-fabric-field': key });
+      i.value = String(d[key]);
+      return i;
+    };
+    const colour = (key) => { const i = el('input', { type: 'color', 'data-fabric-field': key }); i.value = d[key]; return i; };
+    const name = el('input', { type: 'text', 'data-fabric-field': 'name', placeholder: tr('fabric.name_placeholder') });
+    name.value = d.name;
+    const two = el('input', { type: 'checkbox', 'data-fabric-field': 'two' });
+    two.checked = d.two;
+    const status = el('div', { class: 'gf-body-note', role: 'status' });
+    const go = el('button', { type: 'button', 'data-fabric-make': asset, text: tr('fabric.make') });
+    const cancel = el('button', { type: 'button', class: 'small', text: tr('fabric.cancel') });
+    const box = el('div', { class: 'gf-fabric-form', 'data-fabric-form': asset, role: 'group', 'aria-label': tr('fabric.title') }, [
+      el('div', { class: 'gf-body-head', text: tr('fabric.title') }),
+      el('div', { class: 'gf-wear-controls' }, [
+        field('name', name, tr('fabric.name')),
+        field('kind', pick('kind', ['plain', 'twill', 'denim', 'knit', 'felt', 'linen', 'canvas', 'leather'], (v) => tr(`fabric.kind.${v}`)), tr('fabric.kind'), tr('fabric.kind_tip')),
+        field('colour', colour('colour'), tr('fabric.colour')),
+        field('two', two, tr('fabric.colour2_on'), tr('fabric.colour2_tip')),
+        field('colour2', colour('colour2'), tr('fabric.colour2')),
+        field('pattern', pick('pattern', ['none', 'stripes', 'checks', 'plaid'], (v) => tr(`fabric.pattern.${v}`)), tr('fabric.pattern'), tr('fabric.pattern_tip')),
+        field('pattern_mm', num('pattern_mm', 1, 1000, 1), tr('fabric.pattern_mm'), tr('fabric.pattern_mm_tip')),
+        field('patches', num('patches', 0, 12, 1), tr('fabric.patches'), tr('fabric.patches_tip')),
+        field('wear', num('wear', 0, 1, 0.05), tr('fabric.wear')),
+        field('dirt', num('dirt', 0, 1, 0.05), tr('fabric.dirt')),
+        field('tile_mm', num('tile_mm', 10, 1000, 5), tr('fabric.tile_mm'), tr('fabric.tile_mm_tip')),
+        field('thread_mm', (() => { const i = num('thread_mm', 0.3, 20, 0.1); i.placeholder = tr('fabric.thread_default'); return i; })(), tr('fabric.thread_mm'), tr('fabric.thread_mm_tip')),
+        field('seed', num('seed', 0, 1e9, 1), tr('fabric.seed')),
+        field('size', pick('size', [256, 512, 1024, 2048]), tr('fabric.size'), tr('fabric.size_tip')),
+      ]),
+      el('div', { class: 'gf-wear-controls' }, [go, cancel]),
+      status,
+    ]);
+    cancel.addEventListener('click', () => { drafts.delete(asset); formOpen.delete(asset); syncWear(api.body.get()); });
+    go.addEventListener('click', async () => {
+      const store = api.character().store;
+      const lin = (h) => [1, 3, 5].map((i) => toLinear(parseInt(h.slice(i, i + 2), 16) / 255));
+      const input = { store, kind: d.kind, colour: lin(d.colour), pattern: d.pattern, pattern_mm: Number(d.pattern_mm), patches: Number(d.patches), wear: Number(d.wear), dirt: Number(d.dirt), seed: Number(d.seed), tile_mm: Number(d.tile_mm), size: Number(d.size) };
+      if (d.two) input.colour2 = lin(d.colour2);
+      if (String(d.thread_mm).trim() !== '') input.thread_mm = Number(d.thread_mm);
+      if (String(d.name).trim()) input.name = String(d.name).trim();
+      go.disabled = true;
+      status.textContent = tr('fabric.making');
+      try {
+        const r = await api.call('fabric.make', input);
+        await loadFabrics(store);
+        drafts.delete(asset);
+        formOpen.delete(asset);
+        setMaterial(asset, (x) => { x.fabric = { asset: r.fabric }; return x; }, tr('body.wear_fabric_line', { name: wearName(asset), fabric: r.name }));
+        if (api.toast) api.toast(tr('fabric.made', { name: r.name, mm: r.thread_mm }));
+      } catch (e) {
+        go.disabled = false;
+        status.textContent = tr('fabric.failed', { error: e && e.message ? e.message : e });
+      }
+    });
+    return box;
+  }
+
+  const formOpen = new Set();
+
+  function materialBox(w) {
+    const m = w.material || {};
+    const name = wearName(w.asset);
+    const tint = el('input', { type: 'color', 'data-wear-tint': w.asset, title: tr('body.wear_tint_tip'), 'aria-label': tr('body.wear_tint') });
+    tint.value = toHex(m.tint || [1, 1, 1]);
+    tint.addEventListener('change', () => {
+      const t = [1, 3, 5].map((i) => Math.round(toLinear(parseInt(tint.value.slice(i, i + 2), 16) / 255) * 1e4) / 1e4);
+      setMaterial(w.asset, (x) => { if (t.every((v) => v === 1)) delete x.tint; else x.tint = t; return x; }, tr('body.wear_tint_line', { name, colour: tint.value }));
+    });
+    const tintReset = el('button', { type: 'button', class: 'small', 'data-wear-tint-reset': w.asset, text: tr('body.wear_tint_reset') });
+    tintReset.disabled = !m.tint;
+    tintReset.addEventListener('click', () => setMaterial(w.asset, (x) => { delete x.tint; return x; }, tr('body.wear_tint_reset_line', { name })));
+    const fabric = el('select', { 'data-wear-fabric': w.asset, title: tr('body.wear_fabric_tip') });
+    fabric.replaceChildren(el('option', { value: '', text: tr('body.wear_fabric_none') }), ...fabrics.map((f) => el('option', { value: f.fabric, text: fabricName(f) })));
+    if (m.fabric && !fabrics.some((f) => f.fabric === m.fabric.asset)) fabric.appendChild(el('option', { value: m.fabric.asset, text: m.fabric.asset.replace('sha256:', '').slice(0, 8) }));
+    fabric.value = m.fabric ? m.fabric.asset : '';
+    fabric.addEventListener('change', () => {
+      const label = fabric.options[fabric.selectedIndex].text;
+      setMaterial(w.asset, (x) => { if (!fabric.value) delete x.fabric; else x.fabric = { asset: fabric.value }; return x; }, fabric.value ? tr('body.wear_fabric_line', { name, fabric: label }) : tr('body.wear_fabric_off_line', { name }));
+    });
+    const mode = el('select', { 'data-wear-fabric-mode': w.asset, title: tr('body.wear_fabric_mode_tip') });
+    mode.replaceChildren(...['replace', 'multiply'].map((k) => el('option', { value: k, text: tr(`body.wear_fabric_mode.${k}`) })));
+    mode.value = (m.fabric && m.fabric.mode) || 'replace';
+    mode.disabled = !m.fabric;
+    mode.addEventListener('change', () => setMaterial(w.asset, (x) => {
+      if (x.fabric) { if (mode.value === 'replace') delete x.fabric.mode; else x.fabric.mode = mode.value; }
+      return x;
+    }, tr('body.wear_fabric_mode_line', { name, mode: tr(`body.wear_fabric_mode.${mode.value}`) })));
+    const own = fabrics.find((f) => m.fabric && f.fabric === m.fabric.asset);
+    const scale = numberField({ min: '0.01', max: '1000', step: '0.5', 'data-wear-fabric-scale': w.asset, title: tr('body.wear_fabric_scale_tip'), placeholder: own ? String(own.repeats_per_m) : '' },
+      m.fabric ? m.fabric.scale : null, (v) => setMaterial(w.asset, (x) => {
+        if (x.fabric) { if (v === null) delete x.fabric.scale; else x.fabric.scale = v; }
+        return x;
+      }, v === null ? tr('body.wear_fabric_scale_off_line', { name }) : tr('body.wear_fabric_scale_line', { name, scale: v })));
+    scale.disabled = !m.fabric;
+    const rough = numberField({ min: '0', max: '1', step: '0.05', 'data-wear-roughness': w.asset, title: tr('body.wear_roughness_tip'), placeholder: '0.85' },
+      m.roughness, (v) => setMaterial(w.asset, (x) => { if (v === null) delete x.roughness; else x.roughness = v; return x; },
+        v === null ? tr('body.wear_roughness_off_line', { name }) : tr('body.wear_roughness_line', { name, value: v })));
+    const make = el('button', { type: 'button', class: 'small', 'data-wear-fabric-new': w.asset, text: tr('body.wear_fabric_new') });
+    make.addEventListener('click', () => { if (formOpen.has(w.asset)) formOpen.delete(w.asset); else formOpen.add(w.asset); syncWear(api.body.get()); });
+    const set = !!(m.tint || m.fabric || typeof m.roughness === 'number');
+    const box = el('details', { class: 'gf-wear-more', 'data-wear-look': w.asset }, [
+      el('summary', { text: set ? tr('body.wear_material_set') : tr('body.wear_material') }),
+      el('div', { class: 'gf-wear-controls' }, [
+        el('label', {}, [el('span', { text: tr('body.wear_tint') }), tint]), tintReset,
+        el('label', {}, [el('span', { text: tr('body.wear_fabric') }), fabric]), make,
+        el('label', {}, [el('span', { text: tr('body.wear_fabric_mode') }), mode]),
+        el('label', {}, [el('span', { text: tr('body.wear_fabric_scale') }), scale]),
+        el('label', {}, [el('span', { text: tr('body.wear_roughness') }), rough]),
+      ]),
+      ...(formOpen.has(w.asset) ? [fabricForm(w.asset)] : []),
+    ]);
+    box.open = lookOpen.has(w.asset) || formOpen.has(w.asset);
+    box.addEventListener('toggle', () => { if (box.open) lookOpen.add(w.asset); else lookOpen.delete(w.asset); });
+    return box;
+  }
+
   function syncWear(body) {
     const worn = body.wearables || [];
     wearList.replaceChildren(...(worn.length ? worn.map((w) => {
@@ -432,6 +624,7 @@ function mount(root, api) {
       for (const c of categories.length ? categories : ['other']) cat.appendChild(el('option', { value: c, text: catName(c) }));
       cat.value = (storeWear.find((x) => x.wearable === w.asset) || {}).category || 'other';
       cat.addEventListener('change', () => categorize(w.asset, cat.value));
+      const look = materialBox(w);
       const more = el('details', { class: 'gf-wear-more' }, [
         el('summary', { text: tr('body.wear_more') }),
         el('div', { class: 'gf-wear-controls' }, [el('label', {}, [el('span', { text: tr('body.wear_category') }), cat]), el('label', {}, [el('span', { text: tr('body.wear_physics') }), kind]), el('label', {}, [own, el('span', { text: tr('body.wear_layer') }), layer]), el('label', {}, [el('span', { text: tr('body.wear_opening') }), opening]), el('label', {}, [el('span', { text: tr('body.wear_coarse') }), coarse]), ...(cards ? [] : [el('label', {}, [el('span', { text: tr('body.wear_hair') }), hair])])]),
@@ -441,6 +634,7 @@ function mount(root, api) {
       return el('div', { class: 'gf-wear-item', 'data-wear': w.asset }, [
         el('div', { class: 'gf-wear-name', text: wearName(w.asset), title: wearName(w.asset) }),
         el('div', { class: 'gf-wear-controls' }, [el('label', {}, [hide, el('span', { text: tr('body.wear_hide') })]), ...(cards ? [el('label', {}, [cap, el('span', { text: tr('body.wear_cap') })]), el('label', {}, [strands, el('span', { text: tr('body.wear_strands') })])] : []), remove]),
+        look,
         more,
       ]);
     }) : [el('div', { class: 'gf-body-note', text: tr('body.wear_none') })]));
@@ -549,6 +743,7 @@ function mount(root, api) {
           categories = (listed && listed.categories) || [];
           wearKey = character.store;
         }
+        if (character.store !== fabricKey) await loadFabrics(character.store);
         note.textContent = '';
         build();
       } catch (e) {

@@ -301,7 +301,7 @@ ${CLIP}
 uniform int gridOn; uniform int hasChart; uniform vec2 gridStep; uniform vec3 gridInk;
 uniform int wireOn; uniform float wireW; uniform vec3 wireCol; uniform int xrayPass; uniform int wireFade; uniform int backHi; uniform int seamOn;
 uniform vec3 bgCol; uniform vec3 interiorCol; uniform float heatMax; uniform int hasRef; uniform int hasUV; uniform int hasFlags; uniform float exposure;
-uniform vec4 matCol; uniform int matHasTex; uniform sampler2D matTex; uniform float matRough; uniform int matGlass;
+uniform vec4 matCol; uniform int matHasTex; uniform sampler2D matTex; uniform float matRough; uniform int matGlass; uniform float matCut;
 out vec4 o;
 vec3 glints(vec3 n, vec3 v, float rough) {
   float sh = 2.0 / max(rough * rough, 1e-4);
@@ -355,6 +355,7 @@ void main() {
     return;
   }
   vec3 alb = baseCol;
+  if (matOn == 1 && matHasTex == 1 && texture(matTex, uv).a < matCut) discard;
   if (matOn == 1) alb = matCol.rgb * (matHasTex == 1 ? pow(texture(matTex, uv).rgb, vec3(2.2)) : vec3(1.0));
   float hl = 0.55 + 0.45 * abs(dot(n, v));
   vec3 c;
@@ -730,10 +731,12 @@ export class Viewer {
       gl.uniform1f(p.u("matRough"), look.roughness);
       gl.uniform1i(p.u("matGlass"), look.glass ? 1 : 0);
       gl.uniform1i(p.u("matHasTex"), look.tex ? 1 : 0);
+      gl.uniform1f(p.u("matCut"), look.tex && look.cut ? look.cut : 0);
       gl.activeTexture(gl.TEXTURE8);
       gl.bindTexture(gl.TEXTURE_2D, look.tex || this.dummy.rgba);
       gl.drawArrays(gl.TRIANGLES, part.first * 3, part.count * 3);
     }
+    gl.uniform1f(p.u("matCut"), 0);
     gl.uniform1i(p.u("matOn"), 0);
     gl.activeTexture(gl.TEXTURE0);
   }

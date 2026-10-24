@@ -27,6 +27,16 @@ pub struct Extra {
     pub reference: Vec<f32>,
     pub visible: bool,
     pub key: u64,
+    pub material: Option<ExtraMaterial>,
+}
+
+#[derive(Clone)]
+pub struct ExtraMaterial {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Arc<Vec<u8>>,
+    pub roughness: f32,
+    pub cut: f32,
 }
 
 pub struct Overlay {
@@ -253,7 +263,7 @@ impl World {
     }
 
     pub fn idle(&self) -> bool {
-        self.loading.is_none() && self.settle_wanted.is_none() && self.slope_wanted.is_empty() && !self.reference_wanted
+        self.loading.is_none() && self.settle_wanted.is_none() && self.slope_wanted.is_empty() && !self.reference_wanted && !self.wear_looks_busy()
     }
 
     pub fn busy_text(&self) -> Option<String> {
@@ -286,6 +296,7 @@ impl World {
         self.wearables_poll();
         self.journal_tick();
         self.stitch_poll();
+        self.wear_looks_poll();
         self.extra_neutral_poll();
         self.timeline_poll();
         self.project_poll();
@@ -325,7 +336,7 @@ impl World {
         if let Some((positions, normals, indices, colour)) = mesh {
             self.extra_key += 1;
             let visible = !self.hidden_extras.contains(&self.extra_name(id));
-            self.extras.push(Extra { id: id.to_string(), positions, normals, indices, colour, uvs: Vec::new(), reference: Vec::new(), visible, key: self.extra_key });
+            self.extras.push(Extra { id: id.to_string(), positions, normals, indices, colour, uvs: Vec::new(), reference: Vec::new(), visible, key: self.extra_key, material: None });
             self.extra_reference(id);
         }
     }
@@ -348,6 +359,12 @@ impl World {
     pub fn set_extra_uvs(&mut self, id: &str, uvs: Vec<f32>) {
         if let Some(e) = self.extras.iter_mut().find(|e| e.id == id && uvs.len() == e.indices.len() * 2) {
             e.uvs = uvs;
+        }
+    }
+
+    pub fn set_extra_material(&mut self, id: &str, material: Option<ExtraMaterial>) {
+        if let Some(e) = self.extras.iter_mut().find(|e| e.id == id) {
+            e.material = material.filter(|m| m.rgba.len() == m.width * m.height * 4 && !e.uvs.is_empty());
         }
     }
 

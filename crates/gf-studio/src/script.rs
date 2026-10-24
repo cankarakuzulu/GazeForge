@@ -932,12 +932,38 @@ impl Offscreen {
                     "groom_style" => w.body_groom_style(text("style").ok_or("body groom_style needs style (short, bob, long, wavy or curly)")?)?,
                     "groom_set" => w.body_groom_set(text("key").ok_or("body groom_set needs key (a groom setting)")?, step.get("value").cloned().ok_or("body groom_set needs value")?)?,
                     "reset" => w.body_reset(),
+                    "material" => {
+                        use crate::body_panel::MaterialEdit;
+                        let asset = text("asset").ok_or("body material needs asset")?;
+                        let edit = match text("field").ok_or("body material needs field (tint, fabric, mode, scale or roughness)")? {
+                            "tint" => MaterialEdit::Tint(step.get("value").and_then(Value::as_array).map(|a| [0, 1, 2].map(|k| a.get(k).and_then(Value::as_f64).unwrap_or(1.0)))),
+                            "fabric" => MaterialEdit::Fabric(text("value").map(str::to_string)),
+                            "mode" => MaterialEdit::Mode(text("value").ok_or("body material mode needs value (replace or multiply)")?.to_string()),
+                            "scale" => MaterialEdit::Scale(num("value")),
+                            "roughness" => MaterialEdit::Roughness(num("value")),
+                            other => return Err(format!("body material field is tint, fabric, mode, scale or roughness, got {other}")),
+                        };
+                        w.body_wear_material(asset, edit)?
+                    }
+                    "fabric_make" => {
+                        let asset = text("asset").ok_or("body fabric_make needs asset")?.to_string();
+                        let store = w.session.as_ref().map(|s| s.store.clone()).ok_or("nothing is loaded")?;
+                        let mut input = step.get("params").cloned().unwrap_or_else(|| json!({"kind": "plain"}));
+                        input["store"] = json!(store);
+                        let env = gf_api::call(&gf_api::Ctx::from_env(), "fabric.make", &input);
+                        if env["ok"] != true {
+                            return Err(format!("fabric.make: {}", env["error"]["message"].as_str().unwrap_or("")));
+                        }
+                        w.body_ui.fabric_key.clear();
+                        w.fabrics_load();
+                        w.body_wear_material(&asset, crate::body_panel::MaterialEdit::Fabric(env["result"]["fabric"].as_str().map(str::to_string)))?
+                    }
                     "categorize" => {
                         w.wear_categorize(text("asset").ok_or("body categorize needs asset")?, text("category").ok_or("body categorize needs category")?)?;
                         false
                     }
                     "summary" => false,
-                    other => return Err(format!("body do is set, genitals, wear, unwear, hide, physics, layer, hair, opening, coarse, cap, strands, groom, groom_style, groom_set, reset, categorize or summary, got {other}")),
+                    other => return Err(format!("body do is set, genitals, wear, unwear, hide, physics, layer, hair, opening, coarse, cap, strands, groom, groom_style, groom_set, reset, material, fabric_make, categorize or summary, got {other}")),
                 };
                 if changed {
                     w.wait(|w| w.idle(), num("seconds").unwrap_or(300.0))?;

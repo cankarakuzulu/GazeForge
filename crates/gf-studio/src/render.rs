@@ -134,6 +134,7 @@ struct GpuExtra {
     has_uv: bool,
     has_ref: bool,
     body: bool,
+    material: Option<(wgpu::BindGroup, f32, f32)>,
 }
 
 struct GpuLook {
@@ -452,7 +453,7 @@ impl Renderer {
         for e in world.extras.iter().filter(|e| e.visible && !e.indices.is_empty()) {
             match self.extras.iter().position(|g| g.key == e.key) {
                 Some(i) => kept.push(self.extras.swap_remove(i)),
-                None => kept.push(self.make_extra(device, e)),
+                None => kept.push(self.make_extra(device, queue, e)),
             }
         }
         self.extras = kept;
@@ -532,7 +533,7 @@ impl Renderer {
         );
     }
 
-    fn make_extra(&self, device: &wgpu::Device, e: &crate::world::Extra) -> GpuExtra {
+    fn make_extra(&self, device: &wgpu::Device, queue: &wgpu::Queue, e: &crate::world::Extra) -> GpuExtra {
         let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         let buf = |label: &str, bytes: Vec<u8>| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: &bytes, usage });
         let (tri, verts) = (e.indices.len() / 3, e.positions.len() / 3);
@@ -553,7 +554,8 @@ impl Renderer {
             layout: &self.g1,
             entries: &entries.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect::<Vec<_>>(),
         });
-        GpuExtra { key: e.key, tri: tri as u32, verts: verts as u32, bind, colour: e.colour, has_uv, has_ref, body: e.id == "stitch-body" }
+        let material = e.material.as_ref().filter(|_| has_uv).map(|m| (material_bind(device, queue, &self.g2, &self.sampler, m.width, m.height, &m.rgba), m.roughness, m.cut));
+        GpuExtra { key: e.key, tri: tri as u32, verts: verts as u32, bind, colour: e.colour, has_uv, has_ref, body: e.id == "stitch-body", material }
     }
 
     fn make_eyes(&self, device: &wgpu::Device, e: &crate::session::EyeMesh) -> GpuEyes {
@@ -897,11 +899,21 @@ impl Renderer {
                 }
                 u[100..104].copy_from_slice(&[1.0, if x.has_ref { 1.0 } else { 0.0 }, if x.has_uv { 1.0 } else { 0.0 }, if o.seams { 1.0 } else { 0.0 }]);
                 let skinned = o.skin && x.body && x.has_uv && self.body_skin.is_some();
-                if skinned {
+                let textured = if skinned {
                     u[152..156].copy_from_slice(&[1.0; 4]);
                     u[156..160].copy_from_slice(&[1.0, 0.45, 0.0, 1.0]);
-                }
-                first.draws.push(Draw::Extra(if o.points { MeshPipe::Biased } else { MeshPipe::Plain }, chunk(u, &mut uni), k, skinned));
+                    true
+                } else {
+                    match &x.material {
+                        Some((_, rough, cut)) if LIT_MODES.contains(&slot.mode) => {
+                            u[152..156].copy_from_slice(&[1.0; 4]);
+                            u[156..160].copy_from_slice(&[if *cut > 0.0 { 2.0 } else { 1.0 }, *rough, 0.0, 1.0]);
+                            true
+                        }
+                        _ => false,
+                    }
+                };
+                first.draws.push(Draw::Extra(if o.points { MeshPipe::Biased } else { MeshPipe::Plain }, chunk(u, &mut uni), k, textured));
             }
             passes.push(first);
             let planes = viewer::planes(o, &st.bounds);
@@ -1080,7 +1092,7 @@ impl Renderer {
                             pass.set_bind_group(2, bind.or(white).expect("material default"), &[]);
                             pass.draw(first * 3..(first + count) * 3, 0..1);
                         }
-                        Draw::Extra(pipe, c, k, skinned) => {
+                        Draw::Extra(pipe, c, k, textured) => {
                             let x = &self.extras[*k];
                             let i = match pipe {
                                 MeshPipe::Plain => 0,
@@ -1091,7 +1103,12 @@ impl Renderer {
                             pass.set_pipeline(&self.mesh[i]);
                             pass.set_bind_group(0, &self.uniform_bg, &[(*c as u64 * USTRIDE) as u32]);
                             pass.set_bind_group(1, &x.bind, &[]);
-                            pass.set_bind_group(2, if *skinned { body_bind.or(white) } else { white }.expect("material default"), &[]);
+                            let tex = match (*textured, x.body) {
+                                (true, true) => body_bind,
+                                (true, false) => x.material.as_ref().map(|m| &m.0),
+                                _ => None,
+                            };
+                            pass.set_bind_group(2, tex.or(white).expect("material default"), &[]);
                             pass.draw(0..x.tri * 3, 0..1);
                         }
                         Draw::ExtraPoints(c, k) => {

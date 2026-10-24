@@ -16,6 +16,7 @@ pub const CONTROLS: [(&str, f64, f64, f64, f64); 6] = [
 ];
 const BODY: [f32; 3] = [0.78, 0.74, 0.70];
 const FAIL: [f32; 3] = [0.86, 0.22, 0.18];
+pub const LOOK_MAX: usize = 1024;
 const WEAR: [[f32; 3]; 6] = [[0.25, 0.36, 0.62], [0.55, 0.30, 0.22], [0.30, 0.52, 0.34], [0.62, 0.52, 0.24], [0.46, 0.32, 0.56], [0.30, 0.55, 0.56]];
 
 pub struct WearMesh {
@@ -26,6 +27,15 @@ pub struct WearMesh {
     pub indices: Vec<u32>,
     pub uvs: Vec<f32>,
     pub color: Option<[f32; 3]>,
+    pub asset: Option<String>,
+    pub strands: bool,
+}
+
+pub struct WearLook {
+    pub material: Option<crate::world::ExtraMaterial>,
+    pub colour: Option<[f32; 3]>,
+    job: Option<Receiver<Result<Value, String>>>,
+    pub error: Option<String>,
 }
 
 pub struct StitchMesh {
@@ -56,6 +66,18 @@ pub struct Stitch {
     pub pending: bool,
     pub wanted: bool,
     pub job: Option<Receiver<Result<(Value, bool), String>>>,
+    pub looks: std::collections::HashMap<String, WearLook>,
+    pub stitched_shape: Option<String>,
+}
+
+pub fn shape_key(character: &Value) -> String {
+    let mut c = character.clone();
+    for w in c["body"]["wearables"].as_array_mut().into_iter().flatten() {
+        if let Some(o) = w.as_object_mut() {
+            o.remove("material");
+        }
+    }
+    c.to_string()
 }
 
 impl Default for Stitch {
@@ -77,6 +99,8 @@ impl Default for Stitch {
             pending: false,
             wanted: false,
             job: None,
+            looks: std::collections::HashMap::new(),
+            stitched_shape: None,
         }
     }
 }
@@ -115,6 +139,8 @@ fn mesh(r: &Value, pass: bool) -> Result<StitchMesh, String> {
             indices: idx.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
             uvs: corner_uvs(&w["triangle_uvs"]),
             color: w["color"].as_array().filter(|c| c.len() == 3).map(|c| [0, 1, 2].map(|k| c[k].as_f64().unwrap_or(0.5) as f32)),
+            asset: w["asset"].as_str().map(str::to_string),
+            strands: !w["strands"].is_null(),
         });
     }
     Ok(StitchMesh {
@@ -247,6 +273,7 @@ impl World {
             return;
         }
         let character = s.settle_input(&s.character, false);
+        self.stitch.stitched_shape = Some(shape_key(&character));
         let mut input = json!({"store": store, "character": character, "return_mesh": true});
         if !self.stitch.body.trim().is_empty() {
             input["body"] = json!(self.stitch.body.trim());
@@ -382,16 +409,81 @@ impl World {
         };
         let drawn = wear.len();
         let wear_uvs: Vec<Vec<f32>> = self.stitch.last.as_ref().map(|m| m.wearables.iter().map(|w| w.uvs.clone()).collect()).unwrap_or_default();
-        for (i, (w, uvs)) in wear.into_iter().zip(wear_uvs).enumerate() {
+        let items: Vec<(Option<String>, bool)> = match &self.stitch.last {
+            Some(m) if visible => m.wearables.iter().map(|w| (w.asset.clone(), w.strands)).collect(),
+            _ => Vec::new(),
+        };
+        let looked: Vec<Option<String>> = items.iter().map(|(a, strands)| a.as_deref().filter(|_| !strands).and_then(|a| self.wear_look_key(a))).collect();
+        for (i, (mut w, uvs)) in wear.into_iter().zip(wear_uvs).enumerate() {
+            let look = looked.get(i).cloned().flatten().and_then(|k| self.stitch.looks.get(&k));
+            if let Some(c) = look.and_then(|l| l.colour) {
+                w.3 = c;
+            }
+            let material = look.and_then(|l| l.material.clone());
             self.set_extra(&format!("wear-{i}"), Some(w));
             self.set_extra_uvs(&format!("wear-{i}"), uvs);
+            self.set_extra_material(&format!("wear-{i}"), material);
         }
+        let keep: std::collections::HashSet<String> = looked.into_iter().flatten().collect();
+        self.stitch.looks.retain(|k, l| keep.contains(k) || l.job.is_some());
         for i in drawn..self.stitch.drawn_wear {
             self.set_extra(&format!("wear-{i}"), None);
         }
         self.stitch.drawn_wear = drawn;
         self.set_overlay("stitch-seam", seam);
         let _ = self.set_pose("stitch-head", head);
+    }
+
+    pub fn wear_material(&self, asset: &str) -> Value {
+        self.session.as_ref().and_then(|s| s.character.body["wearables"].as_array()?.iter().find(|w| w["asset"] == asset).map(|w| w["material"].clone())).unwrap_or(Value::Null)
+    }
+
+    fn wear_look_key(&mut self, asset: &str) -> Option<String> {
+        let s = self.session.as_ref()?;
+        let store = if self.stitch.store.trim().is_empty() { s.store.clone() } else { self.stitch.store.trim().to_string() };
+        let material = self.wear_material(asset);
+        let key = format!("{store}|{asset}|{material}");
+        if !self.stitch.looks.contains_key(&key) {
+            let input = json!({"store": store, "wearable": asset, "material": material, "max_size": crate::stitch::LOOK_MAX});
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let env = gf_api::call(&gf_api::Ctx::from_env(), "wearable.texture", &input);
+                let _ = tx.send(if env["ok"] == true { Ok(env["result"].clone()) } else { Err(env["error"]["message"].as_str().unwrap_or("wearable.texture failed").to_string()) });
+            });
+            self.stitch.looks.insert(key.clone(), WearLook { material: None, colour: None, job: Some(rx), error: None });
+        }
+        Some(key)
+    }
+
+    pub fn wear_looks_poll(&mut self) {
+        let mut arrived = false;
+        for l in self.stitch.looks.values_mut() {
+            let Some(rx) = &l.job else { continue };
+            let Ok(out) = rx.try_recv() else { continue };
+            l.job = None;
+            arrived = true;
+            match out {
+                Ok(r) => {
+                    l.colour = r["colour"].as_array().filter(|c| c.len() == 3).map(|c| [0, 1, 2].map(|k| c[k].as_f64().unwrap_or(0.5) as f32));
+                    let (w, h) = (r["width"].as_u64().unwrap_or(0) as usize, r["height"].as_u64().unwrap_or(0) as usize);
+                    l.material = r["albedo_rgba_u8_b64"].as_str().and_then(|b| gf_api::designer::from_base64(b).ok()).map(|rgba| crate::world::ExtraMaterial {
+                        width: w,
+                        height: h,
+                        rgba: std::sync::Arc::new(rgba),
+                        roughness: r["roughness"].as_f64().unwrap_or(0.85) as f32,
+                        cut: r["alpha_cutoff"].as_f64().unwrap_or(0.0) as f32,
+                    });
+                }
+                Err(e) => l.error = Some(e),
+            }
+        }
+        if arrived && self.stitch.last.is_some() {
+            self.stitch_draw();
+        }
+    }
+
+    pub fn wear_looks_busy(&self) -> bool {
+        self.stitch.looks.values().any(|l| l.job.is_some())
     }
 
     pub fn body_assign(&mut self, body: Option<Value>) {
@@ -407,6 +499,15 @@ impl World {
 
     pub fn stitch_changed(&mut self, slider: bool) {
         if self.stitch.last.is_none() {
+            return;
+        }
+        if !slider
+            && !self.stitch.stale
+            && self.stitch.job.is_none()
+            && let Some(s) = &self.session
+            && self.stitch.stitched_shape.as_deref() == Some(shape_key(&s.settle_input(&s.character, false)).as_str())
+        {
+            self.stitch_draw();
             return;
         }
         if slider {

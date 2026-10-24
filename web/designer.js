@@ -1592,6 +1592,8 @@ function makeApi(panelId) {
       renderVisibility();
       request(false);
     },
+    materialTexture: (width, height, rgba) => V.materialTexture(width, height, rgba),
+    dropTexture: (t) => { if (t) V.gl.deleteTexture(t); },
     poseExtraMesh: (id, rotation, centre) => { const ok = V.poseExtra(String(id), rotation || null, centre || null); request(false); return ok; },
     setOverlay: (id, spec) => { V.setOverlay(String(id), spec || null); renderVisibility(); request(false); },
     pushUndo,

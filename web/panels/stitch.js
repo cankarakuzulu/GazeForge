@@ -124,6 +124,44 @@ function mount(root, api) {
   }
 
   let drawnWear = 0;
+  const looks = new Map();
+
+  function materialOf(asset) {
+    const b = api.body.get();
+    const ref = b && (b.wearables || []).find((x) => x.asset === asset);
+    return ref && ref.material ? ref.material : null;
+  }
+
+  function lookFor(w) {
+    if (!w.asset || w.strands || !api.materialTexture) return null;
+    const material = materialOf(w.asset);
+    const store = state.store || api.character().store;
+    const key = `${store}|${w.asset}|${JSON.stringify(material)}`;
+    const have = looks.get(key);
+    if (have) return have;
+    const l = { key, state: 'loading', tex: null, colour: null, roughness: 0.85, cut: 0 };
+    looks.set(key, l);
+    api.call('wearable.texture', { store, wearable: w.asset, material, max_size: 1024 }).then((r) => {
+      l.state = 'ready';
+      l.roughness = r.roughness;
+      l.cut = r.alpha_cutoff || 0;
+      l.colour = Array.isArray(r.colour) ? r.colour : null;
+      if (r.albedo_rgba_u8_b64 && r.width && r.height) {
+        const tex = api.materialTexture(r.width, r.height, new Uint8Array(bytes(r.albedo_rgba_u8_b64)));
+        if (looks.get(key) === l) l.tex = tex;
+        else api.dropTexture(tex);
+      }
+      if (looks.get(key) === l) draw();
+    }, () => { l.state = 'failed'; });
+    return l;
+  }
+
+  function shapeKey(c) {
+    const copy = JSON.parse(JSON.stringify(c || {}));
+    if (copy.body && Array.isArray(copy.body.wearables)) copy.body.wearables = copy.body.wearables.map((w) => { const x = { ...w }; delete x.material; return x; });
+    return JSON.stringify(copy);
+  }
+  let stitchedShape = null;
 
   function draw() {
     const visible = last && state.show;
@@ -131,7 +169,22 @@ function mount(root, api) {
     else api.setExtraMesh('stitch-body', { positions: last.positions, indices: last.indices, normals: last.normals, cornerUvs: last.uvs, color: last.pass ? BODY_COLOR : FAIL_COLOR, label: last.pass ? tr('stitch.mesh_ok') : tr('stitch.mesh_failed') });
     const wear = visible ? last.wearables : [];
     const keys = wearKeys(wear);
-    wear.forEach((w, i) => api.setExtraMesh(`wear-${i}`, { positions: w.positions, indices: w.indices, normals: w.normals, cornerUvs: w.uvs, color: w.color || WEAR_COLORS[i % WEAR_COLORS.length], label: w.name, key: `wear:${keys[i]}` }));
+    const used = new Set();
+    wear.forEach((w, i) => {
+      const l = lookFor(w);
+      if (l) used.add(l.key);
+      const spec = { positions: w.positions, indices: w.indices, normals: w.normals, cornerUvs: w.uvs, color: (l && l.colour) || w.color || WEAR_COLORS[i % WEAR_COLORS.length], label: w.name, key: `wear:${keys[i]}` };
+      if (l && l.tex && w.uvs) {
+        spec.parts = [{ first: 0, count: w.indices.length / 3, look: 0 }];
+        spec.look = [{ colour: [1, 1, 1, 1], roughness: l.roughness, glass: false, tex: l.tex, cut: l.cut }];
+      }
+      api.setExtraMesh(`wear-${i}`, spec);
+    });
+    for (const [k, l] of looks) {
+      if (used.has(k) || l.state === 'loading') continue;
+      looks.delete(k);
+      if (api.dropTexture) api.dropTexture(l.tex);
+    }
     for (let i = wear.length; i < drawnWear; i++) api.setExtraMesh(`wear-${i}`, null);
     drawnWear = wear.length;
     if (!last || !(state.seam || !last.pass) || stale) api.setOverlay('stitch-seam', null);
@@ -168,6 +221,7 @@ function mount(root, api) {
         name: w.name,
         asset: w.asset || null,
         groom: w.groom || null,
+        strands: !!w.strands,
         positions: new Float32Array(bytes(w.positions)),
         normals: new Float32Array(bytes(w.normals)),
         indices: new Uint32Array(bytes(w.indices)),
@@ -210,6 +264,7 @@ function mount(root, api) {
         } else throw e;
       }
       last = mesh(r, pass);
+      stitchedShape = shapeKey(character);
       stale = false;
       report(r, pass);
       draw();
@@ -243,6 +298,10 @@ function mount(root, api) {
   });
   auto.addEventListener('change', persist);
   api.onCharacterChange((c, info) => {
+    if (last && !stale && !busy && stitchedShape !== null && shapeKey(c) === stitchedShape) {
+      draw();
+      return;
+    }
     if (!last) {
       if (!tried && state.auto && state.show && c && c.body && !(info && info.kind === 'slider')) {
         tried = true;
