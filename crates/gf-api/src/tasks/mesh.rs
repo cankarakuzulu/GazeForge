@@ -436,6 +436,32 @@ fn binding_influences(item: &gf_io::wearable_store::Wearable, by_obj: &HashMap<u
         .collect()
 }
 
+fn node_safe(name: &str) -> String {
+    name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
+}
+
+const LOD_PART_NAMES: [&str; 3] = ["Head", "Body", "Genitals"];
+
+pub fn worn_node_names(names: &[&str]) -> Vec<(String, String)> {
+    let bases: std::collections::HashSet<String> = names.iter().map(|n| node_safe(n)).collect();
+    let mut taken: std::collections::HashSet<String> = LOD_PART_NAMES.iter().map(|s| s.to_string()).collect();
+    names
+        .iter()
+        .map(|name| {
+            let base = node_safe(name);
+            if taken.insert(base.clone()) {
+                return (name.to_string(), base);
+            }
+            let mut k = 2;
+            while bases.contains(&format!("{base}_{k}")) || taken.contains(&format!("{base}_{k}")) {
+                k += 1;
+            }
+            taken.insert(format!("{base}_{k}"));
+            (format!("{name}_{k}"), format!("{base}_{k}"))
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn garment_lod(item: &gf_io::wearable_store::Wearable, positions: &[Point], kept: &[u32], triangles: &[[u32; 3]], uvs: &[[gf_geom::Uv; 3]], by_obj: Option<&HashMap<u32, gf_core::body_rig::Influences>>, joint: Option<usize>, material: usize, pin: Option<&[f32]>, override_skin: Option<&[gf_core::body_rig::Influences]>, cap: usize) -> Lod {
     let normals = super::wearable::vertex_normals(positions, triangles);
@@ -461,7 +487,7 @@ fn garment_lod(item: &gf_io::wearable_store::Wearable, positions: &[Point], kept
             .collect();
         skin_data(&infl.iter().map(Vec::as_slice).collect::<Vec<_>>())
     });
-    let name: String = item.manifest.name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let name = node_safe(&item.manifest.name);
     Lod {
         name,
         positions: surface.source.iter().map(|&v| gm::to_gltf(positions[v as usize])).collect(),
@@ -2000,6 +2026,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                 body_lods.push(lod);
             }
             if !worn.is_empty() {
+                let node_names = worn_node_names(&worn.iter().map(|w| w.0.manifest.name.as_str()).collect::<Vec<_>>());
                 let mut points = game.clone();
                 points.extend_from_slice(&st.positions);
                 let h = game.len() as u32;
@@ -2010,6 +2037,9 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                     clear0 = worn.iter().map(|(item, garment, ..)| if item.manifest.transparent && item.manifest.attach.is_none() { super::wearable::clearances(garment, &surface) } else { Vec::new() }).collect();
                 }
                 for (w, (item, garment, _, ladder, row)) in worn.iter_mut().enumerate() {
+                    if i == 0 && node_names[w].1 != node_safe(&item.manifest.name) {
+                        row["node_name"] = json!(node_names[w].1);
+                    }
                     let (kept, tris, _) = &ladder[i.min(ladder.len() - 1)];
                     let mut positions: Vec<Point> = kept.iter().map(|&k| garment[k as usize]).collect();
                     if i > 0 && item.manifest.attach.is_none() {
@@ -2108,7 +2138,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                     let mut skin_points: Vec<(u32, Point)> = frame.skin_points().filter(|(o, _)| br.by_obj.contains_key(o)).collect();
                     skin_points.sort_by_key(|x| x.0);
                     let skin: Vec<(Point, &[(usize, f64)])> = skin_points.iter().map(|(o, p)| (*p, br.by_obj[o].as_slice())).collect();
-                    for ((item, _, _, ladder, row), positions) in worn.iter().zip(&placed) {
+                    for (((item, _, _, ladder, row), positions), (label, stem)) in worn.iter().zip(&placed).zip(&node_names) {
                         if row["physics"] != "springbone" {
                             let reach = row["opening_m"].as_f64().unwrap_or(0.0);
                             let applies = row["physics"] != "cloth" && !item.manifest.transparent && item.manifest.attach.is_none() && reach > 0.0;
@@ -2141,15 +2171,14 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                             let parent = (0..score.len()).max_by(|&a, &b| score[a].total_cmp(&score[b])).unwrap_or(br.head_joint);
                             let start = rig.names.len();
                             first.push(start);
-                            let safe: String = item.manifest.name.chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' }).collect();
                             let mut joints = Vec::new();
                             for (s_, p) in chain.joints.iter().enumerate() {
-                                rig.names.push(format!("{safe}_chain{c}_{s_}"));
+                                rig.names.push(format!("{stem}_chain{c}_{s_}"));
                                 rig.parents.push(Some(if s_ == 0 { parent } else { start + s_ - 1 }));
                                 rig.global.push(gm::to_gltf(*p));
                                 joints.push(start + s_);
                             }
-                            springs.push(json!({"wearable": item.manifest.name, "chain": c, "joints": joints, "parent_bone": rig.names[parent], "root_vertices": chain.root_vertices.len()}));
+                            springs.push(json!({"wearable": label, "chain": c, "joints": joints, "parent_bone": rig.names[parent], "root_vertices": chain.root_vertices.len()}));
                         }
                         if rig.names.len() > 256 {
                             return Err(format!("{} chain joints take the skin past 256 joints", item.manifest.name));
@@ -2195,9 +2224,9 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                     let lod = garment_lod(item, positions, kept, tris, uvs, body_rig.as_ref().map(|br| &br.by_obj), joint, *slot, pin.as_deref(), override_skin.as_deref(), body_cap);
                     wear_slots.push((body_lods.len(), *slot));
                     if pin.is_some() {
-                        cloth_nodes.entry(item.manifest.name.clone()).or_default().push(format!("{}_LOD{i}", lod.name));
+                        cloth_nodes.entry(node_names[w].0.clone()).or_default().push(format!("{}_LOD{i}", node_names[w].1));
                     }
-                    body_lods.push(Lod { name: format!("{}_LOD{i}", lod.name), ..lod });
+                    body_lods.push(Lod { name: format!("{}_LOD{i}", node_names[w].1), ..lod });
                 }
             }
         }
@@ -2789,5 +2818,28 @@ mod tests {
         assert_eq!(gentle, (n as f64 * (3309.0 / b0 as f64).sqrt()).round() as usize);
         assert!(gentle > level_target(n, 3309, b0, 3, 1.0));
         assert_eq!(level_target(n, 1735, b0, GENTLE_LEVELS + 1, 0.5), level_target(n, 1735, b0, GENTLE_LEVELS + 1, 1.0), "past LOD3 the body ratio again");
+    }
+
+    #[test]
+    fn worn_items_sharing_a_name_get_their_own_node_names_and_lod_parts() {
+        let names = ["cape", "sword", "sword", "sword_2", "Body", "my sword", "my_sword"];
+        let got = worn_node_names(&names);
+        let want = [("cape", "cape"), ("sword", "sword"), ("sword_3", "sword_3"), ("sword_2", "sword_2"), ("Body_2", "Body_2"), ("my sword", "my_sword"), ("my_sword_2", "my_sword_2")];
+        assert_eq!(got, want.map(|(a, b)| (a.to_string(), b.to_string())), "the first of a name keeps it; a later one takes the first free suffix that no other item is named");
+        let unique: std::collections::HashSet<&String> = got.iter().map(|g| &g.1).collect();
+        assert_eq!(unique.len(), names.len());
+        assert_eq!(worn_node_names(&["cape", "long01"]), [("cape", "cape"), ("long01", "long01")].map(|(a, b)| (a.to_string(), b.to_string())), "distinct names keep their nodes");
+        let acc = json!({"min": [0.0, 0.0, 0.0], "max": [0.1, 1.0, 0.1], "count": 8, "type": "VEC3", "componentType": 5126});
+        let swords = worn_node_names(&["sword", "sword"]);
+        let mut nodes = vec![json!({"name": "Body_LOD0", "mesh": 0}), json!({"name": "Body_LOD1", "mesh": 0})];
+        for k in 0..2 {
+            for (_, stem) in &swords {
+                nodes.push(json!({"name": format!("{stem}_LOD{k}"), "mesh": 0}));
+            }
+        }
+        nodes.push(json!({"name": "Character", "children": (0..nodes.len()).collect::<Vec<_>>()}));
+        let doc = json!({"scene": 0, "scenes": [{"nodes": [nodes.len() - 1]}], "nodes": nodes, "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}], "accessors": [acc]});
+        let ext = gltf::lod_extension(&doc, &[0.25], None).unwrap().unwrap();
+        assert_eq!(ext["parts"], json!([{"name": "Body", "nodes": [0, 1]}, {"name": "sword", "nodes": [2, 4]}, {"name": "sword_2", "nodes": [3, 5]}]));
     }
 }
