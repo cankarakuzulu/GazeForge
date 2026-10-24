@@ -322,6 +322,12 @@ fn hue_and_saturation(linear: [f32; 3]) -> (f64, f64) {
     (l[2].atan2(l[1]).to_degrees(), l[1].hypot(l[2]) / l[0].max(1.0))
 }
 
+fn off_skin(colour: [f32; 3], face_tone: [f32; 3]) -> f64 {
+    let ((h, s), (hf, sf)) = (hue_and_saturation(colour), hue_and_saturation(face_tone));
+    let dh = (h - hf + 540.0).rem_euclid(360.0) - 180.0;
+    ((dh / HUE_DEG).powi(2) + ((sf - s).max(0.0) / (0.3 * sf)).powi(2)).sqrt()
+}
+
 pub fn photo_trust(colour: &[[f32; 3]], confidence: &[f32], map: &TexelMap, triangles: &[[u32; 3]], regions: &Regions, neighbours: &[Vec<u32>], face_tone: [f32; 3]) -> Vec<f64> {
     let v = regions.weights.len();
     let parts: Vec<usize> = FACE_PARTS.iter().map(|n| Regions::index(n).expect("a skin region")).collect();
@@ -337,17 +343,13 @@ pub fn photo_trust(colour: &[[f32; 3]], confidence: &[f32], map: &TexelMap, tria
             w[*c as usize] += b as f64;
         }
     }
-    let (hf, sf) = hue_and_saturation(face_tone);
     let mut trust: Vec<f64> = (0..v)
         .map(|i| {
             let face_share: f32 = parts.iter().map(|&r| regions.weights[i][r]).sum();
             if face_share > 0.3 || w[i] < 1e-9 {
                 return 1.0;
             }
-            let (h, s) = hue_and_saturation(sum[i].map(|x| (x / w[i]) as f32));
-            let dh = (h - hf + 540.0).rem_euclid(360.0) - 180.0;
-            let d = ((dh / HUE_DEG).powi(2) + ((sf - s).max(0.0) / (0.3 * sf)).powi(2)).sqrt();
-            1.0 - smoothstep(1.0, 2.0, d as f32) as f64
+            1.0 - smoothstep(1.0, 2.0, off_skin(sum[i].map(|x| (x / w[i]) as f32), face_tone) as f32) as f64
         })
         .collect();
     for _ in 0..3 {
@@ -390,6 +392,7 @@ pub fn follow_head(albedo: &mut [u8], look_albedo: &[u8], confidence: &[f32], ma
     let gain = [0, 1, 2].map(|j| median(&mut face_list.iter().map(|&k| ratio(k as usize, j)).collect::<Vec<_>>()).unwrap_or(1.0));
     let v = positions.len();
     let mut gsum = vec![[0.0f64; 3]; v];
+    let mut csum = vec![[0.0f64; 3]; v];
     let mut wsum = vec![0.0f64; v];
     let mut qsum = vec![0.0f64; v];
     let mut qw = vec![0.0f64; v];
@@ -403,6 +406,7 @@ pub fn follow_head(albedo: &mut [u8], look_albedo: &[u8], confidence: &[f32], ma
             if confidence[k] < GENERATED {
                 for (j, g) in gsum[c].iter_mut().enumerate() {
                     *g += b * ratio(k, j) as f64;
+                    csum[c][j] += b * c_lin[k][j] as f64;
                 }
                 wsum[c] += b;
             }
@@ -432,7 +436,9 @@ pub fn follow_head(albedo: &mut [u8], look_albedo: &[u8], confidence: &[f32], ma
     let dist = surface_distance(positions, &nb, &seeds);
     let turn: Vec<[f32; 3]> = (0..v)
         .map(|i| {
-            let s = if dist[i].is_finite() { smoothstep(0.0, TONE_MM as f32, dist[i] as f32) } else { 1.0 };
+            let near = if dist[i].is_finite() { 1.0 - smoothstep(0.0, TONE_MM as f32, dist[i] as f32) } else { 0.0 };
+            let skin_like = if known[i] { 1.0 - smoothstep(0.5, 1.0, off_skin(csum[i].map(|x| (x / wsum[i]) as f32), face.tone) as f32) } else { 1.0 };
+            let s = 1.0 - near * skin_like;
             [0, 1, 2].map(|j| (gain[j] / level[i][j].max(1e-4) as f32).clamp(0.25, 4.0).powf(s))
         })
         .collect();
@@ -468,20 +474,22 @@ pub fn follow_head(albedo: &mut [u8], look_albedo: &[u8], confidence: &[f32], ma
         let tri = triangles[map.triangle[k] as usize];
         let [b0, b1] = map.bary[k];
         let b = [b0, b1, 1.0 - b0 - b1];
-        let q = confidence[k].clamp(0.0, 1.0);
+        let share = 1.0 - confidence[k].clamp(0.0, 1.0);
         let detail = fine_amount * (fine[k] - fine_mean) + mid_amount * (mid[k] - mid_mean);
-        let lift = ((1.0 - q) * detail).exp();
-        let replace = q * (1.0 - (0..3).map(|c| b[c] as f64 * trust[tri[c] as usize]).sum::<f64>() as f32).clamp(0.0, 1.0);
-        if lift == 1.0 && replace == 0.0 && tri.iter().all(|&c| turn[c as usize] == [1.0; 3]) {
+        let replace = (1.0 - share) * (1.0 - (0..3).map(|c| b[c] as f64 * trust[tri[c] as usize]).sum::<f64>() as f32).clamp(0.0, 1.0);
+        let unchanged_share = share == 0.0 || (detail == 0.0 && tri.iter().all(|&c| turn[c as usize] == [1.0; 3]));
+        if replace == 0.0 && unchanged_share {
             continue;
         }
         if replace > 0.5 {
             not_skin += 1;
         }
-        let g: [f32; 3] = [0, 1, 2].map(|j| (0..3).map(|c| b[c] * turn[tri[c] as usize][j]).sum());
+        let lift = detail.exp();
         for j in 0..3 {
-            let kept = c_lin[k][j] * g[j] * lift;
-            let made = p_lin[k][j] * gain[j] * detail.exp();
+            let g: f32 = (0..3).map(|c| b[c] * turn[tri[c] as usize][j]).sum();
+            let generated = p_lin[k][j] * (0..3).map(|c| b[c] * level[tri[c] as usize][j] as f32).sum::<f32>();
+            let kept = (c_lin[k][j] + share * generated * (g * lift - 1.0)).max(0.0);
+            let made = p_lin[k][j] * gain[j] * lift;
             albedo[k * 4 + j] = (to_srgb(kept + (made - kept) * replace) * 255.0 + 0.5) as u8;
         }
     }
@@ -610,14 +618,14 @@ mod tests {
         let look_px = [180u8, 130, 110];
         let p_lin = look_px.map(|c| to_linear(c as f32 / 255.0));
         let photo = |k: usize| { let wave = 1.0 + 0.12 * (2.0 * std::f32::consts::PI * x_of(k) / 4.0).sin(); [0.62 * wave, 0.27 * wave, 0.13 * wave] };
-        let old = 0.7f32;
+        let dull = [0.62f32 * 0.7, 0.27 * 0.7, 0.13 * 0.7];
         let mut look_albedo = vec![0u8; size * size * 4];
         let mut albedo = vec![0u8; size * size * 4];
         for k in 0..size * size {
             look_albedo[k * 4..k * 4 + 4].copy_from_slice(&[look_px[0], look_px[1], look_px[2], 255]);
             let c = photo(k);
             for j in 0..3 {
-                let v = q[k] * c[j] + (1.0 - q[k]) * p_lin[j] * old;
+                let v = q[k] * c[j] + (1.0 - q[k]) * dull[j];
                 albedo[k * 4 + j] = (to_srgb(v) * 255.0 + 0.5) as u8;
             }
             albedo[k * 4 + 3] = 255;
@@ -636,6 +644,7 @@ mod tests {
         }
         let edge: Vec<usize> = (0..size * size).filter(|&k| covered(k) && (71.0..74.0).contains(&x_of(k))).collect();
         let m = median(&mut edge.iter().map(|&k| ratio(k, 1)).collect::<Vec<_>>()).unwrap();
+        let old = dull[1] / p_lin[1];
         assert!((m - old).abs() / old < 0.15, "next to the photo the skin keeps its colour there: {m} vs {old}");
         let far_u: Vec<u32> = far.iter().map(|&k| k as u32).collect();
         let cov: Vec<bool> = (0..size * size).map(covered).collect();
@@ -688,5 +697,43 @@ mod tests {
         assert!(h.not_skin_texels >= replaced.len(), "{} not-skin texels for a {}-texel collar core", h.not_skin_texels, replaced.len());
         let kept: Vec<usize> = (0..size * size).filter(|&k| inner(k, 116.0, 129.0)).collect();
         assert!(kept.iter().all(|&k| albedo[k * 4..k * 4 + 3] == original[k * 4..k * 4 + 3]), "skin-coloured photo outside the face changed");
+    }
+
+    #[test]
+    fn generated_skin_that_is_not_skin_coloured_turns_to_the_face_even_next_to_the_photo() {
+        let (n, size_mm) = (41, 200.0);
+        let (p, t, uvs) = plane(n, size_mm);
+        let cheeks = Regions::index("cheeks").unwrap();
+        let weights = p.iter().map(|q| { let mut w = [0.0f32; crate::skin_regions::NAMES.len()]; if q[0] * 1000.0 < 70.0 { w[cheeks] = 1.0; } w }).collect();
+        let regions = Regions { weights };
+        let size = 512;
+        let map = crate::skin_map::build(&uvs, size, 2);
+        let x_of = |k: usize| (((k % size) as f32 + 0.5) / size as f32 - 0.02) / 0.96 * size_mm as f32;
+        let q: Vec<f32> = (0..size * size).map(|k| 1.0 - smoothstep(60.0, 70.0, x_of(k))).collect();
+        let look_px = [180u8, 130, 110];
+        let p_lin = look_px.map(|c| to_linear(c as f32 / 255.0));
+        let grey = [0.20f32, 0.20, 0.13];
+        let mut look_albedo = vec![0u8; size * size * 4];
+        let mut albedo = vec![0u8; size * size * 4];
+        for k in 0..size * size {
+            look_albedo[k * 4..k * 4 + 4].copy_from_slice(&[look_px[0], look_px[1], look_px[2], 255]);
+            let wave = 1.0 + 0.12 * (2.0 * std::f32::consts::PI * x_of(k) / 4.0).sin();
+            let c = [0.62 * wave, 0.27 * wave, 0.13 * wave];
+            for j in 0..3 {
+                albedo[k * 4 + j] = (to_srgb(q[k] * c[j] + (1.0 - q[k]) * grey[j]) * 255.0 + 0.5) as u8;
+            }
+            albedo[k * 4 + 3] = 255;
+        }
+        let look = crate::skin_texture::look("tan-mature").unwrap();
+        let h = follow_head(&mut albedo, &look_albedo, &q, &map, &p, &t, &uvs, &regions, &look).expect("enough face texels");
+        let edge: Vec<usize> = (0..size * size).filter(|&k| map.triangle[k] != NONE && (76.0..80.0).contains(&x_of(k))).collect();
+        for j in 0..3 {
+            let m = median(&mut edge.iter().map(|&k| to_linear(albedo[k * 4 + j] as f32 / 255.0) / p_lin[j]).collect::<Vec<_>>()).unwrap();
+            assert!((m - h.gain[j]).abs() / h.gain[j] < 0.08, "channel {j}: grey skin beside the photo became {m}, the face gain is {}", h.gain[j]);
+        }
+        let feather: Vec<usize> = (0..size * size).filter(|&k| map.triangle[k] != NONE && (62.0..68.0).contains(&x_of(k))).collect();
+        let ceiling = (0.62f32 * 1.12).max(p_lin[0] * h.gain[0] * 1.3);
+        let red = feather.iter().map(|&k| to_linear(albedo[k * 4] as f32 / 255.0)).fold(0.0f32, f32::max);
+        assert!(red <= ceiling, "the photo's share of the feather was turned too: red {red} over {ceiling}");
     }
 }

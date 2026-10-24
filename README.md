@@ -286,14 +286,16 @@ everything else, in `export-glb`, `skin.preview` and both clients alike, with no
 forehead texels (no brows, eyes, lips, beard, ears or scalp), where the confidence image is at least 0.9 when there is one.
 *The head.* With a `confidence` image, the skin no photo saw (confidence under 0.05: the neck, ears, scalp and the face's
 margins, which `skin.project` filled with the look pulled toward the photo's edge) turns from its colour at the photo's edge
-to the face's tone over 30 mm of surface: the look times the median ratio of the face's photo to the look, so the look's own
-regional colour (redder ears, a darker beard zone) stays. It also takes procedural detail evaluated on the neutral base in
+to the face's tone over 30 mm of surface (at once where that edge colour is not skin-coloured itself, such as a shadow or
+a collar pulled in): the look times the median ratio of the face's photo to the look, so the look's own regional colour
+(redder ears, a darker beard zone) stays. Only the generated share of a texel is turned; where the confidence fades out,
+the photo's share is kept. It also takes procedural detail evaluated on the neutral base in
 millimetres (a fine grain and sparse spots that grow with `age`, and soft blotches), in the amount that brings its own texture
 to half the face's fine band and a quarter of its mid band: the standard deviations of ln(luminance) between Gaussian
 blurs of 0.5 and 2.5 mm, and of 2.5 and 10 mm. Photo outside the face (neck, ears, scalp) whose hue lies more than 15
 degrees from the face's, or which is much greyer, is taken for something that is not skin (a collar, hair the projection
-let through) and replaced by that generated skin. Where the photo is skin it is left as it was (measured below: 99.7 % and
-98.1 % of the confidence-1 texels of two heads kept their bytes, the rest lying in triangles at the photo's edge). *The
+let through) and replaced by that generated skin. Where the photo is skin it is left as it was (measured below: 100 % and
+99.6 % of the confidence-1 texels of two heads kept their bytes; the rest is photo outside the face judged partly not skin). *The
 body.* Its plain skin (palms, soles, knuckles, elbows, knees and genitals left out) takes the face's median colour as one
 gain; per sixteenth of the neck ring a second gain makes it meet the head's colour at the seam and fades out over 60 mm
 below it, so the seam stays shut whatever the head shows there. It takes the same procedural detail, from the head's level
@@ -307,7 +309,7 @@ chest, upper arm, forearm and hand moved from 1.7-1.9, 3.9-4.4 and 10.7-11.1 to 
 generated skin from 2.0, 6.9 and 8.8 to 0.9, 1.0 and 1.1, its neck from 1.8, 4.9 and 10.6 to 1.0, 2.6 and 1.1 (the
 middle one's neck is mostly her photographed neck, left as it was); the chest's fine band from 0.009-0.012 to 0.033-0.060
 against the face's 0.058-0.100 at the body's texel size. Across the seam (the glb check above) CIEDE2000 is 0.004, 0.023
-and 0.074 before and 0.089, 0.045 and 0.011 after, the worst sixteenth 1.00 (0.20 before), 0.72 and 0.51; the generated
+and 0.074 before and 0.089, 0.044 and 0.022 after, the worst sixteenth 1.00 (0.20 before), 0.72 and 0.55; the generated
 head exported the same glb bytes. Following adds roughly 3 to 10 s to the head's textures and 3 to 6 s to the body's at 2048
 (timed beside other jobs, so loosely). Limits:
 the added detail is procedural, not the photo's wrinkles; the bands are matched as numbers, which is not the same as

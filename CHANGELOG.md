@@ -386,17 +386,17 @@ open, with its last measurement, rather than left out.
   and fades out over 60 mm, and it gets procedural detail (grain, sparse spots growing with age, soft blotches) up to half
   the face's 1-5 mm texture and a quarter of its 5-20 mm texture, measured as standard deviations of ln(luminance). With a
   `confidence` image in the photo base, the head's generated skin (neck, ears, scalp, the face's margins) turns from the
-  photo's edge to the face's tone over 30 mm and gets the same detail, and photo outside the face whose colour is not
-  skin (a collar the projection let through) is replaced by it; photographed skin is left as it was (99.7 % and 98.1 % of
-  the confidence-1 texels of two heads kept their bytes; the rest lie at the photo's edge). `skin.project`
-  now names the confidence map in `photo` by default (`blend: false` leaves it out). Reported under `skin.follow` and
+  photo's edge to the face's tone over 30 mm (at once where that edge colour is not skin-coloured) and gets the same
+  detail, only its generated share where the confidence fades; photo outside the face whose colour is not skin (a collar
+  the projection let through) is replaced by it; photographed skin is left as it was (100 % and 99.6 % of the
+  confidence-1 texels of two heads kept their bytes). `skin.project` now names the confidence map in `photo` by default (`blend: false` leaves it out). Reported under `skin.follow` and
   `skin.body.face` in the export, `follow` and `body.face` in `skin.preview`; `skin.body` gains `follow_face` and
   `head_confidence`. Automatic in the export and in both clients; a head without a photo base exports the same bytes.
   Measured on three photo heads with an independent texture check (median colour per region against the face's photo
   skin, CIEDE2000): chest, upper arm, forearm and hand 1.7-1.9 / 3.9-4.4 / 10.7-11.1 before, 0.4-1.2 / 0.6-1.0 /
   0.2-0.9 after; the head's generated skin 2.0 / 6.9 / 8.8 before, 0.9 / 1.0 / 1.1 after; the chest's 1-5 mm texture
-  0.009-0.012 before, 0.033-0.060 after (the face's 0.058-0.100); across the seam 0.089 / 0.045 / 0.011 (glb check; worst
-  sixteenth of the ring 1.00 / 0.72 / 0.51). Known: a projection made earlier names no confidence image, so only its body
+  0.009-0.012 before, 0.033-0.060 after (the face's 0.058-0.100); across the seam 0.089 / 0.044 / 0.022 (glb check; worst
+  sixteenth of the ring 1.00 / 0.72 / 0.55). Known: a projection made earlier names no confidence image, so only its body
   follows until its `confidence.png` is added; the detail is procedural, not the photo's wrinkles.
 - **Godot physics placement.** `gazeforge_physics` keeps every collider as mesh-space points and a bone index and
   places it through the skin's bind poses (`GazeForgePhysicsExtension.resolve`), so capsules survive a bone rename and
