@@ -494,8 +494,9 @@ height, proportions, ethnicity, cup size, firmness) shape the body live, in the 
 with the same target weights as the head. The head follows the body: it is built in its canonical frame (the macros'
 similarity stripped, its neck shape kept down to the seam) and the whole character is mapped to the world by that
 similarity, as one root node (`Character`) in the glb - so height, age and gender change the head's size as MakeHuman
-does, and the figure stands on the floor. Measured: a body shaped live equals a fresh MakeHuman import at the same sliders
-to 0.0002 mm; heights match MakeHuman's own figure within 0.4 % (1.612 / 0.991 / 2.425 m against 1.613 / 0.993 /
+does, and the figure stands on the floor: the whole character is shifted so the body's lowest point stays where the base
+body's is, whatever the macros, regional targets and compounds do to the feet. Measured: a body shaped live equals a fresh
+MakeHuman import at the same sliders to 0.0002 mm (before that shift); heights match MakeHuman's own figure within 0.4 % (1.612 / 0.991 / 2.425 m against 1.613 / 0.993 /
 2.433 m for a base, a child and a tall muscular man); a spec without a body exports exactly as before.
 
 Beyond the macros, `body.weights` sets MakeHuman's regional targets (arms, legs, torso, hips, stomach, buttocks, pelvis,

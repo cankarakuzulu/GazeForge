@@ -270,7 +270,6 @@ pub fn spec_body(store: &Store, spec: &Spec, source: Option<&ch::MacroSource>, p
     for (id, &w) in &weights {
         loaded.push((w, store.load_body_target(&targets, id)?));
     }
-    let regional = loaded.len();
     let mut macro_changes = 0;
     if let Some(m) = &spec.macros {
         let source = source.ok_or("the spec has macros: pass the macro definition file")?;
@@ -297,12 +296,7 @@ pub fn spec_body(store: &Store, spec: &Spec, source: Option<&ch::MacroSource>, p
         Some((trace, frame)) => Similarity::from_linear(&trace.coef, frame.centre),
         None => Similarity::identity(),
     };
-    let rise = if regional > 0 {
-        let macro_only = bs::shape(&base, &terms[regional..])?;
-        bs::sole_rise(&full[..n], &macro_only[..n])
-    } else {
-        0.0
-    };
+    let rise = bs::sole_rise(&full[..n], &base[..n]);
     if rise != 0.0 {
         for p in &mut full {
             p[2] -= rise;
@@ -317,7 +311,7 @@ pub fn spec_body(store: &Store, spec: &Spec, source: Option<&ch::MacroSource>, p
         pack.helpers = Default::default();
     }
     let report = json!({"pack": body.pack, "targets": body.targets, "regional": body.weights.len(), "compounds": body.compounds, "shared_with_head": shared, "helpers_shaped": pack.helpers.positions.len(), "macro_targets_changed": macro_changes,
-                        "grounded_mm": rise * 1000.0, "grounded_meaning": "how far the body's regional targets and compounds raised its lowest point over the macros alone; the whole character (body and head) is lowered by it so the feet stay on the ground",
+                        "grounded_mm": rise * 1000.0, "grounded_meaning": "how far the macros, regional targets and compounds moved the body's lowest point from the base body's (up is positive); the whole character (body and head) is shifted back by it so the feet stay on the ground",
                         "base_sliders": targets.base_sliders,
                         "similarity": {"scale": similarity.scale, "translation_m": similarity.translation, "centre_m": similarity.centre, "rotation_quaternion": similarity.quaternion(),
                                        "meaning": "the head follows the body: the head is built in its canonical frame (the macros' similarity stripped) and the whole character is mapped to the world by this similarity; the body was mapped into the canonical frame by its inverse"}});
