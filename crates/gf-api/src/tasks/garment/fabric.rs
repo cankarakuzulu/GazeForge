@@ -1,6 +1,7 @@
 use std::f64::consts::TAU;
 
 pub const SIZE: usize = 512;
+const KNIT_MEDIAN: f64 = 0.6;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Pattern {
@@ -36,8 +37,12 @@ pub fn parse_colour(text: &str) -> Result<[f64; 3], String> {
     if t.len() != 6 || !t.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(format!("--colour takes #rrggbb, got {text}"));
     }
-    let byte = |k: usize| u8::from_str_radix(&t[k..k + 2], 16).map(|b| b as f64 / 255.0).map_err(|e| e.to_string());
+    let byte = |k: usize| u8::from_str_radix(&t[k..k + 2], 16).map(|b| linear(b as f64 / 255.0)).map_err(|e| e.to_string());
     Ok([byte(0)?, byte(2)?, byte(4)?])
+}
+
+fn linear(c: f64) -> f64 {
+    if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
 fn mix(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
@@ -85,7 +90,7 @@ fn knit_at(u: f64, v: f64, base: [f64; 3]) -> ([f64; 3], f64) {
     let ply = 0.85 + 0.15 * ((y * 3.0 + x * 2.0) * TAU).sin();
     let fuzz = 0.9 + 0.2 * noise(u, v, 64, 11);
     let gap = 0.45 + 0.55 * h;
-    (shade(base, gap * ply * fuzz), h)
+    (shade(base, gap * ply * fuzz / KNIT_MEDIAN), h)
 }
 
 fn twill_at(u: f64, v: f64, base: [f64; 3]) -> ([f64; 3], f64) {
@@ -180,5 +185,23 @@ mod tests {
             assert!(n.chunks_exact(4).all(|p| p[2] >= 128), "normals face out of the cloth");
         }
         assert!(parse_colour("#7a1f2b").is_ok() && parse_colour("red").is_err());
+    }
+
+    #[test]
+    fn the_cloth_comes_out_in_the_asked_colour() {
+        let asked = [0x9a, 0x5a, 0x2e];
+        for pattern in [Pattern::Print, Pattern::Knit, Pattern::Twill] {
+            let (c, _) = paint(pattern, parse_colour("#9a5a2e").unwrap());
+            let median = (0..3)
+                .map(|k| {
+                    let mut v: Vec<u8> = c.chunks_exact(4).map(|p| p[k]).collect();
+                    v.sort_unstable();
+                    v[v.len() / 2] as i32
+                })
+                .collect::<Vec<_>>();
+            for k in 0..3 {
+                assert!((median[k] - asked[k]).abs() <= 12, "pattern {}: the texture's median {median:?} is not the asked {asked:?}", pattern as usize);
+            }
+        }
     }
 }

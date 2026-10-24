@@ -90,7 +90,10 @@ open, with its last measurement, rather than left out.
   hand over to the body). The manifest records the fabric (`fabric`: tile size, UV units per metre, density spread,
   parameters). glb exports, `wearable.texture` (`repeat`) and both clients' previews sample a made garment's
   textures with repeat wrapping (a second glb sampler, written only when such a garment is worn); a fabric override on
-  one is baked a whole number of times per tile. A garment with a vertex more than 1 mm inside the body is refused.
+  one is baked a whole number of times per tile. `--colour` is the colour the cloth comes out in: an sRGB hex as a
+  colour picker gives it, decoded to linear light before the pattern is painted, with a knit's stitches centred on it
+  (the texture's median is within 12 of the hex in each channel for every pattern; it was read as linear, which lifted
+  every made garment towards white, #9a5a2e coming out as (201, 158, 116)). A garment with a vertex more than 1 mm inside the body is refused.
   The Body shape, clothes and hair panel's Make a garment… runs it as a job with progress and wears the result as one
   undo step; the task list has "Make a garment on the character". Measured on four bodies (a child, a thin woman, a
   heavy man and a heavy elder woman; eleven garments, two 25-degree aprons and the elder's headscarf on the others):
