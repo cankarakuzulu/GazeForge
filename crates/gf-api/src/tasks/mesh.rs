@@ -224,6 +224,7 @@ fn wearable_material(store: &Store, item: &gf_io::wearable_store::Wearable) -> R
         alpha_cutoff: item.manifest.transparent.then_some(0.5),
         double_sided: item.manifest.double_sided,
         extension: None,
+        repeat: item.manifest.fabric.is_some(),
     })
 }
 
@@ -1112,6 +1113,7 @@ fn eye_materials(m: &gf_core::eye_inventory::EyeModel) -> Result<Vec<gltf::Mater
                 alpha_cutoff: None,
                 double_sided: false,
                 extension: None,
+                repeat: false,
             })
         })
         .collect()
@@ -2516,6 +2518,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
             alpha_cutoff: None,
             double_sided: false,
             extension: None,
+            repeat: false,
         };
         let index = materials.len();
         materials.push(far);
@@ -2552,6 +2555,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
             alpha_cutoff: None,
             double_sided: false,
             extension: None,
+            repeat: false,
         });
         for l in lods.iter_mut().chain(body_lods.iter_mut()).filter(|l| l.material.is_none()) {
             l.material = Some(neutral);

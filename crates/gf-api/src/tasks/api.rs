@@ -110,6 +110,16 @@ const NUMBERS: &[&str] = &[
     "min-gain",
     "max-fold",
     "max-spread",
+    "ease-mm",
+    "spacing-mm",
+    "tile-mm",
+    "tail",
+    "front-mm",
+    "back",
+    "front",
+    "length",
+    "width",
+    "flare-deg",
 ];
 
 const ANY: &[&str] = &["macro-base", "sliders", "floor"];
@@ -136,6 +146,11 @@ const ENUMS: &[(&str, &[&str])] = &[
     ("double-sided", &["on", "off"]),
     ("scale", &["none", "bone"]),
     ("bake-format", &["bones", "vertex"]),
+    ("kind", &super::garment::KINDS),
+    ("tie", &["chin", "nape"]),
+    ("ears", &["over", "behind"]),
+    ("knot", &["knot", "cross"]),
+    ("bib", &["on", "off"]),
 ];
 
 const TEXT: &[(&str, &str)] = &[
@@ -219,6 +234,23 @@ const TEXT: &[(&str, &str)] = &[
     ("rounds", "most flip rounds"),
     ("levels", "all: the levels of detail are improved too and the new base names the new levels; finest: the old levels are kept"),
     ("quads", "on: write clean triangle pairs as quads (planar, convex, not across a seam), paired on the base's rest shape"),
+    ("kind", "the garment to make: headscarf, shawl or apron"),
+    ("ease-mm", "how far the cloth stays off the body, in mm (defaults: headscarf 8, room for a hair cap; shawl 10, thick knit; apron 6; 2 to 40)"),
+    ("spacing-mm", "the cloth's edge length, in mm, which sets its vertex count (defaults: headscarf 9, shawl 13, apron 16; 4 to 40)"),
+    ("tile-mm", "how much cloth one repeat of the fabric texture covers, in mm (defaults: headscarf 110, shawl 80, apron 120)"),
+    ("colour", "the fabric's colour, #rrggbb (defaults: headscarf #7a2430, shawl #5b4a3c, apron #c9c2ae)"),
+    ("out-obj", "also write the garment mesh as made (canonical frame, metres) to this .obj"),
+    ("tie", "headscarf: chin (the two ends knotted under the chin, the point hanging down the back; the default) or nape (knotted at the nape with two tails hanging down the back)"),
+    ("ears", "headscarf: over (the scarf covers the ears; the default) or behind (it runs behind them and leaves them out)"),
+    ("tail", "headscarf: how far the point or the tails hang, as a share of the way from the nape to the shoulder blades (default 1, 0 to 2.5)"),
+    ("front-mm", "headscarf: how far below the hairline the front edge lies on the forehead, in mm (default 10, 0 to 40)"),
+    ("back", "shawl: how deep the back point reaches, as a share of the way from the neckline to mid-back (default 1, 0.3 to 2)"),
+    ("front", "shawl: how far the knot's two ends hang towards the waist, as a share (default 1, 0.2 to 2.5); crossed: how far past each other the ends reach"),
+    ("knot", "shawl: knot (the two front ends knotted at the chest, two ends hanging; the default) or cross (crossed over each other at the chest)"),
+    ("length", "apron: where the hem falls, as a share of the way from the waist to the knee (default 1, 0.3 to 1.6)"),
+    ("width", "apron: the panel's width as a share of hip to hip (default 1, 0.4 to 2)"),
+    ("flare-deg", "apron: how much the panel widens towards the hem, in degrees each side (default 6, 0 to 25)"),
+    ("bib", "apron: on adds a bib pulled up over the chest with a strap round the back of the neck (default off)"),
 ];
 
 fn field(key: &str) -> String {
@@ -340,6 +372,17 @@ pub fn bind_input() -> Value {
 
 pub fn bind(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     run(input, super::wearable::bind)
+}
+
+pub fn make_input() -> Value {
+    let mut s = schema(super::garment::KEYS, &["store", "spec", "base", "kind"]);
+    s["properties"]["base"]["description"] = json!("path of MakeHuman's base.obj (its body group is the surface the garment is bound to) (argv --base)");
+    s["properties"]["name"]["description"] = json!("name shown for the wearable (default: the kind) (argv --name)");
+    s
+}
+
+pub fn make(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
+    run(input, super::garment::run)
 }
 
 pub fn attach_input() -> Value {
@@ -505,6 +548,7 @@ mod tests {
             rig_input(),
             topology_improve_input(),
             topology_inspect_input(),
+            make_input(),
         ]
     }
 

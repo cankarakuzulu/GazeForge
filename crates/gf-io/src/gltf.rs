@@ -254,6 +254,7 @@ pub struct Material {
     pub alpha_cutoff: Option<f32>,
     pub double_sided: bool,
     pub extension: Option<MaterialExtension>,
+    pub repeat: bool,
 }
 
 pub struct MaterialExtension {
@@ -290,7 +291,7 @@ fn material_json(b: &mut Builder, m: &Material, textures: &mut Vec<Value>, image
     let mut texture = |png: &Vec<u8>, suffix: &str| -> usize {
         let view = b.view(png, None);
         images.push(json!({"bufferView": view, "mimeType": "image/png", "name": format!("{}{suffix}", m.name)}));
-        textures.push(json!({"source": images.len() - 1, "sampler": 0}));
+        textures.push(json!({"source": images.len() - 1, "sampler": usize::from(m.repeat)}));
         textures.len() - 1
     };
     if let Some(png) = &m.base_texture {
@@ -638,6 +639,9 @@ pub fn glb_with_root(
         document["images"] = json!(images);
         document["textures"] = json!(textures);
         document["samplers"] = json!([{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 33071}]);
+        if materials.iter().any(|m| m.repeat) {
+            document["samplers"].as_array_mut().unwrap().push(json!({"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}));
+        }
     }
     if !used.is_empty() {
         document["extensionsUsed"] = json!(used);
@@ -1228,6 +1232,7 @@ mod tests {
             alpha_cutoff: None,
             double_sided: false,
             extension,
+            repeat: false,
         }
     }
 

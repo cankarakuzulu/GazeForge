@@ -277,6 +277,15 @@ pub static REGISTRY: &[CommandDef] = &[
         run: api::bind,
     },
     CommandDef {
+        name: "wearable.make",
+        kind: Kind::Job,
+        summary: "Make a garment the libraries do not have - a headscarf (tied under the chin or at the nape), a shawl (knotted or crossed at the chest) or an apron (with or without a bib) - on a character with a body: shaped from that character's own body, head, landmarks and rig joints, with quad cloth at a game density, fabric UVs at an even density in metres and a tiling fabric texture, and stored as a wearable bound like wearable.bind, so body.wearables wears it on any body (argv `wearable make`).",
+        limits: "Fields are the argv options with _ for -. Needs a spec with a body and a game base, MakeHuman's base.obj and, for macro sliders, the macro file. The cloth is draped by rule (hanging and taut strings, rays from the head's centre), not simulated: no folds or wrinkles beyond what the knots and ends make. The fabric texture tiles (wrap repeat in the glb); the clients' previews clamp it at the tile's edges.",
+        input: api::make_input,
+        output: api::argv_output,
+        run: api::make,
+    },
+    CommandDef {
         name: "groom.cards",
         kind: Kind::Job,
         summary: "Turn a groom into game hair: grow it on a character's scalp, group its strands into hair cards (strips along each group's mean strand, as wide as the group) with a strand-painted alpha atlas in the groom's colour, and store the cards as a double-sided hair wearable bound to the character like any garment, to wear through body.wearables (argv `groom cards`).",

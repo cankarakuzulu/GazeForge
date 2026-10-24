@@ -259,6 +259,7 @@ pub fn head_material(store: &Store, skin: &SkinSpec, dense: &[[f64; 3]], mesh: &
         alpha_cutoff: None,
         double_sided: false,
         extension: Some(gltf::MaterialExtension { name: sl::EXTENSION, value: sl::extension(skin), textures: masks }),
+        repeat: false,
     };
     let report = json!({"look": skin.look.id, "size": skin.size, "layers": rows, "photo": photo.map(|p| p.report), "mask_textures": live.len().div_ceil(4),
                         "covered_fraction": map.covered() as f64 / (skin.size * skin.size) as f64, "seconds": started.elapsed().as_secs_f64()});

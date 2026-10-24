@@ -393,7 +393,7 @@ pub fn attach(opts: &Options) -> Result<Value, String> {
 pub const BIND_KEYS: &[&str] = &["store", "spec", "macro", "obj", "base", "name", "diffuse", "frame", "out-mhclo", "hide-under", "compare-hidden", "double-sided"];
 const HIDE_REACH_M: f64 = 0.15;
 
-fn covered_base(base: &std::collections::BTreeMap<u32, Point>, body: &HashMap<u32, Point>, faces: &[[u32; 3]], garment: &[Point], garment_tris: &[[u32; 3]], unit: f64) -> Vec<u32> {
+fn covered_base(base: &std::collections::BTreeMap<u32, Point>, body: &HashMap<u32, Point>, faces: &[[u32; 3]], garment: &[Point], garment_tris: &[[u32; 3]], unit: f64, reach_m: f64) -> Vec<u32> {
     let mut normals: std::collections::BTreeMap<u32, Point> = std::collections::BTreeMap::new();
     for f in faces {
         let Some(p) = f.iter().map(|v| base.get(v).copied()).collect::<Option<Vec<Point>>>() else { continue };
@@ -406,7 +406,7 @@ fn covered_base(base: &std::collections::BTreeMap<u32, Point>, body: &HashMap<u3
         }
     }
     let tris: Vec<[Point; 3]> = garment_tris.iter().map(|t| t.map(|v| garment[v as usize])).collect();
-    let reach = HIDE_REACH_M / unit;
+    let reach = reach_m / unit;
     let behind = 0.005 / unit;
     let mut out: Vec<u32> = normals
         .iter()
@@ -483,6 +483,19 @@ pub fn bind(opts: &Options) -> Result<Value, String> {
 }
 
 pub fn bind_with(opts: &Options, levels: Vec<gf_io::wearable_store::Level>) -> Result<Value, String> {
+    bind_made(opts, Made { levels, hide_reach_m: HIDE_REACH_M, keys: Vec::new(), normal: None, fabric: None })
+}
+
+pub struct Made {
+    pub levels: Vec<gf_io::wearable_store::Level>,
+    pub hide_reach_m: f64,
+    pub keys: Vec<(String, String)>,
+    pub normal: Option<std::path::PathBuf>,
+    pub fabric: Option<gf_io::wearable_store::Fabric>,
+}
+
+pub fn bind_made(opts: &Options, made: Made) -> Result<Value, String> {
+    let Made { levels, hide_reach_m, keys, normal, fabric } = made;
     only(opts, "wearable bind", &[BIND_KEYS])?;
     let store = gf_io::store::Store::open(Path::new(need(opts, "store")?))?;
     let spec = ch::read_spec(Path::new(need(opts, "spec")?))?;
@@ -512,6 +525,9 @@ pub fn bind_with(opts: &Options, levels: Vec<gf_io::wearable_store::Level>) -> R
     let name = opts.get("name").cloned().unwrap_or_else(|| obj_path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "wearable".into()));
     binding.keys.insert("name".into(), name.clone());
     binding.keys.insert("obj_file".into(), obj_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+    for (k, v) in keys {
+        binding.keys.insert(k, v);
+    }
     let hide = match opts.get("hide-under").map(String::as_str).unwrap_or("on") {
         "on" => true,
         "off" => false,
@@ -519,7 +535,7 @@ pub fn bind_with(opts: &Options, levels: Vec<gf_io::wearable_store::Level>) -> R
     };
     if hide {
         let tris = triangles_of(&garment.faces);
-        binding.hidden = covered_base(&base, &frame.body, &faces, &mh, &tris, frame.unit);
+        binding.hidden = covered_base(&base, &frame.body, &faces, &mh, &tris, frame.unit, hide_reach_m);
     }
     let compared = match opts.get("compare-hidden") {
         Some(path) => {
@@ -558,7 +574,7 @@ pub fn bind_with(opts: &Options, levels: Vec<gf_io::wearable_store::Level>) -> R
         "off" => false,
         other => return Err(format!("--double-sided takes on or off, got {other}")),
     };
-    let (reference, m) = store.import_generated(&binding, obj_path, texture.as_deref(), "obj", gf_io::wearable_store::Extras { double_sided, levels }, vec![format!("bound to {} on {}", obj_path.display(), spec.name)])?;
+    let (reference, m) = store.import_generated(&binding, obj_path, texture.as_deref(), "obj", gf_io::wearable_store::Extras { double_sided, levels, normal, fabric }, vec![format!("bound to {} on {}", obj_path.display(), spec.name)])?;
     Ok(json!({"ok": true, "command": "wearable bind", "wearable": reference, "name": m.name, "vertices": m.vertices, "transparent": m.transparent, "double_sided": m.double_sided,
               "reprojection_max_mm": worst * 1000.0, "offset_max_mm": offsets.iter().copied().fold(0.0, f64::max), "hides_base_vertices": m.hidden, "hidden_compared": compared, "from_glb": from_glb,
               "faces": {"facing_the_body": toward, "measured": measured, "rewound": flipped,

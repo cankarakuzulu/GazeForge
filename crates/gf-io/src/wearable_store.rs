@@ -35,6 +35,19 @@ pub struct WearableManifest {
     pub levels: Vec<Level>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uv_density: Option<UvDensity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fabric: Option<Fabric>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Fabric {
+    pub garment: String,
+    pub tile_m: f64,
+    pub uv_per_m: f64,
+    pub density_p5: f64,
+    pub density_p50: f64,
+    pub density_p95: f64,
+    pub parameters: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -68,6 +81,8 @@ pub type FaceSet = (usize, Vec<Face>);
 pub struct Extras {
     pub double_sided: bool,
     pub levels: Vec<Level>,
+    pub normal: Option<std::path::PathBuf>,
+    pub fabric: Option<Fabric>,
 }
 
 pub const MAKEHUMAN_UNIT_M: f64 = 0.1;
@@ -209,6 +224,7 @@ impl Store {
             attach: None,
             levels: Vec::new(),
             uv_density: density(&mesh.positions, &mesh.uvs, &mesh.faces, MAKEHUMAN_UNIT_M),
+            fabric: None,
         };
         let reference = self.put_manifest("wearables", &manifest)?;
         if let Some(c) = known_category(mhclo_folder(dir).as_deref(), &mhclo_tags(&text)) {
@@ -260,6 +276,7 @@ impl Store {
             uv_density: crate::body::parse_obj(&out, None).ok().and_then(|m| density(local, &m.uvs, &m.faces, attach.length_m)),
             attach: Some(attach),
             levels: Vec::new(),
+            fabric: None,
         };
         Ok((self.put_manifest("wearables", &manifest)?, manifest))
     }
@@ -279,6 +296,10 @@ impl Store {
             material.insert("diffuse".to_string(), r);
             source.insert("diffuse".into(), d.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
         }
+        if let Some(n) = &extras.normal {
+            material.insert("normal".to_string(), hash::reference(&self.put_file(n)?));
+            source.insert("normal".into(), n.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default());
+        }
         let manifest = WearableManifest {
             format: WEARABLE_FORMAT.into(),
             name: binding.keys.get("name").cloned().unwrap_or_else(|| "wearable".into()),
@@ -295,6 +316,7 @@ impl Store {
             attach: None,
             uv_density: density(&mesh.positions, &mesh.uvs, &split_levels(mesh.faces.clone(), &extras.levels)?.0, 1.0),
             levels: extras.levels,
+            fabric: extras.fabric,
         };
         Ok((self.put_manifest("wearables", &manifest)?, manifest))
     }
@@ -512,6 +534,7 @@ mod tests {
             attach: attach.then(|| Attach { bone: "head".into(), rig: "default".into(), length_m: 0.1, scale_with_bone: false }),
             levels: Vec::new(),
             uv_density: None,
+            fabric: None,
         }
     }
 

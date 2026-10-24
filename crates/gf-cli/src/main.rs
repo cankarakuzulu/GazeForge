@@ -51,6 +51,11 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
   wearable import --store DIR --mhclo A.mhclo,B.mhclo
   wearable attach --store DIR --spec FILE [--macro MACRO_JSON] --obj SOLID.obj --bone NAME [--rig game_engine] [--scale none|bone] [--name N] [--diffuse PNG] [--frame world|canonical]
   wearable bind --store DIR --spec FILE [--macro MACRO_JSON] --obj GARMENT.obj --base BASE_OBJ [--name N] [--diffuse PNG] [--frame world|canonical] [--double-sided on|off]
+  wearable make --store DIR --spec FILE [--macro MACRO_JSON] --base BASE_OBJ --kind headscarf|shawl|apron [--name N]
+              [--ease-mm E] [--spacing-mm S] [--colour #rrggbb] [--tile-mm T] [--out-obj FILE.obj]
+              headscarf: [--tie chin|nape] [--ears over|behind] [--tail 1] [--front-mm 10]
+              shawl: [--back 1] [--front 1] [--knot knot|cross]   apron: [--length 1] [--width 1] [--flare-deg 6] [--bib on|off]
+              (a garment made on the character's own body and stored as a wearable, like wearable bind)
   wearable bake --glb IN.glb --out OUT.glb --bake sway|ANIMATION [--bake-format bones|vertex] [--bake-fps 30]
   fabric make --store DIR --kind plain|twill|denim|knit|felt|linen|canvas|leather [--colour R,G,B] [--colour2 R,G,B] [--pattern none|stripes|checks|plaid]
               [--pattern-mm 10] [--patches 0|2-12] [--wear 0-1] [--dirt 0-1] [--seed 1] [--size 512] [--tile-mm 100] [--thread-mm MM] [--name N] [--out DIR]
@@ -129,6 +134,7 @@ fn run(args: &[String]) -> Result<Value, String> {
             Some("fit") => options(&args[2..]).and_then(|o| wearable::fit(&o)),
             Some("import") => options(&args[2..]).and_then(|o| wearable::import(&o)),
             Some("bind") => options(&args[2..]).and_then(|o| wearable::bind(&o)),
+            Some("make") => options(&args[2..]).and_then(|o| tasks::garment::run(&o)),
             Some("attach") => options(&args[2..]).and_then(|o| wearable::attach(&o)),
             Some("bake") => options(&args[2..]).and_then(|o| bake::run(&o)),
             _ => Err(USAGE.to_string()),
