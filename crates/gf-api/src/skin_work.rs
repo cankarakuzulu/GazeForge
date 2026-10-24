@@ -66,6 +66,8 @@ pub struct SkinWork {
     look: Option<SkinLook>,
     photo: Option<SkinPhoto>,
     pub photo_report: Value,
+    pub follow_report: Value,
+    face: Option<Vec<u32>>,
     base: SkinTextures,
     base_linear: Vec<[f32; 3]>,
     layers: Vec<LayerCache>,
@@ -127,6 +129,8 @@ impl SkinWork {
             look: None,
             photo: None,
             photo_report: Value::Null,
+            follow_report: Value::Null,
+            face: None,
             base: SkinTextures { size, albedo: Vec::new(), normal: Vec::new(), orm: Vec::new() },
             base_linear: Vec::new(),
             layers: Vec::new(),
@@ -150,14 +154,18 @@ impl SkinWork {
     pub fn sync(&mut self, store: &Store, skin: &SkinSpec) -> Result<Dirty, String> {
         if self.look.as_ref() != Some(&skin.look) || self.photo != skin.photo {
             let mut base = st::generate(&self.map, &self.positions, &self.normals, &self.triangles, &self.uvs, &self.regions, &skin.look);
-            let report = match &skin.photo {
+            let (report, followed) = match &skin.photo {
                 Some(p) => {
                     let images = crate::skin::load_photo(store, p, &self.map, &self.uvs)?;
+                    let look_albedo = base.albedo.clone();
                     crate::skin::apply_photo(&mut base, &images);
-                    images.report
+                    let followed = crate::skin::follow_face(&mut base, &look_albedo, Some(&images), &self.map, &self.positions, &self.triangles, &self.uvs, &self.regions, &skin.look);
+                    (images.report, followed)
                 }
-                None => Value::Null,
+                None => (Value::Null, crate::skin::Followed { face: None, report: Value::Null }),
             };
+            self.face = followed.face;
+            self.follow_report = followed.report;
             self.base_linear = base.albedo.chunks_exact(4).map(|p| [0, 1, 2].map(|j| to_linear(p[j] as f32 / 255.0))).collect();
             self.base = base;
             self.look = Some(skin.look.clone());
@@ -290,7 +298,7 @@ impl SkinWork {
         };
         if self.body.as_ref().is_none_or(|b| b.pack != reference) {
             let (_, neutral) = store.load_body(reference)?;
-            let view = crate::skin_body::HeadView { map: &self.map, albedo: &self.base.albedo, orm: &self.base.orm, positions: &self.positions, triangles: &self.triangles, kept: &self.kept };
+            let view = crate::skin_body::HeadView { map: &self.map, albedo: &self.base.albedo, orm: &self.base.orm, positions: &self.positions, triangles: &self.triangles, uvs: &self.uvs, kept: &self.kept };
             let work = crate::skin_body::BodyWork::new(&neutral, self.size, &view)?;
             self.body = Some(BodyPreview { pack: reference.to_string(), work, look: None, photo: None, albedo: Vec::new(), report: Value::Null, revision: 0 });
         }
@@ -299,7 +307,7 @@ impl SkinWork {
             return Ok(false);
         }
         let look = self.look.clone().ok_or("the skin has no look yet")?;
-        let made = body.work.paint(&look, &self.base.albedo, &self.base.orm)?;
+        let made = body.work.paint(&look, &self.base.albedo, &self.base.orm, self.face.as_deref())?;
         body.albedo = crate::skin_body::flip_rows(&made.textures.albedo, made.textures.size);
         body.report = made.report;
         body.revision = BODY_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -352,8 +360,9 @@ pub fn preview_input() -> Value {
 
 pub fn preview_output() -> Value {
     shape(json!({"size": {"type": "integer"}, "vertices": {"type": "integer"}, "albedo_rgba_u8_b64": {"type": "string"}, "photo": {"description": "the photo base's images and how they were fitted to the preview size, or null"},
+                 "follow": {"description": "with a photo base: how the skin no photo saw was turned to the face (follow.head, with a confidence map) and how many face texels the body follows, or null"},
                  "problems": {"type": "array", "items": {"type": "string"}}, "rebuilt": {"type": "boolean"}, "seconds": {"type": "number"},
-                 "body": {"type": ["object", "null"], "description": "with body: size, albedo_rgba_u8_b64 (rows in the order of the stitched mesh's triangle_uvs, whose v grows upward: the glb's image flipped), delta_e2000 (head and body means at the neck seam) and repainted; or pack and error when the body could not be skinned (the head is still returned)"}}))
+                 "body": {"type": ["object", "null"], "description": "with body: size, albedo_rgba_u8_b64 (rows in the order of the stitched mesh's triangle_uvs, whose v grows upward: the glb's image flipped), delta_e2000 (head and body means at the neck seam), face (with a photo base: the face tone and texture bands the body followed, else null) and repainted; or pack and error when the body could not be skinned (the head is still returned)"}}))
 }
 
 pub fn preview(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
@@ -383,12 +392,12 @@ pub fn preview(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     let repainted = work.sync_body_kept(&store, body_ref);
     let body = match (&work.body, &work.body_failed) {
         (Some(b), _) => Some(json!({"pack": b.pack, "size": work.size, "albedo_rgba_u8_b64": crate::designer::base64(&b.albedo), "repainted": repainted,
-                                    "delta_e2000": b.report["seam"]["delta_e2000_after"], "seconds": b.report["seconds"]})),
+                                    "delta_e2000": b.report["seam"]["delta_e2000_after"], "face": b.report["face"], "seconds": b.report["seconds"]})),
         (None, Some((pack, error))) => Some(json!({"pack": pack, "error": error})),
         _ => None,
     };
     let out = json!({"size": work.size, "vertices": work.positions.len(), "albedo_rgba_u8_b64": crate::designer::base64(&work.albedo),
-                     "photo": work.photo_report, "problems": spec.problems(), "rebuilt": rebuilt, "seconds": started.elapsed().as_secs_f64(), "body": body});
+                     "photo": work.photo_report, "follow": work.follow_report, "problems": spec.problems(), "rebuilt": rebuilt, "seconds": started.elapsed().as_secs_f64(), "body": body});
     *slot = Some((key, work));
     Ok(out)
 }

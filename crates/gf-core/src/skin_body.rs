@@ -1,4 +1,5 @@
 use crate::body::Helpers;
+use crate::skin_follow as sf;
 use crate::skin_map::{NONE, TexelMap};
 use crate::skin_texture::{self as st, SkinLook, SkinTextures, cells, fbm3, hash3, mix3, mul3, normalize, resolved, smoothstep, tone, unit};
 use gf_geom::Uv;
@@ -280,6 +281,88 @@ pub fn generate(map: &TexelMap, positions: &[Point], normals: &[Point], triangle
     BodyBase { size: map.size, linear, normal, orm }
 }
 
+pub fn plain_texels(map: &TexelMap, triangles: &[[u32; 3]], regions: &BodyRegions, genital_from: usize) -> Vec<u32> {
+    (0..map.size * map.size)
+        .filter(|&k| {
+            let t = map.triangle[k];
+            if t == NONE {
+                return false;
+            }
+            let tri = triangles[t as usize];
+            if tri.iter().any(|&v| v as usize >= genital_from) {
+                return false;
+            }
+            let [b0, b1] = map.bary[k];
+            let b = [b0, b1, 1.0 - b0 - b1];
+            [PALMS, SOLES, KNUCKLES, ELBOWS, KNEES].iter().all(|&r| (0..3).map(|c| b[c] * regions.weights[tri[c] as usize][r]).sum::<f32>() < 0.1)
+        })
+        .map(|k| k as u32)
+        .collect()
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct BodyFollow {
+    pub face: sf::FaceSkin,
+    pub ring: sf::Bands,
+    pub existing: sf::Bands,
+    pub pattern: sf::Patterns,
+    pub fine_amount: f32,
+    pub mid_amount: f32,
+    pub plain_texels: usize,
+    pub texel_mm: f32,
+    pub plain_tone: [f32; 3],
+    pub gain: [f32; 3],
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn follow(base: &mut BodyBase, map: &TexelMap, positions: &[Point], triangles: &[[u32; 3]], texel_mm: &[f32], look: &SkinLook, plain: &[u32], face: &sf::FaceSkin, ring: sf::Bands, fade: impl Fn(usize) -> f32) -> BodyFollow {
+    let n = map.size * map.size;
+    let covered: Vec<bool> = map.triangle.iter().map(|&t| t != NONE).collect();
+    let pos32: Vec<[f32; 3]> = positions.iter().map(|p| p.map(|x| (x * 1000.0) as f32)).collect();
+    let mut fine = vec![0.0f32; n];
+    let mut mid = vec![0.0f32; n];
+    for k in (0..n).filter(|&k| covered[k]) {
+        let tri = triangles[map.triangle[k] as usize];
+        let [b0, b1] = map.bary[k];
+        let b = [b0, b1, 1.0 - b0 - b1];
+        let mm: [f32; 3] = [0, 1, 2].map(|j| (0..3).map(|c| b[c] * pos32[tri[c] as usize][j]).sum());
+        fine[k] = sf::fine_pattern(mm, look.seed, look.age, texel_mm[k]);
+        mid[k] = sf::mid_pattern(mm, look.seed);
+    }
+    let tm = sf::median_mm(texel_mm, plain);
+    let lny: Vec<f32> = base.linear.iter().map(|&c| sf::ln_luminance(c)).collect();
+    let existing = sf::bands(&lny, &covered, map.size, plain, tm, None);
+    let pattern = sf::pattern_bands(&fine, &mid, &covered, map.size, plain, tm);
+    let mean = |f: &[f32]| if plain.is_empty() { 0.0 } else { plain.iter().map(|&k| f[k as usize] as f64).sum::<f64>() as f32 / plain.len() as f32 };
+    let (fine_mean, mid_mean) = (mean(&fine), mean(&mid));
+    let far = (sf::DETAIL_SHARE * face.bands.fine, sf::MID_SHARE * face.bands.mid);
+    for k in 0..n {
+        let s = map.source[k];
+        if s == NONE {
+            continue;
+        }
+        let s = s as usize;
+        let w = fade(s).clamp(0.0, 1.0);
+        let (fa, ma) = sf::amounts(sf::Bands { fine: ring.fine + (far.0 - ring.fine) * w, mid: ring.mid + (far.1 - ring.mid) * w }, existing, pattern);
+        let lift = (fa * (fine[s] - fine_mean) + ma * (mid[s] - mid_mean)).exp();
+        base.linear[k] = base.linear[k].map(|c| c * lift);
+    }
+    let plain_tone = [0, 1, 2].map(|j| sf::median(&mut plain.iter().map(|&k| base.linear[k as usize][j]).collect::<Vec<_>>()).unwrap_or(1.0));
+    let gain = [0, 1, 2].map(|j| (face.tone[j] / plain_tone[j].max(1e-5)).clamp(0.2, 5.0));
+    BodyFollow {
+        face: face.clone(),
+        ring,
+        existing,
+        pattern,
+        fine_amount: sf::amounts(sf::Bands { fine: far.0, mid: far.1 }, existing, pattern).0,
+        mid_amount: sf::amounts(sf::Bands { fine: far.0, mid: far.1 }, existing, pattern).1,
+        plain_texels: plain.len(),
+        texel_mm: tm,
+        plain_tone,
+        gain,
+    }
+}
+
 pub fn finish(base: &BodyBase, map: &TexelMap, gain: impl Fn(usize) -> [f32; 3], roughness_offset: f32) -> SkinTextures {
     let n = base.size * base.size;
     let mut albedo = vec![0u8; n * 4];
@@ -430,5 +513,53 @@ mod tests {
         let (palm, plain, knee) = (mean(1, 11), mean(15, 24), mean(28, 38));
         assert!(palm > plain * 1.3, "palm {palm} plain {plain}");
         assert!(knee < plain, "knee {knee} plain {plain}");
+    }
+
+    fn tube_uvs(t: &[[u32; 3]]) -> Vec<[Uv; 3]> {
+        let around = 24usize;
+        t.iter()
+            .map(|tri| {
+                let mut uv = tri.map(|v| [0.05 + 0.9 * (v as usize % around) as f32 / around as f32, 0.05 + 0.9 * (v as usize / around) as f32 / 40.0]);
+                for k in 0..3 {
+                    if (tri[k] as usize).is_multiple_of(around) && tri.iter().any(|&v| v as usize % around == around - 1) {
+                        uv[k][0] = 0.95;
+                    }
+                }
+                uv
+            })
+            .collect()
+    }
+
+    #[test]
+    fn following_a_face_gives_the_body_its_tone_and_its_bands_and_fades_from_the_ring() {
+        let (p, n, t) = tube();
+        let uvs = tube_uvs(&t);
+        let r = BodyRegions { weights: vec![[0.0; NAMES.len()]; p.len()], sides: Vec::new() };
+        let map = crate::skin_map::build(&uvs, 384, 2);
+        let look = crate::skin_texture::look("tan-mature").unwrap();
+        let mm = sf::texel_mm(&map, &p, &t, &uvs);
+        let plain = plain_texels(&map, &t, &r, p.len());
+        assert!(plain.len() > 10_000, "{}", plain.len());
+        let face = sf::FaceSkin { tone: [0.5, 0.3, 0.2], bands: sf::Bands { fine: 0.12, mid: 0.1 }, texels: 1000, texel_mm: 0.3, measured_at_mm: 1.0 };
+        let tm = sf::median_mm(&mm, &plain);
+        let covered: Vec<bool> = map.triangle.iter().map(|&x| x != NONE).collect();
+        let measure = |b: &BodyBase| sf::bands(&b.linear.iter().map(|&c| sf::ln_luminance(c)).collect::<Vec<_>>(), &covered, map.size, &plain, tm, None);
+        let target = sf::Bands { fine: sf::DETAIL_SHARE * face.bands.fine, mid: sf::MID_SHARE * face.bands.mid };
+        let mut far = generate(&map, &p, &n, &t, &uvs, &r, &look, p.len());
+        let before = measure(&far);
+        let f = follow(&mut far, &map, &p, &t, &mm, &look, &plain, &face, target, |_| 1.0);
+        let after = measure(&far);
+        assert!(before.fine < 0.5 * target.fine, "the plain body already has {before:?}");
+        assert!((after.fine - target.fine).abs() / target.fine < 0.3, "fine {} want {}", after.fine, target.fine);
+        assert!((after.mid - target.mid).abs() / target.mid < 0.4, "mid {} want {}", after.mid, target.mid);
+        for j in 0..3 {
+            let mut v: Vec<f32> = plain.iter().map(|&k| far.linear[k as usize][j] * f.gain[j]).collect();
+            let m = sf::median(&mut v).unwrap();
+            assert!((m - face.tone[j]).abs() / face.tone[j] < 0.01, "channel {j}: {m} want {}", face.tone[j]);
+        }
+        let mut near = generate(&map, &p, &n, &t, &uvs, &r, &look, p.len());
+        follow(&mut near, &map, &p, &t, &mm, &look, &plain, &face, before, |_| 0.0);
+        let kept = measure(&near);
+        assert!((kept.fine - before.fine).abs() < 1e-4 && (kept.mid - before.mid).abs() < 1e-4, "at the ring the body keeps the head's level: {kept:?} vs {before:?}");
     }
 }

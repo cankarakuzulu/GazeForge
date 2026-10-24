@@ -2468,8 +2468,8 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                     _ => None,
                 };
                 let neutral = reloaded.as_ref().unwrap_or(pack);
-                let view = crate::skin_body::HeadView { map: &head.map, albedo: &head.albedo, orm: &head.orm, positions: &head.positions, triangles: &base.triangles, kept: &base.kept };
-                let made = crate::skin_body::body_skin(neutral, &skin.look, skin.size, &view)?;
+                let view = crate::skin_body::HeadView { map: &head.map, albedo: &head.albedo, orm: &head.orm, positions: &head.positions, triangles: &base.triangles, uvs: &base.triangle_uvs, kept: &base.kept };
+                let made = crate::skin_body::body_skin(neutral, &skin.look, skin.size, &view, head.face.as_deref())?;
                 let slot = materials.len();
                 materials.push(crate::skin_body::material(&made)?);
                 for &i in &skin_slots {

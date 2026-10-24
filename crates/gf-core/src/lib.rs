@@ -26,6 +26,7 @@ pub mod rig;
 pub mod residual;
 pub mod skin_authored;
 pub mod skin_body;
+pub mod skin_follow;
 pub mod skin_layers;
 pub mod skin_map;
 pub mod skin_regions;

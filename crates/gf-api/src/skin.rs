@@ -114,12 +114,14 @@ pub struct HeadSkin {
     pub albedo: Vec<u8>,
     pub orm: Vec<u8>,
     pub positions: Vec<[f64; 3]>,
+    pub face: Option<Vec<u32>>,
 }
 
 pub struct PhotoImages {
     albedo: Vec<u8>,
     normal: Option<Vec<u8>>,
     orm: Option<Vec<u8>>,
+    pub confidence: Option<Vec<f32>>,
     pub report: Value,
 }
 
@@ -190,10 +192,39 @@ pub fn load_photo(store: &Store, photo: &SkinPhoto, map: &skin_map::TexelMap, tr
     let albedo = load("albedo", &photo.albedo, true)?;
     let normal = photo.normal.as_deref().map(|r| load("normal", r, false)).transpose()?;
     let orm = photo.orm.as_deref().map(|r| load("orm", r, false)).transpose()?;
-    photo.confidence.as_deref().map(|r| load("confidence", r, false)).transpose()?;
-    let blend = "none: skin.project already weighs the photos against the look by confidence, so the albedo is used as it is";
+    let confidence = photo.confidence.as_deref().map(|r| load("confidence", r, false)).transpose()?.map(|c| c.chunks(4).map(|p| p[0] as f32 / 255.0).collect::<Vec<f32>>());
+    let blend = "none: skin.project already weighs the photos against the look by confidence, so the albedo is not blended again; with a confidence image the skin no photo saw follows the face (see follow)";
     let report = json!({"images": rows, "size": size, "blend": blend, "game": photo.game});
-    Ok(PhotoImages { albedo, normal, orm, report })
+    Ok(PhotoImages { albedo, normal, orm, confidence, report })
+}
+
+pub struct Followed {
+    pub face: Option<Vec<u32>>,
+    pub report: Value,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn follow_face(tex: &mut SkinTextures, look_albedo: &[u8], photo: Option<&PhotoImages>, map: &skin_map::TexelMap, positions: &[[f64; 3]], triangles: &[[u32; 3]], uvs: &[[gf_geom::Uv; 3]], regions: &skin_regions::Regions, look: &SkinLook) -> Followed {
+    let Some(p) = photo else { return Followed { face: None, report: Value::Null } };
+    let confidence = p.confidence.as_deref();
+    let head = confidence.and_then(|q| gf_core::skin_follow::follow_head(&mut tex.albedo, look_albedo, q, map, positions, triangles, uvs, regions, look));
+    let face = gf_core::skin_follow::face_texels(map, triangles, regions, confidence);
+    let lab = |c: [f32; 3]| gf_core::skin_seam::lab(c);
+    let report = json!({
+        "face_texels": face.len(),
+        "head": match &head {
+            Some(h) => json!({"gain": h.gain, "face_tone_lab": lab(h.face.tone), "face_bands": h.face.bands, "generated_texels": h.generated_texels, "not_skin_texels": h.not_skin_texels,
+                              "photo_vertices": h.photo_vertices, "gain_vertices_known": h.gain_vertices_known, "generated_bands_before": h.existing,
+                              "pattern_bands": h.pattern, "fine_amount": h.fine_amount, "mid_amount": h.mid_amount,
+                              "generated_tone_lab_before": lab(h.generated_tone_before), "generated_tone_lab_after": lab(h.generated_tone_after),
+                              "delta_e2000_generated_to_face_before": gf_core::skin_seam::delta_e2000(lab(h.generated_tone_before), lab(h.face.tone)),
+                              "delta_e2000_generated_to_face_after": gf_core::skin_seam::delta_e2000(lab(h.generated_tone_after), lab(h.face.tone)),
+                              "tone_mm": gf_core::skin_follow::TONE_MM, "hue_deg": gf_core::skin_follow::HUE_DEG, "detail_share": gf_core::skin_follow::DETAIL_SHARE, "mid_share": gf_core::skin_follow::MID_SHARE}),
+            None => Value::String(if confidence.is_some() { "not followed: too few confident face texels".into() } else { "not followed: the photo base names no confidence map, so the generated skin is not told from the photo".into() }),
+        },
+        "meaning": "with a confidence map, the skin no photo saw (confidence under 0.05) turns from its colour at the photo's edge to the face's tone (the look times gain, the median ratio of the face's photo skin to the look) over tone_mm of surface, and takes procedural detail up to detail_share and mid_share of the face's bands; photo outside the face (neck, ears, scalp) whose hue lies more than hue_deg from the face's, or that is much greyer, is taken for something that is not skin (a collar, hair) and replaced by that generated skin (not_skin_texels); the body then follows the face (see body.face)"
+    });
+    Followed { face: (face.len() >= gf_core::skin_follow::MIN_FACE_TEXELS).then_some(face), report }
 }
 
 pub fn apply_photo(tex: &mut SkinTextures, p: &PhotoImages) {
@@ -220,9 +251,11 @@ pub fn head_material(store: &Store, skin: &SkinSpec, dense: &[[f64; 3]], mesh: &
     let map = skin_map::build(&mesh.triangle_uvs, skin.size, PAD);
     let mut tex = st::generate(&map, &positions, &normals, &mesh.triangles, &mesh.triangle_uvs, &regions, &skin.look);
     let photo = skin.photo.as_ref().map(|p| load_photo(store, p, &map, &mesh.triangle_uvs)).transpose()?;
+    let look_albedo = photo.as_ref().map(|_| tex.albedo.clone()).unwrap_or_default();
     if let Some(p) = &photo {
         apply_photo(&mut tex, p);
     }
+    let followed = follow_face(&mut tex, &look_albedo, photo.as_ref(), &map, &positions, &mesh.triangles, &mesh.triangle_uvs, &regions, &skin.look);
     let (unlayered, unlayered_orm) = (tex.albedo.clone(), tex.orm.clone());
     let surface = sl::Surface { map: &map, positions: &positions, normals: &normals, triangles: &mesh.triangles, uvs: &mesh.triangle_uvs, regions: &regions, landmarks: &landmarks };
     let texels = sl::texels(&surface);
@@ -261,9 +294,12 @@ pub fn head_material(store: &Store, skin: &SkinSpec, dense: &[[f64; 3]], mesh: &
         extension: Some(gltf::MaterialExtension { name: sl::EXTENSION, value: sl::extension(skin), textures: masks }),
         ..Default::default()
     };
-    let report = json!({"look": skin.look.id, "size": skin.size, "layers": rows, "photo": photo.map(|p| p.report), "mask_textures": live.len().div_ceil(4),
+    let mut report = json!({"look": skin.look.id, "size": skin.size, "layers": rows, "photo": photo.map(|p| p.report), "mask_textures": live.len().div_ceil(4),
                         "covered_fraction": map.covered() as f64 / (skin.size * skin.size) as f64, "seconds": started.elapsed().as_secs_f64()});
-    Ok((material, report, HeadSkin { map, albedo: unlayered, orm: unlayered_orm, positions }))
+    if !followed.report.is_null() {
+        report["follow"] = followed.report;
+    }
+    Ok((material, report, HeadSkin { map, albedo: unlayered, orm: unlayered_orm, positions, face: followed.face }))
 }
 
 pub fn layers_input() -> Value {
@@ -363,7 +399,7 @@ pub fn project_input() -> Value {
                "name": {"type": "string", "minLength": 1, "description": "file prefix, default projected"},
                "out": {"type": "string", "minLength": 1, "description": "folder for the PNGs"},
                "to_store": {"type": "boolean", "description": "also put the albedo, the confidence map and the landmark table into the store and return photo (what a spec's skin.photo takes) and skin (a whole spec skin: the fitted look, the landmarks, the size and photo)"},
-               "blend": {"type": "boolean", "description": "with to_store: photo also names the confidence map, kept for reference (the projected albedo already weighs the photos against the look by confidence, so it is used as it is either way)"}})),
+               "blend": {"type": "boolean", "description": "with to_store: photo also names the confidence map (default true). The projected albedo already weighs the photos against the look by it; exports and previews use it to tell the skin no photo saw, which then turns to the face's tone and takes the face's texture. false leaves it out, and the albedo is used as it is"}})),
         &["run", "store", "game", "out"],
     )
 }
@@ -562,7 +598,7 @@ pub fn project(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
             albedo: put(&albedo_path)?,
             normal: None,
             orm: None,
-            confidence: if input.get("blend").and_then(Value::as_bool) == Some(true) { Some(put(&conf_path)?) } else { None },
+            confidence: if input.get("blend").and_then(Value::as_bool) != Some(false) { Some(put(&conf_path)?) } else { None },
             game: Some(text(input, "game").to_string()),
         };
         let spec = SkinSpec { look: look.clone(), landmarks: put_landmarks(&store, &landmarks_path)?, size, layers: Vec::new(), photo: Some(made.clone()) };

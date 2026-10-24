@@ -212,10 +212,10 @@ colour (`generated`), and a confidence map. The albedo is as photographed: its b
 the median plain-skin texel. Limits: cast shadows (under the chin), ambient occlusion and specular light are not modelled
 (highlights are down-weighted where another view sees the texel, kept where none does), and the seam between projected and
 filled skin can show at the hairline.
-`to_store: true` also puts the projected albedo and the landmark table into the store and returns `photo` (what a spec's
-`skin.photo` takes) and `skin` (a whole spec skin: the look with its tone fitted to the photos, the landmarks, the size and
-`photo`); `blend: true` adds the confidence map to `photo` for reference. Putting `skin` in a character spec is what carries the
-projected face into the glb:
+`to_store: true` also puts the projected albedo, its confidence map and the landmark table into the store and returns
+`photo` (what a spec's `skin.photo` takes: the albedo, the confidence map and the game base) and `skin` (a whole spec skin:
+the look with its tone fitted to the photos, the landmarks, the size and `photo`); `blend: false` leaves the confidence map
+out of `photo`. Putting `skin` in a character spec is what carries the projected face into the glb:
 
 ```
 gazeforge call skin.project --input '{"run": "RUN", "store": "STORE", "game": "GAME", "look": "fair-elder",
@@ -226,9 +226,10 @@ gazeforge call skin.project --input '{"run": "RUN", "store": "STORE", "game": "G
 optionally `normal`, `orm` and `confidence`, plus the `game` base they were made on. When present it replaces the look's
 base albedo (and its normal and ORM maps when given) under the layers, so `export-glb` writes the photo albedo as the
 head's base colour, with baked layers painted over it and live layers in the extension as before; the look still gives
-what the photo base does not (the normal and roughness maps unless they are named). The albedo is used as it is:
-`skin.project` has already weighed the photos against the look by its confidence and filled what no photo sees, so a
-`confidence` image is kept for reference only (blending by it again would count it twice). The images must be in the store and square; one whose size differs from the
+what the photo base does not (the normal and roughness maps unless they are named). `skin.project` has already weighed
+the photos against the look by its confidence and filled what no photo sees, so the albedo is never blended with the look
+again; a `confidence` image tells the skin no photo saw from the photo, so that it can follow the face (see "The whole
+skin follows the face" below), and without one the albedo is used as it is. The images must be in the store and square; one whose size differs from the
 skin's `size` is resampled (averaged in linear light when it is larger, bilinear when smaller) and the export report
 says so under `skin.photo`. A `game` whose UVs differ from the base being textured is refused. `skin.preview`, the
 studio's Skin panel and the browser's Skin panel draw the same photo base, and both panels show a line saying the skin
@@ -263,7 +264,8 @@ them). The head's lips, under-eyes, stubble and T-zone have no body counterpart.
 head's albedo (before layers) within 5 mm of the neck seam and the body's within 5 mm of its neck ring are compared as
 mean CIELAB colours, the body's colour is multiplied by one fitted gain and, per sixteenth of the ring, by a local gain
 that fades out over 60 mm below the seam; its roughness is shifted to the head's mean roughness in the same bands. The
-fit reads the head's final albedo, so a head whose albedo comes from photos is matched the same way. The export's
+fit reads the head's final albedo; with a photo base the body also takes the face's tone and texture ("The whole skin
+follows the face", below). The export's
 sidecar reports both sides' means and the CIEDE2000 difference before and after under `skin.body.seam`. Measured on a
 body with three looks (fair-young, medium-warm with genitals, deep-young, 2048 textures), with an independent check
 that reads the glb's own meshes and textures (the seam is where `Head_LOD0`'s boundary meets `Body_LOD0`, samples
@@ -274,10 +276,44 @@ look's own body differ by 12.8 at the seam, the fitted body by 0.010. Making the
 and the body share one plain material, as before.
 `skin.body` writes the body textures (`body.albedo.png`, `body.normal.png`, `body.orm.png`) for a body pack and a look,
 fitted to the look's own head or to any head albedo on the game base's UVs (`head_albedo`, with `head_orm` to match the
-roughness too), for example the albedo `skin.project` made from photos; its report is the export's. Limits: no body
+roughness too), for example the albedo `skin.project` made from photos; its report is the export's. With
+`follow_face: true` (and `landmarks`, plus `head_confidence` when there is one) it follows the face as below. Limits: no body
 hair; layers and painted marks stay on the head; at 2048 a body texel is about 1 mm, so the body's pores are too fine to
 draw and its normal map carries only gentle relief, creases on the palms and wrinkles at the joints; the fit matches the
 mean colour along the seam, not each texel, so a head albedo with a sharp detail at the seam (a photo's shadow) keeps it.
+**The whole skin follows the face.** When the skin has a photo base, the face's photo skin sets the tone and the texture of
+everything else, in `export-glb`, `skin.preview` and both clients alike, with nothing to set. The face is its cheek and
+forehead texels (no brows, eyes, lips, beard, ears or scalp), where the confidence image is at least 0.9 when there is one.
+*The head.* With a `confidence` image, the skin no photo saw (confidence under 0.05: the neck, ears, scalp and the face's
+margins, which `skin.project` filled with the look pulled toward the photo's edge) turns from its colour at the photo's edge
+to the face's tone over 30 mm of surface: the look times the median ratio of the face's photo to the look, so the look's own
+regional colour (redder ears, a darker beard zone) stays. It also takes procedural detail evaluated on the neutral base in
+millimetres (a fine grain and sparse spots that grow with `age`, and soft blotches), in the amount that brings its own texture
+to half the face's fine band and a quarter of its mid band: the standard deviations of ln(luminance) between Gaussian
+blurs of 0.5 and 2.5 mm, and of 2.5 and 10 mm. Photo outside the face (neck, ears, scalp) whose hue lies more than 15
+degrees from the face's, or which is much greyer, is taken for something that is not skin (a collar, hair the projection
+let through) and replaced by that generated skin. Where the photo is skin it is left as it was (measured below: 99.7 % and
+98.1 % of the confidence-1 texels of two heads kept their bytes, the rest lying in triangles at the photo's edge). *The
+body.* Its plain skin (palms, soles, knuckles, elbows, knees and genitals left out) takes the face's median colour as one
+gain; per sixteenth of the neck ring a second gain makes it meet the head's colour at the seam and fades out over 60 mm
+below it, so the seam stays shut whatever the head shows there. It takes the same procedural detail, from the head's level
+at the seam to the face's share 60 mm below it. The export reports the head's part under `skin.follow` and the body's under
+`skin.body.face`; `skin.preview` returns them as `follow` and `body.face`. Without a confidence image the head's albedo is
+used as it is and only the body follows the face. A head without a photo base exports the same bytes as before.
+Measured on three heads projected from photos (an elderly woman, a middle-aged woman, a bearded man whose shirt collar the
+projection had put on his neck) and one generated head, with an independent check on the exported albedo
+textures (each region's median colour in linear light against the face's photo skin by CIEDE2000; the same two bands):
+chest, upper arm, forearm and hand moved from 1.7-1.9, 3.9-4.4 and 10.7-11.1 to 0.4-1.2, 0.6-1.0 and 0.2-0.9; the head's
+generated skin from 2.0, 6.9 and 8.8 to 0.9, 1.0 and 1.1, its neck from 1.8, 4.9 and 10.6 to 1.0, 2.6 and 1.1 (the
+middle one's neck is mostly her photographed neck, left as it was); the chest's fine band from 0.009-0.012 to 0.033-0.060
+against the face's 0.058-0.100 at the body's texel size. Across the seam (the glb check above) CIEDE2000 is 0.004, 0.023
+and 0.074 before and 0.089, 0.045 and 0.011 after, the worst sixteenth 1.00 (0.20 before), 0.72 and 0.51; the generated
+head exported the same glb bytes. Following adds roughly 3 to 10 s to the head's textures and 3 to 6 s to the body's at 2048
+(timed beside other jobs, so loosely). Limits:
+the added detail is procedural, not the photo's wrinkles; the bands are matched as numbers, which is not the same as
+looking alike; the not-skin test reads colour only, so a skin-coloured collar stays and very sunburnt or very pale neck skin
+could be replaced; photographed ears are left as they are; a projection made before this release names no confidence
+image in its `photo`, so only its body follows the face until the projection's `confidence.png` is added to it.
 `designer.sliders` returns the catalog's eye rig as `eyerig` and gives a new character `follow: makehuman-helper/1`;
 `designer.settle` (and `export-glb` with `--eyes`) then report each eye's placement under `eyes`.
 

@@ -222,6 +222,10 @@ impl SeamFit {
 
 pub type Sample = (f64, [f32; 3]);
 
+pub fn below_ring(near: Option<Near>) -> f32 {
+    near.map_or(1.0, |n| smoothstep(0.0, FADE_MM, n.mm))
+}
+
 pub fn fit(head: &[Sample], body: &[Sample], period: f64) -> Option<SeamFit> {
     let head_mean = mean_lab(head.iter().map(|s| s.1))?;
     let body_colours: Vec<[f32; 3]> = body.iter().map(|s| s.1).collect();
@@ -229,6 +233,14 @@ pub fn fit(head: &[Sample], body: &[Sample], period: f64) -> Option<SeamFit> {
         return None;
     }
     let gain = ratio_fit(head_mean, &body_colours, [1.0; 3]);
+    Some(fit_sectors(head, body, period, gain, 4))
+}
+
+pub fn fit_with_gain(head: &[Sample], body: &[Sample], period: f64, gain: [f32; 3]) -> Option<SeamFit> {
+    (!head.is_empty() && !body.is_empty()).then(|| fit_sectors(head, body, period, gain, 16))
+}
+
+fn fit_sectors(head: &[Sample], body: &[Sample], period: f64, gain: [f32; 3], rounds: usize) -> SeamFit {
     let mut fit = SeamFit { gain, ..SeamFit::identity(period) };
     let mut raw = [[1.0f32; 3]; SECTORS];
     for (s, slot) in raw.iter_mut().enumerate() {
@@ -241,7 +253,7 @@ pub fn fit(head: &[Sample], body: &[Sample], period: f64) -> Option<SeamFit> {
         *slot = ratio_fit(h, &bs, [1.0; 3]).map(|x| x.clamp(0.5, 2.0));
     }
     fit.sectors = (0..SECTORS).map(|s| [0, 1, 2].map(|k| 0.25 * raw[(s + SECTORS - 1) % SECTORS][k] + 0.5 * raw[s][k] + 0.25 * raw[(s + 1) % SECTORS][k])).collect();
-    for _ in 0..4 {
+    for _ in 0..rounds {
         let corrected: Vec<Sample> = body.iter().map(|&(p, c)| (p, mul(c, fit.gain_at(Some(Near { param: p, mm: 0.0 }))))).collect();
         let mut next = fit.sectors.clone();
         for (s, slot) in next.iter_mut().enumerate() {
@@ -256,7 +268,7 @@ pub fn fit(head: &[Sample], body: &[Sample], period: f64) -> Option<SeamFit> {
         }
         fit.sectors = next;
     }
-    Some(fit)
+    fit
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -359,5 +371,26 @@ mod tests {
             }
         }
         assert!(hits > 60, "{hits}");
+    }
+
+    #[test]
+    fn a_given_gain_is_kept_far_from_the_ring_and_the_sectors_close_the_seam() {
+        let period = 4.0;
+        let mut head = Vec::new();
+        let mut body = Vec::new();
+        for i in 0..4000 {
+            let p = i as f64 / 4000.0 * period;
+            let base = [0.30 + 0.02 * ((i % 7) as f32 / 7.0), 0.20, 0.15];
+            head.push((p, [base[0] * 0.8, base[1] * 0.85, base[2] * 0.9]));
+            body.push((p, base));
+        }
+        let gain = [1.3f32, 1.1, 0.9];
+        let fit = fit_with_gain(&head, &body, period, gain).unwrap();
+        assert_eq!(fit.gain, gain);
+        let at_ring: Vec<Sample> = body.iter().map(|&(p, c)| (p, mul(c, fit.gain_at(Some(Near { param: p, mm: 0.0 }))))).collect();
+        let worst = sector_delta(&head, &at_ring, period).into_iter().flatten().fold(0.0, f64::max);
+        assert!(worst < 0.5, "worst sector at the ring {worst}");
+        assert_eq!(fit.gain_at(Some(Near { param: 1.0, mm: FADE_MM + 1.0 })), gain);
+        assert!(fit_with_gain(&[], &body, period, gain).is_none());
     }
 }
