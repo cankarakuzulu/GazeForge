@@ -384,8 +384,20 @@ pub fn known_category(folder: Option<&str>, tags: &[String]) -> Option<&'static 
     })
 }
 
+pub fn made_category(garment: &str) -> Option<&'static str> {
+    match garment {
+        "headscarf" => Some("hat"),
+        "shawl" => Some("top"),
+        "apron" => Some("accessory"),
+        _ => None,
+    }
+}
+
 pub fn infer_category(m: &WearableManifest, folder: Option<&str>, tags: &[String]) -> &'static str {
     if let Some(c) = known_category(folder, tags) {
+        return c;
+    }
+    if let Some(c) = m.fabric.as_ref().and_then(|f| made_category(&f.garment)) {
         return c;
     }
     let n = m.name.to_lowercase();
@@ -549,6 +561,18 @@ mod tests {
             fabric: None,
             follow: None,
         }
+    }
+
+    #[test]
+    fn a_made_garment_s_category_comes_from_its_kind_not_its_name() {
+        let made = |garment: &str, name: &str| {
+            let fabric = Fabric { garment: garment.into(), tile_m: 0.1, uv_per_m: 10.0, density_p5: 1.0, density_p50: 1.0, density_p95: 1.0, parameters: BTreeMap::new() };
+            WearableManifest { fabric: Some(fabric), ..manifest(name, "obj", false, false) }
+        };
+        assert_eq!(infer_category(&made("headscarf", "my shawl"), None, &[]), "hat");
+        assert_eq!(infer_category(&made("shawl", "headscarf"), None, &[]), "top");
+        assert_eq!(infer_category(&made("apron", "x"), None, &[]), "accessory");
+        assert_eq!(infer_category(&made("cape", "hat"), None, &[]), infer_category(&manifest("hat", "obj", false, false), None, &[]), "an unknown kind falls back to the name");
     }
 
     #[test]

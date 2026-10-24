@@ -10,7 +10,7 @@ pub const FORMAT: &str = "gazeforge.wizard-run/1";
 pub const SAVED_CHARACTER: &str = "character.gfchar.json";
 
 pub fn definitions() -> Vec<Value> {
-    vec![setup(), build_base(), lods(), eyes(), create(), photos(), export(), bake_physics(), body(), wearable(), bind_garment(), groom_cards(), attach_solid(), check(), lids(), macros()]
+    vec![setup(), build_base(), lods(), eyes(), create(), photos(), export(), bake_physics(), body(), wearable(), bind_garment(), make_garment(), groom_cards(), attach_solid(), check(), lids(), macros()]
 }
 
 fn eyes() -> Value {
@@ -199,6 +199,41 @@ fn bind_garment() -> Value {
                  {"name": "diffuse", "label": "Colour texture (.png)"},
                  {"name": "name", "label": "Name"},
                  {"name": "double_sided", "label": "Both faces (hair cards, thin sheets)"},
+             ],
+             "shows": [{"kind": "report"}]},
+        ],
+    })
+}
+
+fn make_garment() -> Value {
+    json!({
+        "id": "make_garment", "title": "Make a garment on the character", "group": "Body", "developer": false,
+        "summary": "A headscarf, a shawl or an apron the libraries do not have, shaped on the character from its own body and head, with a tiling fabric, and stored as a wearable every body can wear.",
+        "steps": [
+            {"id": "make", "title": "Garment", "command": "wearable.make",
+             "help": "Kind: headscarf, shawl or apron. A headscarf is tied under the chin (tie chin) or at the nape (tie nape), over or behind the ears; a shawl is knotted or crossed at the chest; an apron hangs from the waist, flares towards the hem and can have a bib. Only the options of the chosen kind apply; leave the others empty. A garment that would lie inside the body is refused. Wear the result from the Body shape, clothes and hair panel, or use Make a garment there, which wears it at once. Paths are on this machine.",
+             "fields": [
+                 {"name": "store", "label": "Store folder", "widget": "folder", "bind": "$run.store", "common": true},
+                 {"name": "spec", "label": "The character to make it on (spec)", "bind": "$run.spec", "common": true},
+                 {"name": "base", "label": "MakeHuman base.obj", "bind": "$run.base", "common": true},
+                 {"name": "macro", "label": "Macro definition", "bind": "$run.macro", "common": true},
+                 {"name": "kind", "label": "Kind", "common": true},
+                 {"name": "colour", "label": "Colour (#rrggbb)", "common": true},
+                 {"name": "tie", "label": "Headscarf: tied under the chin or at the nape", "common": true},
+                 {"name": "ears", "label": "Headscarf: over or behind the ears", "common": true},
+                 {"name": "knot", "label": "Shawl: knotted or crossed", "common": true},
+                 {"name": "bib", "label": "Apron: bib", "common": true},
+                 {"name": "flare_deg", "label": "Apron: flare (degrees)", "common": true},
+                 {"name": "tail", "label": "Headscarf: point or tails (share of the way to the shoulder blades)"},
+                 {"name": "front_mm", "label": "Headscarf: front edge below the hairline (mm)"},
+                 {"name": "back", "label": "Shawl: back point depth"},
+                 {"name": "front", "label": "Shawl: front ends length"},
+                 {"name": "length", "label": "Apron: hem (share of the way to the knee)"},
+                 {"name": "width", "label": "Apron: width (share of hip to hip)"},
+                 {"name": "ease_mm", "label": "Ease off the body (mm)"},
+                 {"name": "spacing_mm", "label": "Edge length (mm)"},
+                 {"name": "tile_mm", "label": "Fabric repeat (mm)"},
+                 {"name": "name", "label": "Name"},
              ],
              "shows": [{"kind": "report"}]},
         ],

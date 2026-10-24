@@ -958,12 +958,40 @@ impl Offscreen {
                         w.fabrics_load();
                         w.body_wear_material(&asset, crate::body_panel::MaterialEdit::Fabric(env["result"]["fabric"].as_str().map(str::to_string)))?
                     }
+                    "garment_make" => {
+                        let mut d = crate::body_panel::GarmentDraft::new(text("kind").unwrap_or("headscarf"));
+                        if let Some(p) = step.get("params").and_then(Value::as_object) {
+                            let s = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
+                            let f = |k: &str| p.get(k).and_then(Value::as_f64);
+                            d.tie = s("tie").unwrap_or(d.tie);
+                            d.ears = s("ears").unwrap_or(d.ears);
+                            d.knot = s("knot").unwrap_or(d.knot);
+                            d.name = s("name").unwrap_or(d.name);
+                            d.bib = p.get("bib").and_then(Value::as_bool).unwrap_or(d.bib);
+                            d.tail = f("tail").unwrap_or(d.tail);
+                            d.front_mm = f("front_mm").unwrap_or(d.front_mm);
+                            d.back = f("back").unwrap_or(d.back);
+                            d.front = f("front").unwrap_or(d.front);
+                            d.length = f("length").unwrap_or(d.length);
+                            d.width = f("width").unwrap_or(d.width);
+                            d.flare_deg = f("flare_deg").unwrap_or(d.flare_deg);
+                        }
+                        let before = w.session.as_ref().map(|s| s.character.body["wearables"].as_array().map_or(0, Vec::len)).unwrap_or(0);
+                        w.body_ui.garment_draft = Some(d);
+                        let slot = w.project.slot();
+                        w.garment_make_start(&slot);
+                        w.wait(|w| w.body_ui.garment_draft.as_ref().is_none_or(|d| !d.busy()), num("seconds").unwrap_or(600.0))?;
+                        if let Some(d) = &w.body_ui.garment_draft {
+                            return Err(format!("body garment_make: {}", d.status.clone().unwrap_or_default()));
+                        }
+                        w.session.as_ref().map(|s| s.character.body["wearables"].as_array().map_or(0, Vec::len)).unwrap_or(0) > before
+                    }
                     "categorize" => {
                         w.wear_categorize(text("asset").ok_or("body categorize needs asset")?, text("category").ok_or("body categorize needs category")?)?;
                         false
                     }
                     "summary" => false,
-                    other => return Err(format!("body do is set, genitals, wear, unwear, hide, physics, layer, hair, opening, coarse, cap, strands, groom, groom_style, groom_set, reset, material, fabric_make, categorize or summary, got {other}")),
+                    other => return Err(format!("body do is set, genitals, wear, unwear, hide, physics, layer, hair, opening, coarse, cap, strands, groom, groom_style, groom_set, reset, material, fabric_make, garment_make, categorize or summary, got {other}")),
                 };
                 if changed {
                     w.wait(|w| w.idle(), num("seconds").unwrap_or(300.0))?;

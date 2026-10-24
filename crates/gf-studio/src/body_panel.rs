@@ -98,6 +98,101 @@ impl FabricDraft {
     }
 }
 
+pub struct GarmentDraft {
+    pub kind: String,
+    pub colour: [u8; 3],
+    pub name: String,
+    pub tie: String,
+    pub ears: String,
+    pub tail: f64,
+    pub front_mm: f64,
+    pub knot: String,
+    pub back: f64,
+    pub front: f64,
+    pub bib: bool,
+    pub length: f64,
+    pub width: f64,
+    pub flare_deg: f64,
+    pub status: Option<String>,
+    pub progress: Option<(f32, String)>,
+    pub started: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    pub job: Option<String>,
+    pub polled: Option<std::time::Instant>,
+}
+
+fn hex_colour(hex: &str) -> [u8; 3] {
+    let h = hex.trim_start_matches('#');
+    [0, 1, 2].map(|i| h.get(2 * i..2 * i + 2).and_then(|s| u8::from_str_radix(s, 16).ok()).unwrap_or(128))
+}
+
+impl GarmentDraft {
+    pub fn new(kind: &str) -> GarmentDraft {
+        GarmentDraft {
+            kind: kind.to_string(),
+            colour: hex_colour(gf_api::tasks::garment::default_colour(kind).unwrap_or("#808080")),
+            name: String::new(),
+            tie: "chin".into(),
+            ears: "over".into(),
+            tail: 1.0,
+            front_mm: 10.0,
+            knot: "knot".into(),
+            back: 1.0,
+            front: 1.0,
+            bib: false,
+            length: 1.0,
+            width: 1.0,
+            flare_deg: 6.0,
+            status: None,
+            progress: None,
+            started: None,
+            job: None,
+            polled: None,
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.started.is_some() || self.job.is_some()
+    }
+
+    pub fn set_kind(&mut self, kind: &str) {
+        if self.kind == kind {
+            return;
+        }
+        let own = gf_api::tasks::garment::default_colour(&self.kind).map(hex_colour);
+        if own == Some(self.colour) {
+            self.colour = hex_colour(gf_api::tasks::garment::default_colour(kind).unwrap_or("#808080"));
+        }
+        self.kind = kind.to_string();
+    }
+
+    pub fn input(&self) -> Value {
+        let mut v = json!({"kind": self.kind, "colour": format!("#{:02x}{:02x}{:02x}", self.colour[0], self.colour[1], self.colour[2])});
+        match self.kind.as_str() {
+            "headscarf" => {
+                v["tie"] = json!(self.tie);
+                v["ears"] = json!(self.ears);
+                v["tail"] = json!(self.tail);
+                v["front_mm"] = json!(self.front_mm);
+            }
+            "shawl" => {
+                v["knot"] = json!(self.knot);
+                v["back"] = json!(self.back);
+                v["front"] = json!(self.front);
+            }
+            _ => {
+                v["bib"] = json!(if self.bib { "on" } else { "off" });
+                v["length"] = json!(self.length);
+                v["width"] = json!(self.width);
+                v["flare_deg"] = json!(self.flare_deg);
+            }
+        }
+        if !self.name.trim().is_empty() {
+            v["name"] = json!(self.name.trim());
+        }
+        v
+    }
+}
+
 pub fn srgb_of(lin: [f64; 3]) -> [u8; 3] {
     lin.map(|c| gf_core::fabric::to_srgb_u8(c as f32))
 }
@@ -108,6 +203,7 @@ pub struct BodyUi {
     pub fabric_key: String,
     pub fabric_job: Option<std::sync::mpsc::Receiver<(String, Vec<StoreFabric>)>>,
     pub fabric_draft: Option<FabricDraft>,
+    pub garment_draft: Option<GarmentDraft>,
     pub key: String,
     pub pairs: Vec<Pair>,
     pub compounds: Vec<String>,
@@ -434,8 +530,101 @@ impl World {
         }
     }
 
+    pub fn garment_make_start(&mut self, project: &str) {
+        let Some(values) = self.session.as_ref().map(|_| crate::wizard::run_values(self)) else { return };
+        let Some(character) = self.settle_input() else { return };
+        let Some(d) = self.body_ui.garment_draft.as_mut() else { return };
+        if d.busy() {
+            return;
+        }
+        let input = d.input();
+        let project = project.to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let out = (|| -> Result<String, String> {
+                let ctx = crate::wizard::ctx()?;
+                let call = |name: &str, input: Value| -> Result<Value, String> {
+                    let env = gf_api::call(&ctx, name, &input);
+                    if env["ok"] == true { Ok(env["result"].clone()) } else { Err(env["error"]["message"].as_str().unwrap_or("the command failed").to_string()) }
+                };
+                let state = call("wizards.start", json!({"wizard": "make_garment", "project": project, "values": values}))?;
+                let spec = std::path::Path::new(state["dir"].as_str().unwrap_or_default()).join(gf_api::wizards::SAVED_CHARACTER).display().to_string();
+                let mut save = character;
+                save["out"] = json!(spec);
+                if let Some(o) = save.as_object_mut() {
+                    o.remove("uvs");
+                }
+                call("designer.save", save)?;
+                let state = call("wizards.step", json!({"run": state["run"], "step": "make", "input": input}))?;
+                let step = &state["steps"][0];
+                match step["job"].as_str() {
+                    Some(job) => Ok(job.to_string()),
+                    None => Err(step["error"]["message"].as_str().unwrap_or("wearable.make did not start").to_string()),
+                }
+            })();
+            let _ = tx.send(out);
+        });
+        d.status = Some(tr("garment.starting").into());
+        d.progress = None;
+        d.started = Some(rx);
+    }
+
+    pub fn garment_make_poll(&mut self) {
+        let Some(d) = self.body_ui.garment_draft.as_mut() else { return };
+        if let Some(rx) = &d.started
+            && let Ok(out) = rx.try_recv()
+        {
+            d.started = None;
+            match out {
+                Ok(job) => {
+                    d.job = Some(job);
+                    d.status = Some(tr("garment.making").into());
+                }
+                Err(e) => d.status = Some(trf("garment.failed", &[("error", &e)])),
+            }
+        }
+        let Some(job) = d.job.clone() else { return };
+        if d.polled.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(250)) {
+            return;
+        }
+        d.polled = Some(std::time::Instant::now());
+        let env = gf_api::call(&crate::wizard::ctx().unwrap_or_else(|_| gf_api::Ctx::from_env()), "jobs.status", &json!({"id": job}));
+        if env["ok"] != true {
+            d.job = None;
+            d.status = Some(trf("garment.failed", &[("error", &env["error"]["message"].as_str().unwrap_or(""))]));
+            return;
+        }
+        let record = &env["result"];
+        if let Some(p) = record.get("progress").filter(|p| p["total"].as_f64().is_some_and(|t| t > 0.0)) {
+            let done = p["done"].as_u64().unwrap_or(0);
+            let message = if p["stage"] == "garment" { tr(&format!("garment.stage.{done}")).to_string() } else { String::new() };
+            d.progress = Some(((done as f64 / p["total"].as_f64().unwrap_or(1.0)) as f32, message));
+        }
+        match record["state"].as_str() {
+            Some("done") if record["result"]["ok"] == true => {
+                let asset = record["result"]["result"]["wearable"].as_str().unwrap_or_default().to_string();
+                let name = record["result"]["result"]["name"].as_str().unwrap_or_default().to_string();
+                self.body_ui.garment_draft = None;
+                self.body_ui.wear_key.clear();
+                self.wearables_load();
+                match self.body_wear(&asset) {
+                    Ok(_) => self.note(trf("garment.made", &[("name", &name)])),
+                    Err(e) => self.body_ui.edit_error = Some(e),
+                }
+            }
+            Some("done") | Some("failed") | Some("cancelled") => {
+                d.job = None;
+                d.progress = None;
+                let message = record.pointer("/result/error/message").or(record.pointer("/error/message")).and_then(Value::as_str).unwrap_or("").to_string();
+                d.status = Some(trf("garment.failed", &[("error", &message)]));
+            }
+            _ => {}
+        }
+    }
+
     pub fn wearables_poll(&mut self) {
         self.fabric_make_poll();
+        self.garment_make_poll();
         if let Some(rx) = &self.body_ui.fabric_job
             && let Ok((store, rows)) = rx.try_recv()
         {
@@ -1010,6 +1199,91 @@ impl crate::studio::Studio<'_> {
                     }
                 }));
             }
+            let mut make_garment = false;
+            if ui.button(tr("garment.open")).on_hover_text(tr("garment.open_tip")).clicked() && ui_state.garment_draft.is_none() {
+                ui_state.garment_draft = Some(GarmentDraft::new("headscarf"));
+            }
+            if let Some(d) = ui_state.garment_draft.as_mut() {
+                let mut open = true;
+                egui::Window::new(tr("garment.title")).id(egui::Id::new("garment_dialog")).collapsible(false).resizable(false).open(&mut open).show(ui.ctx(), |ui| {
+                    ui.add_enabled_ui(!d.busy(), |ui| {
+                        egui::Grid::new("garment_fields").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                            let kind_label = |k: &str| tr(&format!("garment.kind.{k}")).to_string();
+                            ui.label(tr("garment.kind")).on_hover_text(tr("garment.kind_tip"));
+                            let mut kind = d.kind.clone();
+                            egui::ComboBox::from_id_salt("garment_kind").selected_text(kind_label(&kind)).show_ui(ui, |ui| {
+                                for k in gf_api::tasks::garment::KINDS {
+                                    ui.selectable_value(&mut kind, k.to_string(), kind_label(k));
+                                }
+                            });
+                            d.set_kind(&kind);
+                            ui.end_row();
+                            let choice = |ui: &mut egui::Ui, id: &str, value: &mut String, options: &[&str]| {
+                                ui.label(tr(&format!("garment.{id}"))).on_hover_text(tr(&format!("garment.{id}_tip")));
+                                egui::ComboBox::from_id_salt(("garment", id)).selected_text(tr(&format!("garment.{id}.{value}"))).show_ui(ui, |ui| {
+                                    for o in options {
+                                        ui.selectable_value(value, o.to_string(), tr(&format!("garment.{id}.{o}")));
+                                    }
+                                });
+                                ui.end_row();
+                            };
+                            let number = |ui: &mut egui::Ui, id: &str, value: &mut f64, lo: f64, hi: f64, speed: f64| {
+                                ui.label(tr(&format!("garment.{id}"))).on_hover_text(tr(&format!("garment.{id}_tip")));
+                                ui.add(egui::DragValue::new(value).range(lo..=hi).speed(speed).max_decimals(2));
+                                ui.end_row();
+                            };
+                            match d.kind.as_str() {
+                                "headscarf" => {
+                                    choice(ui, "tie", &mut d.tie, &["chin", "nape"]);
+                                    choice(ui, "ears", &mut d.ears, &["over", "behind"]);
+                                    number(ui, "tail", &mut d.tail, 0.0, 2.5, 0.01);
+                                    number(ui, "front_mm", &mut d.front_mm, 0.0, 40.0, 0.5);
+                                }
+                                "shawl" => {
+                                    choice(ui, "knot", &mut d.knot, &["knot", "cross"]);
+                                    number(ui, "back", &mut d.back, 0.3, 2.0, 0.01);
+                                    number(ui, "front", &mut d.front, 0.2, 2.5, 0.01);
+                                }
+                                _ => {
+                                    ui.label(tr("garment.bib")).on_hover_text(tr("garment.bib_tip"));
+                                    ui.checkbox(&mut d.bib, "");
+                                    ui.end_row();
+                                    number(ui, "length", &mut d.length, 0.3, 1.6, 0.01);
+                                    number(ui, "width", &mut d.width, 0.4, 2.0, 0.01);
+                                    number(ui, "flare_deg", &mut d.flare_deg, 0.0, 25.0, 0.2);
+                                }
+                            }
+                            ui.label(tr("garment.colour"));
+                            ui.color_edit_button_srgb(&mut d.colour);
+                            ui.end_row();
+                            ui.label(tr("garment.name"));
+                            ui.add(egui::TextEdit::singleline(&mut d.name).hint_text(tr(&format!("garment.kind.{}", d.kind))));
+                            ui.end_row();
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(!d.busy(), egui::Button::new(tr("garment.make"))).on_hover_text(tr("garment.make_tip")).clicked() {
+                            make_garment = true;
+                        }
+                        if d.busy() {
+                            ui.spinner();
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                        }
+                    });
+                    if let Some((f, message)) = &d.progress {
+                        ui.add(egui::ProgressBar::new(*f).show_percentage());
+                        if !message.is_empty() {
+                            ui.label(egui::RichText::new(message).weak().small());
+                        }
+                    }
+                    if let Some(s) = &d.status {
+                        ui.label(s);
+                    }
+                });
+                if !open && !d.busy() {
+                    ui_state.garment_draft = None;
+                }
+            }
             let mut make_fabric = false;
             if let Some(d) = ui_state.fabric_draft.as_mut() {
                 let mut open = true;
@@ -1288,6 +1562,10 @@ impl crate::studio::Studio<'_> {
             }
             if make_fabric {
                 self.world.fabric_make_start();
+            }
+            if make_garment {
+                let slot = self.world.project.slot();
+                self.world.garment_make_start(&slot);
             }
             if let Some((asset, hide)) = wear_commit {
                 let worn_now = worn.iter().any(|w| w.0 == asset);

@@ -21,6 +21,11 @@ pub const KINDS: [&str; 3] = ["headscarf", "shawl", "apron"];
 const AVOID_BONES: &[&str] = &["lowerarm", "hand", "thumb", "index", "middle", "ring", "pinky"];
 const PUSH_OUT_M: f64 = 0.002;
 pub const INSIDE_LIMIT_M: f64 = 0.001;
+const STAGES: u64 = 4;
+
+pub fn default_colour(kind: &str) -> Option<&'static str> {
+    SPECS.iter().find(|k| k.name == kind).map(|k| k.colour)
+}
 
 pub fn refuse_inside(cloth: &cloth::Cloth, figure: &figure::Figure) -> Result<(), String> {
     let (count, deepest) = cloth.inside_body(figure, INSIDE_LIMIT_M);
@@ -49,13 +54,12 @@ struct Kind {
     pattern: fabric::Pattern,
     z_depth: f64,
     hide_reach_m: f64,
-    category: &'static str,
 }
 
 const SPECS: [Kind; 3] = [
-    Kind { name: "headscarf", keys: HEADSCARF_KEYS, ease_mm: 8.0, spacing_mm: 9.0, tile_mm: 110.0, colour: "#7a2430", pattern: fabric::Pattern::Print, z_depth: 60.0, hide_reach_m: 0.03, category: "hat" },
-    Kind { name: "shawl", keys: SHAWL_KEYS, ease_mm: 10.0, spacing_mm: 13.0, tile_mm: 80.0, colour: "#5b4a3c", pattern: fabric::Pattern::Knit, z_depth: 70.0, hide_reach_m: 0.04, category: "top" },
-    Kind { name: "apron", keys: APRON_KEYS, ease_mm: 6.0, spacing_mm: 16.0, tile_mm: 120.0, colour: "#c9c2ae", pattern: fabric::Pattern::Twill, z_depth: 65.0, hide_reach_m: 0.03, category: "accessory" },
+    Kind { name: "headscarf", keys: HEADSCARF_KEYS, ease_mm: 8.0, spacing_mm: 9.0, tile_mm: 110.0, colour: "#7a2430", pattern: fabric::Pattern::Print, z_depth: 60.0, hide_reach_m: 0.03 },
+    Kind { name: "shawl", keys: SHAWL_KEYS, ease_mm: 10.0, spacing_mm: 13.0, tile_mm: 80.0, colour: "#5b4a3c", pattern: fabric::Pattern::Knit, z_depth: 70.0, hide_reach_m: 0.04 },
+    Kind { name: "apron", keys: APRON_KEYS, ease_mm: 6.0, spacing_mm: 16.0, tile_mm: 120.0, colour: "#c9c2ae", pattern: fabric::Pattern::Twill, z_depth: 65.0, hide_reach_m: 0.03 },
 ];
 
 fn choice<'a>(opts: &'a Options, key: &str, options: &[&'a str], default: &'a str) -> Result<&'a str, String> {
@@ -93,9 +97,11 @@ pub fn run(opts: &Options) -> Result<Value, String> {
     parameters.insert("ease_mm".into(), format!("{}", ease * 1000.0));
     parameters.insert("spacing_mm".into(), format!("{}", spacing * 1000.0));
     parameters.insert("colour".into(), opts.get("colour").cloned().unwrap_or_else(|| kind.colour.into()));
+    crate::jobs::progress("garment", 0, STAGES, "evaluating the character");
     let loaded = std::time::Instant::now();
     let mut figure = figure::load(&store, &spec, source.as_ref())?;
     let load_ms = loaded.elapsed().as_millis();
+    crate::jobs::progress("garment", 1, STAGES, "shaping the cloth on the body");
     let built = std::time::Instant::now();
     let (cloth, shape) = match kind.name {
         "headscarf" => {
@@ -138,7 +144,9 @@ pub fn run(opts: &Options) -> Result<Value, String> {
         lifted += piece.lift_faces(&figure);
     }
     figure.leave_out(&[]);
-    let pushed = cloth.push_out(&figure, PUSH_OUT_M);    refuse_inside(&cloth, &figure)?;
+    crate::jobs::progress("garment", 2, STAGES, "keeping the cloth out of the body");
+    let pushed = cloth.push_out(&figure, PUSH_OUT_M);
+    refuse_inside(&cloth, &figure)?;
     let (inside, deepest, close) = cloth.inside(&figure, 0.0);
     let faces_through = cloth.faces_through(&figure);
     let (quads, faces) = cloth.faces();
@@ -179,6 +187,7 @@ pub fn run(opts: &Options) -> Result<Value, String> {
     bind.insert("frame".into(), "canonical".into());
     bind.insert("hide-under".into(), "on".into());
     bind.insert("double-sided".into(), "on".into());
+    crate::jobs::progress("garment", 3, STAGES, "binding it to the body");
     let bound_at = std::time::Instant::now();
     let made = super::wearable::Made {
         levels: Vec::new(),
@@ -191,11 +200,9 @@ pub fn run(opts: &Options) -> Result<Value, String> {
     };
     let bound = super::wearable::bind_made(&bind, made)?;
     let bind_ms = bound_at.elapsed().as_millis();
-    if let Some(r) = bound["wearable"].as_str() {
-        let _ = store.keep_category(r, kind.category);
-    }
+    crate::jobs::progress("garment", STAGES, STAGES, "stored");
     let pieces: Vec<Value> = cloth.pieces.iter().map(|p| json!({"name": p.name, "vertices": p.positions.len(), "faces": p.faces.len(), "uv_flipped_faces": p.uv_flips()})).collect();
-    Ok(json!({"ok": true, "command": "wearable make", "wearable": bound["wearable"], "name": name, "kind": kind.name, "category": kind.category,
+    Ok(json!({"ok": true, "command": "wearable make", "wearable": bound["wearable"], "name": name, "kind": kind.name, "category": gf_io::wearable_store::made_category(kind.name),
               "vertices": cloth.vertices(), "faces": faces, "quads": quads, "quad_share": (quads as f64 / faces.max(1) as f64 * 1000.0).round() / 1000.0, "pieces": pieces,
               "inside_body": {"vertices": inside, "deepest_mm": (deepest * 1e4).round() / 10.0, "closer_than_ease": close, "faces_through": faces_through, "vertices_lifted_for_faces": lifted, "vertices_pushed_out": pushed,
                               "meaning": "on the character it was made on, after the cloth was finished: vertices is the garment vertices on the inner side of the body and head surface (the nearest point's side, by its interpolated normal) and deepest_mm the deepest of them; closer_than_ease counts vertices nearer the surface than their own ease less 1 mm (a knot's ease is half the garment's, so knots are counted against that, not left out); faces_through counts faces whose centre or an edge's middle lies inside; vertices_lifted_for_faces were lifted along the body's normal because their face dipped under 60 % of its ease; vertices_pushed_out were nearer than 2 mm (or inside) and were pushed out to 2 mm. A garment with any vertex more than 1 mm inside after that (by the nearest side and by ray parity) is refused, not stored"},

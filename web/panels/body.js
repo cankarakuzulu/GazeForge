@@ -84,9 +84,146 @@ function mount(root, api) {
   const groomInputs = new Map();
   const groomOn = el('input', { type: 'checkbox', 'data-body': 'groom', title: tr('body.groom_on_tip') });
   const groomBox = el('div', { class: 'gf-body-groom' });
+  const GARMENT_COLOURS = { headscarf: '#7a2430', shawl: '#5b4a3c', apron: '#c9c2ae' };
+  const garment = { kind: 'headscarf', colour: GARMENT_COLOURS.headscarf, name: '', tie: 'chin', ears: 'over', tail: 1, front_mm: 10, knot: 'knot', back: 1, front: 1, bib: false, length: 1, width: 1, flare_deg: 6, busy: false };
+  const garmentOpen = el('button', { type: 'button', 'data-body': 'garment-open', text: tr('garment.open'), title: tr('garment.open_tip') });
+  const garmentBox = el('div', { class: 'gf-fabric-form', 'data-body': 'garment-form', role: 'group', 'aria-label': tr('garment.title') });
+  garmentBox.hidden = true;
+  garmentOpen.addEventListener('click', () => { garmentBox.hidden = !garmentBox.hidden; if (!garmentBox.hidden) buildGarment(); });
+
+  function garmentInput() {
+    const g = garment;
+    const input = { kind: g.kind, colour: g.colour };
+    if (g.kind === 'headscarf') Object.assign(input, { tie: g.tie, ears: g.ears, tail: Number(g.tail), front_mm: Number(g.front_mm) });
+    else if (g.kind === 'shawl') Object.assign(input, { knot: g.knot, back: Number(g.back), front: Number(g.front) });
+    else Object.assign(input, { bib: g.bib ? 'on' : 'off', length: Number(g.length), width: Number(g.width), flare_deg: Number(g.flare_deg) });
+    if (String(g.name).trim()) input.name = String(g.name).trim();
+    return input;
+  }
+
+  function buildGarment(status) {
+    const g = garment;
+    const row = (label, input, tip) => el('label', { title: tip || '' }, [el('span', { text: label }), input]);
+    const pick = (key, values, label) => {
+      const s = el('select', { 'data-garment-field': key });
+      s.replaceChildren(...values.map((v) => el('option', { value: v, text: label(v) })));
+      s.value = g[key];
+      s.disabled = g.busy;
+      s.addEventListener('change', () => {
+        if (key === 'kind' && g.colour === GARMENT_COLOURS[g.kind]) g.colour = GARMENT_COLOURS[s.value];
+        g[key] = s.value;
+        if (key === 'kind') buildGarment();
+      });
+      return s;
+    };
+    const num = (key, min, max, step) => {
+      const i = el('input', { type: 'number', min: String(min), max: String(max), step: String(step), class: 'gf-wear-layer', 'data-garment-field': key });
+      i.value = String(g[key]);
+      i.disabled = g.busy;
+      i.addEventListener('change', () => {
+        const v = Number(i.value);
+        if (i.value.trim() !== '' && Number.isFinite(v) && v >= min && v <= max) g[key] = v;
+        else i.value = String(g[key]);
+      });
+      return i;
+    };
+    const fields = [row(tr('garment.kind'), pick('kind', ['headscarf', 'shawl', 'apron'], (v) => tr(`garment.kind.${v}`)), tr('garment.kind_tip'))];
+    if (g.kind === 'headscarf') {
+      fields.push(row(tr('garment.tie'), pick('tie', ['chin', 'nape'], (v) => tr(`garment.tie.${v}`)), tr('garment.tie_tip')),
+        row(tr('garment.ears'), pick('ears', ['over', 'behind'], (v) => tr(`garment.ears.${v}`)), tr('garment.ears_tip')),
+        row(tr('garment.tail'), num('tail', 0, 2.5, 0.05), tr('garment.tail_tip')),
+        row(tr('garment.front_mm'), num('front_mm', 0, 40, 1), tr('garment.front_mm_tip')));
+    } else if (g.kind === 'shawl') {
+      fields.push(row(tr('garment.knot'), pick('knot', ['knot', 'cross'], (v) => tr(`garment.knot.${v}`)), tr('garment.knot_tip')),
+        row(tr('garment.back'), num('back', 0.3, 2, 0.05), tr('garment.back_tip')),
+        row(tr('garment.front'), num('front', 0.2, 2.5, 0.05), tr('garment.front_tip')));
+    } else {
+      const bib = el('input', { type: 'checkbox', 'data-garment-field': 'bib' });
+      bib.checked = g.bib;
+      bib.disabled = g.busy;
+      bib.addEventListener('change', () => { g.bib = bib.checked; });
+      fields.push(row(tr('garment.bib'), bib, tr('garment.bib_tip')),
+        row(tr('garment.length'), num('length', 0.3, 1.6, 0.05), tr('garment.length_tip')),
+        row(tr('garment.width'), num('width', 0.4, 2, 0.05), tr('garment.width_tip')),
+        row(tr('garment.flare_deg'), num('flare_deg', 0, 25, 1), tr('garment.flare_deg_tip')));
+    }
+    const colour = el('input', { type: 'color', 'data-garment-field': 'colour' });
+    colour.value = g.colour;
+    colour.disabled = g.busy;
+    colour.addEventListener('change', () => { g.colour = colour.value; });
+    const name = el('input', { type: 'text', 'data-garment-field': 'name', placeholder: tr(`garment.kind.${g.kind}`) });
+    name.value = g.name;
+    name.disabled = g.busy;
+    name.addEventListener('input', () => { g.name = name.value; });
+    fields.push(row(tr('garment.colour'), colour), row(tr('garment.name'), name));
+    const go = el('button', { type: 'button', 'data-garment-make': '1', text: tr('garment.make'), title: tr('garment.make_tip') });
+    go.disabled = g.busy;
+    go.addEventListener('click', () => makeGarment());
+    const bar = el('div', { class: 'wz-progress', 'data-garment-progress': '1' }, [el('div', { class: 'bar busy' }, [el('i')]), el('span', { class: 'msg' })]);
+    bar.hidden = !g.busy;
+    const note = el('div', { class: 'gf-body-note', role: 'status', 'data-garment-status': '1' });
+    if (status) note.textContent = status;
+    garmentBox.replaceChildren(el('div', { class: 'gf-body-head', text: tr('garment.title') }), el('div', { class: 'gf-wear-controls' }, fields), el('div', { class: 'gf-wear-controls' }, [go]), bar, note);
+  }
+
+  function garmentProgress(p, text) {
+    const bar = garmentBox.querySelector('[data-garment-progress]');
+    const note = garmentBox.querySelector('[data-garment-status]');
+    if (bar) {
+      const counted = p && p.total > 0;
+      bar.hidden = false;
+      bar.firstChild.classList.toggle('busy', !counted);
+      bar.firstChild.firstChild.style.width = counted ? `${Math.round((100 * p.done) / p.total)}%` : '';
+      bar.lastChild.textContent = p && p.stage === 'garment' ? tr(`garment.stage.${p.done}`) : '';
+    }
+    if (note && text) note.textContent = text;
+  }
+
+  async function makeGarment() {
+    if (garment.busy) return;
+    const input = garmentInput();
+    garment.busy = true;
+    buildGarment(tr('garment.starting'));
+    try {
+      const c = api.character();
+      const values = { store: c.store, pack: c.pack, catalog: c.catalog, game: c.game };
+      if (api.option('macro')) values.macro = api.option('macro');
+      const run = await api.call('wizards.start', { wizard: 'make_garment', project: api.project ? api.project() : 'untitled', values });
+      const save = { ...c, out: `${run.dir}/character.gfchar.json` };
+      delete save.eyes;
+      await api.call('designer.save', save);
+      const state = await api.call('wizards.step', { run: run.run, step: 'make', input });
+      const step = state.steps[0];
+      if (!step.job) throw new Error(step.error && step.error.message ? step.error.message : 'wearable.make did not start');
+      garmentProgress(null, tr('garment.making'));
+      let j;
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 400));
+        j = await api.call('jobs.status', { id: step.job });
+        garmentProgress(j.progress || null);
+        if (['done', 'failed', 'cancelled'].includes(j.state)) break;
+      }
+      if (j.state !== 'done' || !j.result || j.result.ok !== true) {
+        const e = (j.result && j.result.error && j.result.error.message) || (j.error && j.error.message) || j.error || j.state;
+        throw new Error(String(e));
+      }
+      const made = j.result.result;
+      const listed = await api.call('wearable.list', { store: c.store });
+      storeWear = (listed && listed.wearables) || storeWear;
+      categories = (listed && listed.categories) || categories;
+      garment.busy = false;
+      garmentBox.hidden = true;
+      const b = api.body.get();
+      if (b) apply(withWear(b, (list) => (list.some((x) => x.asset === made.wearable) ? list : [...list, { asset: made.wearable, hide_body: true }])), tr('body.wear_add_line', { name: wearName(made.wearable) }));
+      if (api.toast) api.toast(tr('garment.made', { name: made.name }));
+    } catch (e) {
+      garment.busy = false;
+      buildGarment(tr('garment.failed', { error: e && e.message ? e.message : e }));
+    }
+  }
   const content = el('div', {}, [
     genitalsRow,
-    el('div', { class: 'gf-body-head', text: tr('body.wearables') }), wearList, wearFind, wearAdd,
+    el('div', { class: 'gf-body-head', text: tr('body.wearables') }), wearList, wearFind, wearAdd, garmentOpen, garmentBox,
     el('div', { class: 'gf-body-head', text: tr('body.groom') }), el('label', { class: 'gf-stitch-row' }, [groomOn, el('span', { text: tr('body.groom_on') })]), groomBox,
     el('div', { class: 'gf-body-head', text: tr('body.compounds') }), compoundBox,
     el('div', { class: 'gf-body-head', text: tr('body.regional') }), filter, familyBox, reset,
