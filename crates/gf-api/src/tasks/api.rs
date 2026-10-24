@@ -120,6 +120,8 @@ const NUMBERS: &[&str] = &[
     "length",
     "width",
     "flare-deg",
+    "width-mm",
+    "hip",
 ];
 
 const ANY: &[&str] = &["macro-base", "sliders", "floor"];
@@ -151,6 +153,7 @@ const ENUMS: &[(&str, &[&str])] = &[
     ("ears", &["over", "behind"]),
     ("knot", &["knot", "cross"]),
     ("bib", &["on", "off"]),
+    ("route", &["left", "right", "both", "belt"]),
 ];
 
 const TEXT: &[(&str, &str)] = &[
@@ -234,7 +237,7 @@ const TEXT: &[(&str, &str)] = &[
     ("rounds", "most flip rounds"),
     ("levels", "all: the levels of detail are improved too and the new base names the new levels; finest: the old levels are kept"),
     ("quads", "on: write clean triangle pairs as quads (planar, convex, not across a seam), paired on the base's rest shape"),
-    ("kind", "the garment to make: headscarf, shawl or apron"),
+    ("kind", "the garment to make: headscarf, shawl, apron or strap"),
     ("ease-mm", "how far the cloth stays off the body, in mm (defaults: headscarf 8, room for a hair cap; shawl 10, thick knit; apron 6; 2 to 40)"),
     ("spacing-mm", "the cloth's edge length, in mm, which sets its vertex count (defaults: headscarf 9, shawl 13, apron 16; 4 to 40)"),
     ("tile-mm", "how much cloth one repeat of the fabric texture covers, in mm (defaults: headscarf 110, shawl 80, apron 120)"),
@@ -251,6 +254,9 @@ const TEXT: &[(&str, &str)] = &[
     ("width", "apron: the panel's width as a share of hip to hip (default 1, 0.4 to 2)"),
     ("flare-deg", "apron: how much the panel widens towards the hem, in degrees each side (default 6, 0 to 25)"),
     ("bib", "apron: on adds a bib pulled up over the chest with a strap round the back of the neck (default off)"),
+    ("route", "strap: left (over the left shoulder, across the chest to the right hip; the default), right (mirrored), both (the two crossed over the chest) or belt (round the waist half way between pelvis and spine_01)"),
+    ("width-mm", "strap: the band's width in mm (default 30, 10 to 80)"),
+    ("hip", "strap: where a shoulder strap meets the far hip, as a share of the way from spine_01 down to pelvis (default 1, 0.5 to 1.6)"),
 ];
 
 fn field(key: &str) -> String {
@@ -550,6 +556,19 @@ mod tests {
             topology_inspect_input(),
             make_input(),
         ]
+    }
+
+    #[test]
+    fn garment_options_validate_as_the_clients_send_them_and_each_is_described() {
+        use crate::tasks::garment::{APRON_KEYS, HEADSCARF_KEYS, SHAWL_KEYS, STRAP_KEYS};
+        let payload = json!({"store": "s", "spec": "c", "macro": "m", "base": "b", "kind": "strap", "name": "n", "colour": "#5a3a22",
+                             "tie": "chin", "ears": "over", "tail": 1, "front_mm": 10, "back": 1, "front": 1, "knot": "cross", "length": 1, "width": 1,
+                             "flare_deg": 6, "bib": "off", "route": "both", "width_mm": 30, "hip": 1.3, "ease_mm": 5, "spacing_mm": 8, "tile_mm": 60});
+        let errors = crate::schema::validate(&make_input(), &payload);
+        assert!(errors.is_empty(), "{errors:?}");
+        for key in [HEADSCARF_KEYS, SHAWL_KEYS, APRON_KEYS, STRAP_KEYS].concat() {
+            assert!(TEXT.iter().any(|(k, _)| *k == key), "{key} has no description");
+        }
     }
 
     #[test]
