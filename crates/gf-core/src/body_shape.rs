@@ -358,9 +358,26 @@ pub fn shape(base: &[Point], terms: &[(f64, &SparseTarget)]) -> Result<Vec<Point
     crate::character::evaluate_dense(base, terms, &[])
 }
 
+pub fn sole_rise(shaped: &[Point], reference: &[Point]) -> f64 {
+    let low = |p: &[Point]| p.iter().map(|q| q[2]).fold(f64::INFINITY, f64::min);
+    if shaped.is_empty() || reference.is_empty() {
+        return 0.0;
+    }
+    low(shaped) - low(reference)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sole_rise_is_how_far_the_lowest_point_moved_up() {
+        let reference = [[0.0, 0.0, 0.02], [0.1, 0.0, 0.0], [0.0, 0.1, 1.7]];
+        let raised = [[0.0, 0.0, 0.14], [0.1, 0.0, 0.116], [0.0, 0.1, 1.5]];
+        assert!((sole_rise(&raised, &reference) - 0.116).abs() < 1e-12);
+        assert_eq!(sole_rise(&reference, &reference), 0.0);
+        assert_eq!(sole_rise(&[], &reference), 0.0);
+    }
 
     #[test]
     fn the_similarity_inverts_exactly_and_matches_its_linear_form_to_first_order() {

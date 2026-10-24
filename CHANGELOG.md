@@ -499,6 +499,13 @@ open, with its last measurement, rather than left out.
 
 ### Fixed
 
+- **A body with shorter legs floated above the ground.** The character is placed in the world by the macros, which
+  know the height slider but not the body's own regional targets and compounds; shortening the legs (`leg_length`
+  -1) lifted the feet. The body is now shaped once more with the macros alone, and the whole character (body and
+  head together, so the neck seam is unchanged) is lowered by how far the regional targets raised its lowest point
+  (`body.grounded_mm` in the shaping report). Measured on an exported character with `leg_length` -1: lowest point
+  +115.8 mm before, -18.2 mm after (the same as the character without compounds); a spec without regional targets
+  reports 0.0 mm and is placed exactly as before.
 - **Strand eyebrows and eyelashes came out shredded.** Worn as clothes, every vertex of a strand item within 2 mm of
   the skin was pushed out along the nearest skin normal while the half of each hair's ring facing inward was skipped,
   tearing every hair into a spiky sheet (measured on one character, `wearable fit`: 1,212 of 1,212 eyebrow hairs and
