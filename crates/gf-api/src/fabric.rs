@@ -179,6 +179,7 @@ pub struct Look {
     pub double_sided: bool,
     pub mean_srgb: Option<[f32; 3]>,
     pub report: Value,
+    pub repeat: bool,
 }
 
 type Looks = Mutex<Vec<(String, Arc<Look>)>>;
@@ -285,6 +286,7 @@ fn make_look(store: &Store, item: &Wearable, material: Option<&WearMaterial>, ma
         double_sided: item.manifest.double_sided,
         mean_srgb: None,
         report: Value::Null,
+        repeat: item.manifest.fabric.is_some(),
     };
     let Some(m) = material else {
         let d = diffuse.map(|d| fit(d, max));
@@ -311,14 +313,25 @@ fn make_look(store: &Store, item: &Wearable, material: Option<&WearMaterial>, ma
         report["flat"] = json!("the garment has no UVs: it takes the fabric's (or its texture's) mean colour times the tint, in one colour");
         return Ok(Look { width: 4, height: 4, albedo: Some(px.repeat(16)), mean_srgb: Some([px[0], px[1], px[2]].map(|x| x as f32 / 255.0)), report, ..base });
     }
-    let uv_per_m = density.map_or(1.0, |d| d.per_m);
+    let tiling = item.manifest.fabric.as_ref().map(|f| f.uv_per_m);
+    let uv_per_m = tiling.or(density.map(|d| d.per_m)).unwrap_or(1.0);
     let mode = |s: &str| if s == "multiply" { fb::Mode::Multiply } else { fb::Mode::Replace };
     let tile = fabric.as_ref().map(|(f, l)| {
-        let scale = f.scale.unwrap_or(l.manifest.repeats_per_m);
-        (scale, scale / uv_per_m, l)
+        let asked = f.scale.unwrap_or(l.manifest.repeats_per_m);
+        match tiling {
+            Some(_) => {
+                let k = (asked / uv_per_m).round().max(1.0);
+                (k * uv_per_m, k, l)
+            }
+            None => (asked, asked / uv_per_m, l),
+        }
     });
+    if let (Some(per_m), Some((scale, k, _))) = (tiling, &tile) {
+        report["tiling"] = json!({"uv_per_m": per_m, "repeats_per_uv": k, "repeats_per_m": scale,
+                                  "meaning": "a garment made with tiling UVs repeats its texture: the fabric is baked a whole number of times per UV unit, at the repeats per metre nearest the asked ones, so the texture still tiles without a seam"});
+    }
     let size = fb::bake_size(diffuse.as_ref().map(|d| d.0.max(d.1)), tile.as_ref().map(|(_, k, l)| (l.manifest.size, *k)), max);
-    let map = match (&tile, item.uv_islands()) {
+    let map = match (&tile, item.uv_islands().filter(|_| tiling.is_none())) {
         (Some((scale, k, _)), Some((corners, isl))) => {
             let per_tri: Vec<f32> = isl.of_triangle.iter().map(|&i| isl.per_m[i as usize]).map(|d| if d > 0.0 { (scale / d) as f32 } else { *k as f32 }).collect();
             let mut spread: Vec<f64> = isl.per_m.iter().copied().filter(|d| *d > 0.0).collect();
@@ -394,6 +407,7 @@ pub fn gltf_material(name: &str, l: &Look) -> Result<gf_io::gltf::Material, Stri
         alpha_cutoff: l.alpha_cutoff,
         double_sided: l.double_sided,
         extension: None,
+        repeat: l.repeat,
     })
 }
 
@@ -409,7 +423,8 @@ pub fn texture_output() -> Value {
     shape(json!({"key": {"type": "string", "description": "changes when the look changes"}, "width": {"type": "integer"}, "height": {"type": "integer"},
                  "albedo_rgba_u8_b64": {"type": ["string", "null"], "description": "the base colour texture as export-glb writes it (sRGB RGBA), at most max_size; null when the item has none and no override"},
                  "colour": {"type": ["array", "null"], "description": "its mean colour (sRGB), for a mesh drawn without UVs"},
-                 "roughness": {"type": "number"}, "alpha_cutoff": {"type": ["number", "null"]}, "double_sided": {"type": "boolean"}, "report": {"type": "object"}}))
+                 "roughness": {"type": "number"}, "alpha_cutoff": {"type": ["number", "null"]}, "double_sided": {"type": "boolean"},
+                 "repeat": {"type": "boolean", "description": "true: the texture tiles (a garment made by wearable.make, whose UVs run past 0..1): sample it with wrap repeat on both axes"}, "report": {"type": "object"}}))
 }
 
 pub fn texture(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
@@ -430,7 +445,7 @@ pub fn texture(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     let l = look(&store, asset, &item, material.as_ref(), max).map_err(ApiError::invalid)?;
     Ok(json!({"key": l.key, "width": l.width, "height": l.height, "albedo_rgba_u8_b64": l.albedo.as_ref().map(|a| crate::designer::base64(a)),
               "colour": l.mean_srgb, "roughness": if l.orm.is_some() { material.as_ref().and_then(|m| m.roughness).map_or(WEARABLE_ROUGHNESS, |r| r as f32) } else { l.roughness },
-              "alpha_cutoff": l.alpha_cutoff, "double_sided": l.double_sided, "report": l.report}))
+              "alpha_cutoff": l.alpha_cutoff, "double_sided": l.double_sided, "repeat": l.repeat, "report": l.report}))
 }
 
 #[cfg(test)]
