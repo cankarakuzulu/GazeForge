@@ -69,6 +69,7 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
               (the spring-bone chains simulated offline against the clip; export-glb takes the same --bake options)
   export-glb  --store DIR --spec FILE --out FILE.glb [--macro MACRO_JSON] [--morphs ID,ID|@FILE.json] [--sparse auto|always|never]
               [--lod-screen 0.25,0.1] [--wear-texture-max 2048] [the options of the spec's placement, e.g. --eyes EYES.json]
+              [--eye-pairs default|none|NAME+NAME[+NAME],... (seated eye rigs: morph groups whose sum is kept out of the eyes)]
   gates shell --dense DIR --before base|shape:NAME|FILE.npy --after base|shape:NAME|FILE.npy [--fold-tolerance 10]
               [--inner-tolerance 15] [--rough-mm 0.02] [--rough-rel 0.05] [--rough-tolerance 200]
   gates game  --dense DIR --base DIR --face base|shape:NAME|FILE.npy --obj GAME.obj [--gates triq,uv,census,seams]

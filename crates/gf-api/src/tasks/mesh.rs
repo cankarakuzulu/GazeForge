@@ -32,6 +32,7 @@ pub const PATH_KEYS: &[&str] = &["dense", "base", "start", "delta", "steps", "pl
 pub const GLB_KEYS: &[&str] = &[
     "store",
     "spec",
+    "eye-pairs",
     "macro",
     "out",
     "morphs",
@@ -812,6 +813,31 @@ fn uv_slip(neutral: &[[Uv; 3]], moved: &[[Uv; 3]]) -> Value {
            "max_texels_2048": d.last().copied().unwrap_or(0.0) * 2048.0})
 }
 
+fn eye_pairs(given: &str, names: &[String]) -> Result<Vec<Vec<usize>>, String> {
+    match given {
+        "default" => Ok(ch::default_eye_groups(names)),
+        "none" => Ok(Vec::new()),
+        list => list
+            .split(',')
+            .map(|group| {
+                let members: Vec<&str> = group.trim().split('+').collect();
+                if members.len() < 2 {
+                    return Err(format!("--eye-pairs takes default, none or NAME+NAME[+NAME],...; got {group}"));
+                }
+                let mut ids = Vec::new();
+                for n in members {
+                    let k = names.iter().position(|m| m == n.trim()).ok_or_else(|| format!("--eye-pairs names {n}, which is not one of the exported morphs"))?;
+                    if ids.contains(&k) {
+                        return Err(format!("--eye-pairs names {n} twice in {group}"));
+                    }
+                    ids.push(k);
+                }
+                Ok(ids)
+            })
+            .collect(),
+    }
+}
+
 fn neck_loop(triangles: &[[u32; 3]], game: &[Point]) -> Result<Vec<u32>, String> {
     let loops = gf_core::rig::boundary_loops(triangles);
     let mean_up = |l: &Vec<u32>| l.iter().map(|&v| game[v as usize][2]).sum::<f64>() / l.len() as f64;
@@ -1491,17 +1517,57 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
     let mut morph_games = Vec::new();
     let mut slips = Vec::new();
     let mut morph_lids = Vec::new();
+    let mut folded: std::collections::BTreeMap<usize, Vec<Point>> = std::collections::BTreeMap::new();
+    let mut pair_report = Value::Null;
+    let pair_spec = opts.get("eye-pairs").map(String::as_str).unwrap_or("default");
+    match moved_eyes.as_ref().and_then(|eyes| ch::lid_settings(&spec, eyes).map(|s| (eyes, s))) {
+        Some((eyes, settings)) => {
+            let pairs = eye_pairs(pair_spec, &names)?;
+            if !pairs.is_empty() {
+                let started = std::time::Instant::now();
+                let mut involved: Vec<usize> = pairs.iter().flatten().copied().collect();
+                involved.sort_unstable();
+                involved.dedup();
+                let mut states = Vec::with_capacity(involved.len());
+                for &k in &involved {
+                    let mut s = neutral_dense.clone();
+                    load(&ids[k])?.add_scaled(1.0, &mut s);
+                    ch::clear_lids(&spec, &mut s, &dense.triangles, eyes);
+                    states.push(s);
+                }
+                let local = |k: usize| involved.iter().position(|&x| x == k).expect("involved");
+                let local_groups: Vec<Vec<usize>> = pairs.iter().map(|g| g.iter().map(|&k| local(k)).collect()).collect();
+                let rows = ch::fold_groups(&neutral_dense, &mut states, &local_groups, &dense.triangles, eyes, &settings);
+                pair_report = json!({"pairs": pairs.iter().zip(&rows).map(|(g, r)| json!({"group": g.iter().map(|&k| names[k].clone()).collect::<Vec<_>>(), "inside_before": r.inside_before,
+                                         "deepest_before_mm": r.deepest_before_mm, "inside_after": r.inside_after, "deepest_after_mm": r.deepest_after_mm,
+                                         "folded_vertices": r.folded_vertices, "rounds": r.rounds})).collect::<Vec<_>>(),
+                                     "seconds": started.elapsed().as_secs_f64(),
+                                     "method": "each group's shapes (pairs, and the smile's three) are cleared alone, summed on the neutral, and the sum cleared; an equal share of that correction is folded into each shape (the largest where a vertex is corrected by several groups), up to 4 rounds, so each shape stays out of the eyes and so does the group; inside counts are dense vertices more than 1 um inside an eye"});
+                for (k, s) in involved.into_iter().zip(states) {
+                    folded.insert(k, s);
+                }
+            }
+        }
+        None if pair_spec != "default" && pair_spec != "none" => return Err("--eye-pairs needs a character whose eye rig is seated (its lids are cleared per state)".into()),
+        None => {}
+    }
     for (k, id) in ids.iter().enumerate() {
         crate::jobs::progress("place", k as u64 + 1, ids.len() as u64 + 1, id);
-        let target = load(id)?;
-        let mut moved = neutral_dense.clone();
-        target.add_scaled(1.0, &mut moved);
         let cleared_at = std::time::Instant::now();
-        if let Some(stats) = moved_eyes.as_ref().and_then(|eyes| ch::clear_lids(&spec, &mut moved, &dense.triangles, eyes))
-            && stats.pushed > 0
-        {
-            morph_clear.push(json!({"morph": names[k], "pushed": stats.pushed, "deepest_mm": stats.deepest_mm, "inside_after": stats.inside_after}));
-        }
+        let moved = match folded.remove(&k) {
+            Some(state) => state,
+            None => {
+                let target = load(id)?;
+                let mut moved = neutral_dense.clone();
+                target.add_scaled(1.0, &mut moved);
+                if let Some(stats) = moved_eyes.as_ref().and_then(|eyes| ch::clear_lids(&spec, &mut moved, &dense.triangles, eyes))
+                    && stats.pushed > 0
+                {
+                    morph_clear.push(json!({"morph": names[k], "pushed": stats.pushed, "deepest_mm": stats.deepest_mm, "inside_after": stats.inside_after}));
+                }
+                moved
+            }
+        };
         lid_clear_seconds += cleared_at.elapsed().as_secs_f64();
         let timed = std::time::Instant::now();
         let (_, placed, lid_report) = place_clear(placement.as_ref(), lid_run.as_ref(), &moved, &dmesh, &base, &lid_refs);
@@ -2989,7 +3055,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
     if let Some(stats) = &neutral_clear {
         let eb = spec.eyeballs.as_ref().map(|e| e.canonical());
         sidecar["eye_lids"] = json!({"clearance_mm": eb.as_ref().map(|e| e.lid_clearance_mm), "seat": eb.as_ref().map(|e| e.seat), "neutral": stats,
-                                     "morph_states_pushed": morph_clear, "seconds": lid_clear_seconds,
+                                     "morph_states_pushed": morph_clear, "seconds": lid_clear_seconds, "pairs": pair_report,
                                      "rule": "the eye rig's interior (socket and inner lids) is skipped; every other dense vertex within 0.5..1.3 eye radii of an eye centre and 90 degrees of its gaze (the whole front half) is pushed along the eye's radius to the eye surface plus lid_clearance_mm, whatever way it faces, the push spread over its neighbours; the neutral before F, and each morph state (the neutral's cleared shape plus the target) before F, so a morph's delta includes the clearing"});
     }
     if let Some(stem) = lod0_out {

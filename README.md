@@ -186,7 +186,13 @@ the adjustments ride on top either way), and every place that builds the charact
 and each state `export-glb` writes, the neutral and every morph at weight 1) first pushes its outer skin out of the
 eyes to `"lid_clearance_mm"` (0.3 by default, 0 to 2) along each eye's radius, the interior left alone and the push
 spread over the neighbours, before the placement; the placements' own eyelid lift then tests game vertices the same way
-(through the game base's dense indices). Both clients show *Seat in the lids* and *Lid clearance* in the Eyes panel when
+(through the game base's dense indices). Morphs that an engine adds together can reach into an eye that neither reaches
+alone (two cheek-raising shapes, for one), so `export-glb` also clears common groups, `--eye-pairs default` (on each
+side: eyeSquint + cheekSquint, cheekSquint + mouthSmile, eyeSquint + mouthSmile, all three of them, eyeLookIn + eyeLookUp;
+`none`, or a list of `NAME+NAME[+NAME]`): the shapes are cleared alone, summed on the neutral and the sum cleared, and an
+equal share of that correction is folded into each shape (the largest where several groups correct a vertex, up to four
+rounds), so each shape and the group stay out of the eyes; the report lists each group's vertices inside before and
+after. Other combinations are not cleared. Both clients show *Seat in the lids* and *Lid clearance* in the Eyes panel when
 the character's rig is seated, with undo. Specs that keep both defaults write neither field.
 `character validate` and `project.load` check that a following character's rig is in the store and belongs to its
 catalog. Limits: the eyelid clearance of the placements lifts skin only within its clearance band (0.3 to 0.6 mm by

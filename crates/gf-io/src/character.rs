@@ -240,15 +240,145 @@ pub fn model_eyes_seated(store: &Store, catalog: &str, eb: &gf_core::eyerig::Eye
 pub const LID_FRONT_DEG: f64 = 90.0;
 pub const LID_SMOOTH: usize = 8;
 
-pub fn clear_lids(spec: &Spec, dense: &mut [[f64; 3]], triangles: &[[u32; 3]], eyes: &[Eye]) -> Option<gf_geom::lids::CollideStats> {
+pub fn lid_settings(spec: &Spec, eyes: &[Eye]) -> Option<gf_geom::lids::CollideSettings> {
     let eb = spec.eyeballs.as_ref()?.canonical();
     if eyes.is_empty() || eyes.iter().any(|e| e.interior.is_none()) {
         return None;
     }
-    let settings = gf_geom::lids::CollideSettings { clearance: eb.lid_clearance_mm / 1000.0, front_deg: LID_FRONT_DEG, smooth_iterations: LID_SMOOTH };
+    Some(gf_geom::lids::CollideSettings { clearance: eb.lid_clearance_mm / 1000.0, front_deg: LID_FRONT_DEG, smooth_iterations: LID_SMOOTH })
+}
+
+pub fn clear_lids(spec: &Spec, dense: &mut [[f64; 3]], triangles: &[[u32; 3]], eyes: &[Eye]) -> Option<gf_geom::lids::CollideStats> {
+    let settings = lid_settings(spec, eyes)?;
     let (moved, stats) = gf_geom::lids::collide_dense(dense, triangles, eyes, &settings);
     dense.copy_from_slice(&moved);
     Some(stats)
+}
+
+pub const EYE_GROUPS: [&[&str]; 5] = [&["eyeSquint", "cheekSquint"], &["cheekSquint", "mouthSmile"], &["eyeSquint", "mouthSmile"], &["eyeLookIn", "eyeLookUp"], &["eyeSquint", "cheekSquint", "mouthSmile"]];
+pub const PAIR_ROUNDS: usize = 4;
+
+pub fn default_eye_groups(names: &[String]) -> Vec<Vec<usize>> {
+    let at = |n: String| names.iter().position(|m| *m == n);
+    let mut out = Vec::new();
+    for side in ["Left", "Right"] {
+        for group in EYE_GROUPS {
+            let found: Option<Vec<usize>> = group.iter().map(|g| at(format!("{g}{side}"))).collect();
+            if let Some(found) = found {
+                out.push(found);
+            }
+        }
+    }
+    out
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct PairFold {
+    pub group: Vec<usize>,
+    pub inside_before: usize,
+    pub deepest_before_mm: f64,
+    pub inside_after: usize,
+    pub deepest_after_mm: f64,
+    pub folded_vertices: usize,
+    pub rounds: usize,
+}
+
+pub fn inside_eyes(points: &[[f64; 3]], eyes: &[Eye], front_deg: f64) -> (usize, f64) {
+    let (mut count, mut deepest) = (0usize, 0.0f64);
+    for (i, p) in points.iter().enumerate() {
+        for e in eyes {
+            if e.rule(Some(i)) == gf_geom::lids::Rule::Skip {
+                continue;
+            }
+            let o = [0, 1, 2].map(|k| p[k] - e.centre[k]);
+            let d = (o[0] * o[0] + o[1] * o[1] + o[2] * o[2]).sqrt();
+            if d < 0.5 * e.radius || d > 1.3 * e.radius {
+                continue;
+            }
+            let dir = o.map(|x| x / d);
+            if e.polar_deg(dir) > front_deg {
+                continue;
+            }
+            if let Some(s) = e.surface(dir)
+                && s - d > 1e-6
+            {
+                count += 1;
+                deepest = deepest.max((s - d) * 1000.0);
+            }
+        }
+    }
+    (count, deepest)
+}
+
+fn sum_state(neutral: &[[f64; 3]], states: &[Vec<[f64; 3]>], group: &[usize]) -> Vec<[f64; 3]> {
+    let mut out = neutral.to_vec();
+    for &g in group {
+        for ((o, s), n) in out.iter_mut().zip(&states[g]).zip(neutral) {
+            for k in 0..3 {
+                o[k] += s[k] - n[k];
+            }
+        }
+    }
+    out
+}
+
+pub fn fold_groups(
+    neutral: &[[f64; 3]],
+    states: &mut [Vec<[f64; 3]>],
+    groups: &[Vec<usize>],
+    triangles: &[[u32; 3]],
+    eyes: &[Eye],
+    settings: &gf_geom::lids::CollideSettings,
+) -> Vec<PairFold> {
+    let mut report: Vec<PairFold> = groups.iter().map(|g| PairFold { group: g.clone(), ..Default::default() }).collect();
+    let mut touched: Vec<std::collections::BTreeSet<u32>> = vec![Default::default(); groups.len()];
+    for round in 0..PAIR_ROUNDS {
+        let mut fold: Vec<std::collections::HashMap<u32, [f64; 3]>> = vec![Default::default(); states.len()];
+        let mut any = false;
+        for (p, group) in groups.iter().enumerate() {
+            let sum = sum_state(neutral, states, group);
+            let (cleared, stats) = gf_geom::lids::collide_dense(&sum, triangles, eyes, settings);
+            if round == 0 {
+                (report[p].inside_before, report[p].deepest_before_mm) = inside_eyes(&sum, eyes, settings.front_deg);
+            }
+            if stats.pushed == 0 {
+                continue;
+            }
+            report[p].rounds = round + 1;
+            any = true;
+            let share = 1.0 / group.len() as f64;
+            for (v, (c, s)) in cleared.iter().zip(&sum).enumerate() {
+                let part = [0, 1, 2].map(|k| share * (c[k] - s[k]));
+                if part == [0.0; 3] {
+                    continue;
+                }
+                touched[p].insert(v as u32);
+                let size = |d: &[f64; 3]| d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+                for &member in group {
+                    let slot = fold[member].entry(v as u32).or_insert([0.0; 3]);
+                    if size(&part) > size(slot) {
+                        *slot = part;
+                    }
+                }
+            }
+        }
+        if !any {
+            break;
+        }
+        for (s, f) in fold.iter().enumerate() {
+            for (&v, d) in f {
+                for k in 0..3 {
+                    states[s][v as usize][k] += d[k];
+                }
+            }
+        }
+    }
+    for (p, group) in groups.iter().enumerate() {
+        let sum = sum_state(neutral, states, group);
+        (report[p].inside_after, report[p].deepest_after_mm) = inside_eyes(&sum, eyes, settings.front_deg);
+        report[p].folded_vertices = touched[p].len();
+    }
+    report
 }
 
 pub fn place_eyes(store: &Store, spec: &Spec, pin: Option<&Pin>, eyes: Vec<Eye>) -> Result<(Vec<Eye>, Option<Vec<PlacedEye>>), String> {
@@ -327,4 +457,46 @@ pub fn macro_spec(source: &MacroSource, mode: &str, given: &BTreeMap<String, f64
         sliders.insert(k.clone(), *v);
     }
     MacroSpec { mode: mode.to_string(), sliders, head_scale, definition: source.reference.clone() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eye() -> Eye {
+        let mesh = gf_geom::eyeball::EyeballShape::default().mesh().unwrap().placed([0.0; 3], [0.0, -1.0, 0.0]).unwrap();
+        gf_geom::lids::eye_from_mesh([0.0; 3], 0.012, [0.0, -1.0, 0.0], &mesh).unwrap().with_interior(Some(std::sync::Arc::new(vec![false; 4])))
+    }
+
+    #[test]
+    fn folding_a_pairs_correction_into_its_shapes_keeps_the_sum_and_each_shape_out_of_the_eye() {
+        let e = eye();
+        let d = |p: [f64; 3]| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        let apex = e.surface([0.0, -1.0, 0.0]).unwrap();
+        let neutral = vec![[0.0, -(apex + 0.0012), 0.0], [0.002, -(apex + 0.0012), 0.0], [0.0, -(apex + 0.0012), 0.002], [0.003, -(apex + 0.003), 0.003]];
+        let triangles = vec![[0, 1, 2], [1, 3, 2]];
+        let settings = gf_geom::lids::CollideSettings { clearance: 0.0, front_deg: 90.0, smooth_iterations: 0 };
+        let back = |s: f64| neutral.iter().enumerate().map(|(k, p)| if k < 3 { [p[0], p[1] + s, p[2]] } else { *p }).collect::<Vec<_>>();
+        let mut states = vec![back(0.0008), back(0.0008)];
+        let surface = |p: [f64; 3]| e.surface([p[0] / d(p), p[1] / d(p), p[2] / d(p)]).unwrap();
+        for s in &states {
+            assert!(s[..3].iter().all(|&p| d(p) > surface(p)), "each shape alone stays out of the eye");
+        }
+        let sum = sum_state(&neutral, &states, &[0, 1]);
+        assert!(sum[..3].iter().any(|&p| d(p) < surface(p)), "the shapes together reach into it: the case the folding is for");
+        let report = fold_groups(&neutral, &mut states, &[vec![0, 1]], &triangles, std::slice::from_ref(&e), &settings);
+        assert!(report[0].inside_before > 0 && report[0].inside_after == 0, "{report:?}");
+        let sum = sum_state(&neutral, &states, &[0, 1]);
+        assert!(sum.iter().all(|&p| d(p) >= surface(p) - 1e-9), "the sum is out after folding");
+        for s in &states {
+            assert!(s.iter().all(|&p| d(p) >= surface(p) - 1e-9), "and so is each shape");
+        }
+        assert_eq!(states[0][3], neutral[3], "a vertex no pair pushes keeps its place");
+    }
+
+    #[test]
+    fn the_default_pairs_are_found_by_name_on_each_side() {
+        let names: Vec<String> = ["eyeSquintLeft", "cheekSquintLeft", "mouthSmileLeft", "eyeSquintRight", "cheekSquintRight", "jawOpen"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(default_eye_groups(&names), vec![vec![0, 1], vec![1, 2], vec![0, 2], vec![0, 1, 2], vec![3, 4]]);
+    }
 }

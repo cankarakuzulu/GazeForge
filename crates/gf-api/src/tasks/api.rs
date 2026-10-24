@@ -239,6 +239,7 @@ const TEXT: &[(&str, &str)] = &[
     ("seat-left-mm", "a given seat for the left eye instead of the fit: out,up,forward in mm from the helper eyeball's centre (with seat-right-mm)"),
     ("seat-right-mm", "a given seat for the right eye: out,up,forward in mm (with seat-left-mm)"),
     ("rig", "an eye rig reference (sha256:...)"),
+    ("eye-pairs", "with a seated eye rig: the morph groups cleared together so their sum stays out of the eyes, default (eyeSquint+cheekSquint, cheekSquint+mouthSmile, eyeSquint+mouthSmile, eyeSquint+cheekSquint+mouthSmile, eyeLookIn+eyeLookUp, each side), none, or NAME+NAME[+NAME],..."),
     ("below", "only edges of triangles whose worst angle over the shape range is below this many degrees are tried"),
     ("min-gain", "a flip must raise the worst angle of its two triangles by at least this many degrees"),
     ("max-fold", "degrees: in every scored shape, each new triangle's normal stays within this of the old pair's normal"),
