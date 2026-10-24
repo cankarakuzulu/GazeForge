@@ -5,6 +5,7 @@ extends RefCounted
 const MARK := "gazeforge/configured"
 const MAPS := "res://addons/gazeforge_humanoid/bone_maps/%s.tres"
 const SETTING_AUTO := "gazeforge/import/auto_setup"
+const SETTING_RENAME := "gazeforge/humanoid/rename_bones"
 const SETTING_SILHOUETTE := "gazeforge/humanoid/fix_silhouette"
 const SETTING_THRESHOLD := "gazeforge/humanoid/fix_silhouette_threshold_deg"
 
@@ -18,7 +19,7 @@ const DEFAULTS := {
 	"gazeforge/lod/fov_y_deg": 75.0,
 	"gazeforge/lod/margin": 0.05,
 	"gazeforge/lod/fade_mode": 0,
-	"gazeforge/lod/bounds_padding": 0.25,
+	"gazeforge/lod/bounds_reach": 1.25,
 }
 
 
@@ -117,7 +118,9 @@ static func prepare(path: String) -> Dictionary:
 		cf.set_value("params", "meshes/generate_lods", false)
 		done["generate_lods"] = false
 	var humanoid = exts.get("GAZEFORGE_humanoid")
-	if humanoid is Dictionary:
+	if humanoid is Dictionary and not bool(setting(SETTING_RENAME, true)):
+		done["bone_map"] = "none: %s is off" % SETTING_RENAME
+	elif humanoid is Dictionary:
 		var map_path := MAPS % str(humanoid.get("preset", ""))
 		var node := skeleton_path(json)
 		if not ResourceLoader.exists(map_path):

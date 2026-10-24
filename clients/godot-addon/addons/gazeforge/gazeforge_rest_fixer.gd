@@ -3,6 +3,7 @@ class_name GazeForgeRestFixer
 extends RefCounted
 
 const Rename := preload("res://addons/gazeforge/gazeforge_rename.gd")
+const ORIGIN_META := "gazeforge_origin"
 
 # A port of Godot 4.7's PostImportPluginSkeletonRestFixer with the options the GazeForge import sets (apply node
 # transforms, normalize position tracks, overwrite axis, keep the global rest of leftover bones, fix silhouette), for
@@ -221,6 +222,60 @@ static func apply(root: Node, skeleton: Skeleton3D, profile: SkeletonProfile, si
 	if not skeleton.is_inside_tree():
 		skeleton.tree_entered.connect(skeleton.reset_bone_poses, CONNECT_ONE_SHOT)
 	return {"skins": skins.size(), "turned": turned, "motion_scale": skeleton.motion_scale}
+
+
+static func record_origin(root: Node, skeleton: Skeleton3D) -> void:
+	var tops := skeleton.get_parentless_bones()
+	if not tops.is_empty():
+		skeleton.set_meta(ORIGIN_META, node_to(root, skeleton) * skeleton.get_bone_global_rest(tops[0]).origin)
+
+
+# Godot's rest fixer (and the port above) drops the translation of the nodes above the skeleton. The shift is measured
+# against record_origin's place on every run, so the editor's second finish() moves nothing.
+static func restore_origin(root: Node) -> Dictionary:
+	var out := {"moved_m": 0.0}
+	for skeleton: Skeleton3D in root.find_children("*", "Skeleton3D", true, false):
+		var tops := skeleton.get_parentless_bones()
+		if not skeleton.has_meta(ORIGIN_META) or tops.is_empty():
+			continue
+		var to_root := node_to(root, skeleton)
+		var shift: Vector3 = skeleton.get_meta(ORIGIN_META) - to_root * skeleton.get_bone_global_rest(tops[0]).origin
+		if shift.length() < 1e-7:
+			continue
+		var local := to_root.basis.inverse() * shift
+		for b in tops:
+			var rest := skeleton.get_bone_rest(b)
+			skeleton.set_bone_rest(b, Transform3D(rest.basis, rest.origin + local))
+			skeleton.set_bone_pose_position(b, skeleton.get_bone_pose_position(b) + local)
+		var old_scale := skeleton.motion_scale
+		var hips := skeleton.find_bone(SkeletonProfileHumanoid.new().scale_base_bone)
+		if hips >= 0 and absf(skeleton.get_bone_global_rest(hips).origin.y) > 0.0:
+			skeleton.motion_scale = absf(skeleton.get_bone_global_rest(hips).origin.y)
+		var top := {}
+		for b in tops:
+			top[b] = true
+		for track in tracks_on(root, skeleton):
+			var anim: Animation = track[0]
+			var i: int = track[1]
+			if anim.track_get_type(i) != Animation.TYPE_POSITION_3D:
+				continue
+			var b := skeleton.find_bone(String(anim.track_get_path(i).get_subname(0)))
+			for k in anim.track_get_key_count(i):
+				var v: Vector3 = anim.track_get_key_value(i, k) * old_scale
+				anim.track_set_key_value(i, k, ((v + local) if top.has(b) else v) / skeleton.motion_scale)
+		out["moved_m"] = shift.length()
+		out["shift"] = shift
+	return out
+
+
+static func node_to(root: Node, node: Node) -> Transform3D:
+	var t := Transform3D.IDENTITY
+	var at := node
+	while at != null and at != root:
+		if at is Node3D:
+			t = (at as Node3D).transform * t
+		at = at.get_parent()
+	return t
 
 
 static func tracks_on(root: Node, skeleton: Skeleton3D) -> Array:

@@ -8,7 +8,7 @@ const SKELETON_META := "gazeforge_lod_skeleton"
 const SETTING_FOV := "gazeforge/lod/fov_y_deg"
 const SETTING_MARGIN := "gazeforge/lod/margin"
 const SETTING_FADE := "gazeforge/lod/fade_mode"
-const SETTING_PAD := "gazeforge/lod/bounds_padding"
+const SETTING_REACH := "gazeforge/lod/bounds_reach"
 const Physics := preload("res://addons/gazeforge_physics/gazeforge_physics_extension.gd")
 
 
@@ -43,7 +43,7 @@ static func prepare(root: Node, ext: Dictionary, json: Dictionary, names: Dictio
 	var hi := Physics.vec(bounds["max"])
 	var box := to_mesh * AABB(lo, hi - lo)
 	var data := {"parts": parts, "screen_sizes": sizes, "radius": float(bounds.get("radius", (hi - lo).length() * 0.5)),
-			"box_mesh": box, "anchor": -1}
+			"height": hi.y - lo.y, "box_mesh": box, "anchor": -1}
 	var skeleton := skeleton_of(finest)
 	if skeleton != null and skeleton.get_bone_count() > 0:
 		data["anchor"] = skeleton.get_parentless_bones()[0]
@@ -73,7 +73,9 @@ static func switch_distances(data: Dictionary, fov_y_deg: float) -> PackedFloat6
 
 # Godot measures a node's distance from the centre of its AABB, and the levels' own boxes differ by millimetres: every
 # level node gets the character's box as custom_aabb, so all switch at once (the head and body must, or the neck seam
-# opens between levels). With the fade off the margins are hysteresis, equal on both sides of a switch.
+# opens between levels). With the fade off the margins are hysteresis, equal on both sides of a switch. The same box
+# replaces the skinned box Godot culls by, so it is a cube of bounds_reach heights each way around the character's
+# centre: any pose a clip reaches from the root stays inside, and the centre the ranges measure from does not move.
 static func apply(root: Node) -> Dictionary:
 	if not root.has_meta(META):
 		return {}
@@ -85,7 +87,8 @@ static func apply(root: Node) -> Dictionary:
 	if box.has("error"):
 		return box
 	var aabb: AABB = box["aabb"]
-	aabb = aabb.grow(float(setting(SETTING_PAD, 0.25)) * aabb.get_longest_axis_size())
+	var reach := float(setting(SETTING_REACH, 1.25)) * float(data.get("height", aabb.size.y)) * Vector3.ONE
+	aabb = AABB(aabb.get_center() - reach, reach * 2.0)
 	var placed := 0
 	var missing := PackedStringArray()
 	for part in data["parts"]:

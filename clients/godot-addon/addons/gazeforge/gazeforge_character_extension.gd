@@ -42,6 +42,7 @@ static func build(state: GLTFState, root: Node) -> Dictionary:
 		else:
 			skeleton = h["skeleton"]
 			map = h["bone_map"]
+			RestFixer.record_origin(root, skeleton)
 	if exts.get(Physics.EXTENSION) is Dictionary and root.find_child(Physics.SIMULATOR, true, false) == null:
 		var p := Physics.build(root, exts[Physics.EXTENSION], Physics.joint_names(state.json), Physics.pins_of(state, exts[Physics.EXTENSION]))
 		if p.has("error"):
@@ -65,9 +66,10 @@ static func build(state: GLTFState, root: Node) -> Dictionary:
 
 static func finish(root: Node) -> Dictionary:
 	var errors := PackedStringArray()
+	var origin := RestFixer.restore_origin(root)
 	var physics := Physics.resolve(root)
 	errors.append_array(physics["errors"])
 	var lod := Lod.apply(root)
 	if lod.has("error"):
 		errors.append("%s: %s" % [Lod.EXTENSION, lod["error"]])
-	return {"errors": errors, "physics": physics, "lod": lod}
+	return {"errors": errors, "origin": origin, "physics": physics, "lod": lod}
