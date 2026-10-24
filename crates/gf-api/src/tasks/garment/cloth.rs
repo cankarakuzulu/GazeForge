@@ -445,6 +445,33 @@ impl Cloth {
         (inside, deepest, close)
     }
 
+    pub fn push_out(&mut self, figure: &Figure, clearance: f64) -> usize {
+        let mut moved = 0;
+        for p in &mut self.pieces {
+            for q in p.positions.iter_mut() {
+                if figure.signed(*q, 0.3).is_some_and(|s| s < clearance) {
+                    *q = figure.keep_out(*q, clearance);
+                    moved += 1;
+                }
+            }
+        }
+        moved
+    }
+
+    pub fn inside_body(&self, figure: &Figure, depth: f64) -> (usize, f64) {
+        let (mut count, mut deepest) = (0usize, 0.0f64);
+        for q in self.pieces.iter().flat_map(|p| &p.positions) {
+            if let Some(s) = figure.signed(*q, 0.3)
+                && s < -depth
+                && figure.inside_by_parity(*q)
+            {
+                count += 1;
+                deepest = deepest.max(-s);
+            }
+        }
+        (count, deepest)
+    }
+
     pub fn faces_through(&self, figure: &Figure) -> usize {
         let mut count = 0;
         for p in &self.pieces {

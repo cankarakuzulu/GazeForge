@@ -5,6 +5,8 @@ use super::cloth::{Cloth, Piece};
 use super::drape;
 use super::figure::Figure;
 use super::parts::{self, Strip, Top};
+use std::f64::consts::PI;
+
 use crate::tasks::groom::{add, scale};
 
 pub struct Apron {
@@ -18,12 +20,14 @@ pub struct Apron {
 
 const ADULT_TORSO_M: f64 = 0.5;
 const PANEL_HALF: f64 = 0.95;
-const PANEL_PLANES: usize = 15;
 const BIB_PLANES: usize = 9;
 const BIB_HALF: f64 = 0.62;
 const BAND_GAP_DEG: f64 = 7.0;
 const LAYER_M: f64 = 0.003;
 const WAIST_UP: f64 = 0.35;
+const SKIRT_PLANES: usize = 61;
+const SKIRT_REACH_DEG: f64 = 165.0;
+const STAND_OFF: f64 = 0.5;
 
 fn on_axis(origin: Point, angle: f64, a: f64, z: f64) -> Point {
     let h = drape::horizontal(angle);
@@ -60,13 +64,70 @@ impl Front {
         [p[0] + x - q, p[1], p[2]]
     }
 
-    fn arc_to(&self, x: f64, z: f64) -> f64 {
-        self.drape.arc_to(self.clamp(x), z)
-    }
-
     fn total(&self, x: f64) -> f64 {
         self.drape.total(self.clamp(x))
     }
+}
+
+pub struct Skirt {
+    angles: Vec<f64>,
+    curves: Vec<drape::Curve>,
+    front: usize,
+}
+
+impl Skirt {
+    pub fn new(f: &Figure, origin: Point, waist: f64, floor: f64, tolerance: f64, ease: f64, tilt: f64) -> Result<Skirt, String> {
+        let reach = SKIRT_REACH_DEG.to_radians();
+        let (mut angles, mut curves) = (Vec::new(), Vec::new());
+        let mut front = None;
+        for k in 0..SKIRT_PLANES {
+            let a = PI - reach + 2.0 * reach * k as f64 / (SKIRT_PLANES - 1) as f64;
+            let h = drape::horizontal(a);
+            let pts = f.section(origin, h, (floor, waist + 0.05));
+            let Some(start) = drape::outermost(&pts, waist, tolerance) else { continue };
+            if k == SKIRT_PLANES / 2 {
+                front = Some(angles.len());
+            }
+            angles.push(a);
+            curves.push(drape::Curve::new(origin, h, &drape::offset(&drape::flare(&drape::hang(&pts, [start, waist], floor), tilt), ease)));
+        }
+        let front = front.ok_or("no body surface at the front of the waist")?;
+        Ok(Skirt { angles, curves, front })
+    }
+
+    pub fn length(&self, hem_z: f64) -> f64 {
+        self.curves[self.front].arc_to(hem_z)
+    }
+
+    pub fn row(&self, t: f64, hem_z: f64) -> (Vec<Point>, Vec<f64>) {
+        let points: Vec<Point> = self.curves.iter().map(|c| c.at(t * c.arc_to(hem_z))).collect();
+        let mut along = vec![0.0; points.len()];
+        for k in self.front + 1..points.len() {
+            along[k] = along[k - 1] + horizontal_gap(points[k], points[k - 1]);
+        }
+        for k in (0..self.front).rev() {
+            along[k] = along[k + 1] - horizontal_gap(points[k], points[k + 1]);
+        }
+        (points, along)
+    }
+
+    pub fn reach(&self) -> (f64, f64) {
+        (self.angles[0], *self.angles.last().unwrap())
+    }
+}
+
+fn horizontal_gap(a: Point, b: Point) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
+}
+
+pub fn along(row: &(Vec<Point>, Vec<f64>), w: f64) -> Point {
+    let (points, cum) = row;
+    let n = cum.len();
+    let j = cum.partition_point(|&c| c < w).clamp(1, n - 1);
+    let span = cum[j] - cum[j - 1];
+    let f = if span > 1e-12 { (w - cum[j - 1]) / span } else { 0.0 };
+    let (a, b) = (points[j - 1], points[j]);
+    [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]
 }
 
 pub fn make(figure: &mut Figure, p: &Apron) -> Result<(Cloth, Value), String> {
@@ -86,21 +147,19 @@ pub fn make(figure: &mut Figure, p: &Apron) -> Result<(Cloth, Value), String> {
     };
     let half_waist = side(1.0)?.min(side(-1.0)?);
     let hem_z = waist - p.length * (waist - knee[2]);
-    let front = Front::new(f, origin, 0.97 * half_waist, (knee[2] - 0.3, waist + 0.05), PANEL_PLANES, &|pts: &[[f64; 2]]| {
-        let a = drape::outermost(pts, waist, tolerance)?;
-        Some(drape::hang(pts, [a, waist], knee[2] - 0.3))
-    }, p.ease)?;
+    let tilt = STAND_OFF * p.flare_deg.to_radians();
+    let skirt = Skirt::new(f, origin, waist, knee[2] - 0.3, tolerance, p.ease, tilt)?;
     let half = (PANEL_HALF * half_waist * p.width).min(0.97 * half_waist * 1.6);
-    let length = front.arc_to(0.0, hem_z);
+    let length = skirt.length(hem_z);
     let grow = length * p.flare_deg.to_radians().tan();
     let waist_r = 1.15 * half_waist;
     let cols = ((2.0 * half / p.spacing).round() as usize).clamp(8, 200) + 1;
     let rows = ((length / p.spacing).round() as usize).clamp(4, 200) + 1;
+    let row_points: Vec<(Vec<Point>, Vec<f64>)> = (0..rows).map(|i| skirt.row(i as f64 / (rows - 1) as f64, hem_z)).collect();
     let mut panel = Piece::grid("panel", rows, cols, p.ease, |i, j| {
         let t = i as f64 / (rows - 1) as f64;
         let u = j as f64 / (cols - 1) as f64 - 0.5;
-        let x = u * 2.0 * (half + grow * t);
-        front.at(x, t * front.arc_to(x, hem_z))
+        along(&row_points[i], u * 2.0 * (half + grow * t))
     });
     panel.relax(f, 6, 0.35);
     let band_w = 0.038 * k;
@@ -178,9 +237,9 @@ pub fn make(figure: &mut Figure, p: &Apron) -> Result<(Cloth, Value), String> {
             piece.flatten(500);
         }
     }
-    let report = json!({"torso_scale_to_adult": (k * 1000.0).round() / 1000.0, "waist_z_m": waist, "hem_z_m": hem_z, "knee_z_m": knee[2], "panel": {"rows": rows, "columns": cols, "half_width_m": half, "hem_widens_m": grow, "length_m": length, "waist_half_width_m": half_waist},
+    let report = json!({"torso_scale_to_adult": (k * 1000.0).round() / 1000.0, "waist_z_m": waist, "hem_z_m": hem_z, "knee_z_m": knee[2], "panel": {"rows": rows, "columns": cols, "half_width_m": half, "hem_widens_m": grow, "hem_tilt_deg": tilt.to_degrees(), "planes": skirt.angles.len(), "planes_from_deg": skirt.reach().0.to_degrees(), "planes_to_deg": skirt.reach().1.to_degrees(), "length_m": length, "waist_half_width_m": half_waist},
                         "band": {"columns": band_cols, "width_m": band_w, "missed": band_miss}, "bib": bib_report,
                         "placed_by": {"waist": "spine_02, a third of the way up to spine_03", "hem": "calf_l and calf_r (the knees)", "bib_top": "half way from spine_03 to neck_01", "strap": "neck_01"},
-                        "method": "a front panel hung from the waist: in vertical planes facing forward (15 across the waist) the cloth falls from the front of the waist like a string, over the belly and the thighs and straight down below them, eased off the body; the panel spans the front from hip to hip and widens by the flare towards the hem; the arms are left out of the drape so an A-pose hand does not hold the cloth out; a band round the waist (a layer over the panel) ends in a knot at the back with two ties hanging; a bib, when asked, is pulled taut from the waist up over the chest and held by a strap round the back of the neck"});
+                        "method": "a panel hung from the waist round the body: in vertical planes through the waist's centre (one every few degrees, round the front and sides) the cloth falls from the waist like a string, over the belly, hips and thighs and down below them, eased off the body and, below its widest point, leaning out by half the flare angle, so the hem stands off the legs; each row of the panel is laid along the cloth's line round the body at its height, so it spans the front from hip to hip and, as it widens by the flare towards the hem, wraps round the hips and legs like a cone rather than spreading flat; the arms are left out of the drape so an A-pose hand does not hold the cloth out; a band round the waist (a layer over the panel) ends in a knot at the back with two ties hanging; a bib, when asked, is pulled taut from the waist up over the chest and held by a strap round the back of the neck"});
     Ok((Cloth { pieces }, report))
 }

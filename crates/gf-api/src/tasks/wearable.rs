@@ -483,7 +483,7 @@ pub fn bind(opts: &Options) -> Result<Value, String> {
 }
 
 pub fn bind_with(opts: &Options, levels: Vec<gf_io::wearable_store::Level>) -> Result<Value, String> {
-    bind_made(opts, Made { levels, hide_reach_m: HIDE_REACH_M, keys: Vec::new(), normal: None, fabric: None, avoid_bones: &[] })
+    bind_made(opts, Made { levels, hide_reach_m: HIDE_REACH_M, keys: Vec::new(), normal: None, fabric: None, follow: None, avoid_bones: &[] })
 }
 
 pub struct Made {
@@ -492,6 +492,7 @@ pub struct Made {
     pub keys: Vec<(String, String)>,
     pub normal: Option<std::path::PathBuf>,
     pub fabric: Option<gf_io::wearable_store::Fabric>,
+    pub follow: Option<gf_io::wearable_store::Follow>,
     pub avoid_bones: &'static [&'static str],
 }
 
@@ -507,8 +508,24 @@ fn without_bones(faces: &[[u32; 3]], prefixes: &[&str]) -> Result<Vec<[u32; 3]>,
     Ok(faces.iter().copied().filter(|f| !f.iter().any(|&v| avoided(v))).collect())
 }
 
+pub fn bind_points(
+    garment: &[Point],
+    base: &std::collections::BTreeMap<u32, Point>,
+    faces: &[[u32; 3]],
+    scales: [gf_core::wearable::Scale; 3],
+    avoid_bones: &[&str],
+    keys: Vec<(String, String)>,
+) -> Result<gf_core::wearable::Binding, String> {
+    let bind_faces = if avoid_bones.is_empty() { faces.to_vec() } else { without_bones(faces, avoid_bones)? };
+    let mut binding = gf_core::wearable::bind_to_surface(garment, base, &bind_faces, scales)?;
+    for (k, v) in keys {
+        binding.keys.insert(k, v);
+    }
+    Ok(binding)
+}
+
 pub fn bind_made(opts: &Options, made: Made) -> Result<Value, String> {
-    let Made { levels, hide_reach_m, keys, normal, fabric, avoid_bones } = made;
+    let Made { levels, hide_reach_m, keys, normal, fabric, follow, avoid_bones } = made;
     only(opts, "wearable bind", &[BIND_KEYS])?;
     let store = gf_io::store::Store::open(Path::new(need(opts, "store")?))?;
     let spec = ch::read_spec(Path::new(need(opts, "spec")?))?;
@@ -527,6 +544,11 @@ pub fn bind_made(opts: &Options, made: Made) -> Result<Value, String> {
     let (obj_buf, texture, from_glb) = source_mesh(&store, Path::new(need(opts, "obj")?), opts.get("diffuse"))?;
     let obj_path = obj_buf.as_path();
     let garment = gf_io::body::read_obj(obj_path, None)?;
+    if let Some(f) = &follow
+        && f.share.len() != garment.positions.len()
+    {
+        return Err(format!("the garment has {} vertices but {} shares follow the {} bone", garment.positions.len(), f.share.len(), f.bone));
+    }
     let world = match opts.get("frame").map(String::as_str).unwrap_or("world") {
         "world" => true,
         "canonical" => false,
@@ -534,14 +556,10 @@ pub fn bind_made(opts: &Options, made: Made) -> Result<Value, String> {
     };
     let canonical: Vec<Point> = garment.positions.iter().map(|&p| if world { shaped.similarity.invert(p) } else { p }).collect();
     let mh: Vec<Point> = canonical.iter().map(|&p| frame.to_makehuman(p)).collect();
-    let bind_faces = if avoid_bones.is_empty() { faces.clone() } else { without_bones(&faces, avoid_bones)? };
-    let mut binding = gf_core::wearable::bind_to_surface(&mh, &base, &bind_faces, [scales[0], scales[1], scales[2]])?;
     let name = opts.get("name").cloned().unwrap_or_else(|| obj_path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "wearable".into()));
-    binding.keys.insert("name".into(), name.clone());
-    binding.keys.insert("obj_file".into(), obj_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
-    for (k, v) in keys {
-        binding.keys.insert(k, v);
-    }
+    let mut named = vec![("name".to_string(), name.clone()), ("obj_file".to_string(), obj_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())];
+    named.extend(keys);
+    let mut binding = bind_points(&mh, &base, &faces, [scales[0], scales[1], scales[2]], avoid_bones, named)?;
     let hide = match opts.get("hide-under").map(String::as_str).unwrap_or("on") {
         "on" => true,
         "off" => false,
@@ -588,7 +606,7 @@ pub fn bind_made(opts: &Options, made: Made) -> Result<Value, String> {
         "off" => false,
         other => return Err(format!("--double-sided takes on or off, got {other}")),
     };
-    let (reference, m) = store.import_generated(&binding, obj_path, texture.as_deref(), "obj", gf_io::wearable_store::Extras { double_sided, levels, normal, fabric }, vec![format!("bound to {} on {}", obj_path.display(), spec.name)])?;
+    let (reference, m) = store.import_generated(&binding, obj_path, texture.as_deref(), "obj", gf_io::wearable_store::Extras { double_sided, levels, normal, fabric, follow }, vec![format!("bound to {} on {}", obj_path.display(), spec.name)])?;
     Ok(json!({"ok": true, "command": "wearable bind", "wearable": reference, "name": m.name, "vertices": m.vertices, "transparent": m.transparent, "double_sided": m.double_sided,
               "reprojection_max_mm": worst * 1000.0, "offset_max_mm": offsets.iter().copied().fold(0.0, f64::max), "hides_base_vertices": m.hidden, "hidden_compared": compared, "from_glb": from_glb,
               "faces": {"facing_the_body": toward, "measured": measured, "rewound": flipped,
@@ -957,6 +975,34 @@ pub fn hair_colour(rgba: &[u8]) -> Option<[f32; 3]> {
         weight += a;
     }
     (weight > 0.0).then(|| sum.map(|s| (s / weight) as f32))
+}
+
+pub fn follow_influences(
+    follow: &gf_io::wearable_store::Follow,
+    bound: &[gf_core::body_rig::Influences],
+    rig: &gf_core::body_rig::RigDef,
+    head: usize,
+    cap: usize,
+) -> Result<(Vec<gf_core::body_rig::Influences>, usize, String), String> {
+    if follow.share.len() != bound.len() {
+        return Err(format!("the wearable has {} vertices but {} shares follow the {} bone", bound.len(), follow.share.len(), follow.bone));
+    }
+    let joint = rig.bones.iter().position(|b| b.name == follow.bone).or((follow.bone == "head").then_some(head)).ok_or_else(|| format!("the rig has no {} bone for the wearable to follow", follow.bone))?;
+    let one = [(joint, 1.0)];
+    let mut moved = 0;
+    let out = bound
+        .iter()
+        .zip(&follow.share)
+        .map(|(b, &s)| {
+            let s = (s as f64).clamp(0.0, 1.0);
+            if s <= 0.0 {
+                return b.clone();
+            }
+            moved += 1;
+            gf_core::body_rig::strongest(&gf_core::body_rig::mix(&[(s, one.as_slice()), (1.0 - s, b.as_slice())]), cap)
+        })
+        .collect();
+    Ok((out, moved, rig.bones[joint].name.clone()))
 }
 
 pub const OPENING_M: f64 = 0.06;
@@ -2015,6 +2061,59 @@ mod tests {
         assert_eq!(c.chains.len(), 1);
         let t: Vec<f64> = (63..126).step_by(3).map(|v| c.along[v].expect("the detached card is on the chain").1).collect();
         assert!(t.windows(2).all(|w| w[1] >= w[0]) && t[t.len() - 1] > t[0] + 2.0, "it bends further down the chain the lower it hangs: {t:?}");
+    }
+
+    fn dominated_by(prefix: &str, count: usize) -> Vec<u32> {
+        let (rig_json, weights_json) = gf_core::rig_presets::preset("game_engine").unwrap();
+        let rig = gf_core::body_rig::RigDef::parse(&rig_json).unwrap();
+        let (by_obj, _) = gf_core::body_rig::rig_weights(&weights_json, &rig).unwrap();
+        let mut out: Vec<u32> = by_obj.iter().filter(|(_, infl)| infl.iter().filter(|(j, _)| rig.bones[*j].name.starts_with(prefix)).map(|(_, w)| w).sum::<f64>() > 0.95).map(|(v, _)| *v).collect();
+        out.sort_unstable();
+        out.truncate(count);
+        assert_eq!(out.len(), count, "the preset has {count} vertices on the {prefix} bones");
+        out
+    }
+
+    #[test]
+    fn a_made_garment_binds_past_the_bones_it_avoids_and_keeps_its_keys() {
+        let hand = dominated_by("hand", 3);
+        let head = dominated_by("head", 3);
+        let mut base = std::collections::BTreeMap::new();
+        for (k, &v) in hand.iter().enumerate() {
+            base.insert(v, [0.01 * k as f64, 0.013 * (k % 2) as f64, 0.0]);
+        }
+        for (k, &v) in head.iter().enumerate() {
+            base.insert(v, [0.2 + 0.01 * k as f64, 0.013 * (k % 2) as f64, 0.1 + 0.002 * k as f64]);
+        }
+        let faces = vec![[hand[0], hand[1], hand[2]], [head[0], head[1], head[2]]];
+        let scales = [0, 1, 2].map(|axis| {
+            let (a, b) = (hand[0], head[1]);
+            gf_core::wearable::Scale { a, b, reference: (base[&a][axis] - base[&b][axis]).abs() }
+        });
+        let garment = [[0.01, 0.004, 0.01]];
+        let plain = bind_points(&garment, &base, &faces, scales, &[], Vec::new()).unwrap();
+        assert_eq!(plain.bound[0].vertices, faces[0], "without avoidance the point binds to the hand it sits on");
+        let keys = vec![("garment".to_string(), "apron".to_string()), ("z_depth".to_string(), "65".to_string())];
+        let made = bind_points(&garment, &base, &faces, scales, &["hand"], keys).unwrap();
+        assert_eq!(made.bound[0].vertices, faces[1], "avoiding the hand, it binds to the nearest face left");
+        assert_eq!(made.keys.get("garment").map(String::as_str), Some("apron"));
+        assert_eq!(made.keys.get("z_depth").map(String::as_str), Some("65"));
+        assert!(bind_points(&garment, &base, &faces[..1], scales, &["hand"], Vec::new()).is_err(), "a garment with every face avoided is refused, not bound to nothing");
+    }
+
+    #[test]
+    fn a_followed_bone_takes_its_share_of_each_vertex_and_a_wrong_count_is_refused() {
+        let rig = gf_core::body_rig::RigDef { bones: ["root", "neck_01", "head"].iter().map(|n| gf_core::body_rig::BoneDef { name: n.to_string(), parent: None, head: gf_core::body_rig::JointRef::Vertex(0), tail: gf_core::body_rig::JointRef::Vertex(1), roll: 0.0, default_head: [0.0; 3], default_tail: [0.0, 0.0, 1.0] }).collect() };
+        let bound: Vec<gf_core::body_rig::Influences> = vec![vec![(1, 1.0)], vec![(0, 0.5), (1, 0.5)], vec![(1, 1.0)]];
+        let follow = gf_io::wearable_store::Follow { bone: "head".into(), share: vec![1.0, 0.5, 0.0] };
+        let (out, moved, bone) = follow_influences(&follow, &bound, &rig, 2, 4).unwrap();
+        assert_eq!((moved, bone.as_str()), (2, "head"));
+        assert_eq!(out[0], vec![(2, 1.0)]);
+        let w = |v: &gf_core::body_rig::Influences, j: usize| v.iter().find(|x| x.0 == j).map_or(0.0, |x| x.1);
+        assert!((w(&out[1], 2) - 0.5).abs() < 1e-9 && (w(&out[1], 0) - 0.25).abs() < 1e-9 && (w(&out[1], 1) - 0.25).abs() < 1e-9, "{:?}", out[1]);
+        assert_eq!(out[2], bound[2], "a zero share leaves the body's weights");
+        assert!(follow_influences(&gf_io::wearable_store::Follow { share: vec![1.0], ..follow.clone() }, &bound, &rig, 2, 4).is_err());
+        assert!(follow_influences(&gf_io::wearable_store::Follow { bone: "tail".into(), ..follow }, &bound, &rig, 2, 4).is_err(), "an unknown bone other than head is refused");
     }
 
     #[test]

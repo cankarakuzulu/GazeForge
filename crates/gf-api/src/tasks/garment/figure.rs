@@ -5,7 +5,7 @@ use gf_core::game_mesh::Point;
 use gf_io::character as ch;
 use gf_io::store::Store;
 
-use crate::tasks::groom::{add, dot, scale, sub, unit};
+use crate::tasks::groom::{add, cross, dot, scale, sub, unit};
 
 const CELL_M: f64 = 0.02;
 const MIN_STEP_M: f64 = 0.0004;
@@ -30,6 +30,30 @@ pub struct Figure {
     pub scalp: Vec<Point>,
     skipped: Vec<bool>,
     grid: HashMap<(i64, i64, i64), Vec<u32>>,
+}
+
+const PARITY_RAY_M: f64 = 2.5;
+const PARITY_RAYS: [Point; 5] = [[1.0, 0.13, 0.07], [-0.11, 1.0, 0.05], [0.09, -0.06, 1.0], [-1.0, -0.12, 0.1], [0.1, 0.05, -1.0]];
+
+fn ray_hits(o: Point, d: Point, [a, b, c]: [Point; 3]) -> bool {
+    let (e1, e2) = (sub(b, a), sub(c, a));
+    let p = cross(d, e2);
+    let det = dot(e1, p);
+    if det.abs() < 1e-14 {
+        return false;
+    }
+    let inv = 1.0 / det;
+    let s = sub(o, a);
+    let u = dot(s, p) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return false;
+    }
+    let q = cross(s, e1);
+    let v = dot(d, q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return false;
+    }
+    dot(e2, q) * inv > 1e-9
 }
 
 fn cell(p: Point) -> (i64, i64, i64) {
@@ -162,19 +186,55 @@ impl Figure {
     }
 
     pub fn first_hit_from_outside(&self, origin: Point, dir: Point, ease: f64, max_len: f64) -> Option<Point> {
-        let mut t = 0.0f64;
-        for _ in 0..2000 {
-            let p = add(origin, scale(dir, t));
-            let s = self.closest(p, 0.1).map_or(0.1, |n| n.signed.abs());
+        let at = |t: f64| add(origin, scale(dir, t));
+        let signed = |t: f64| self.closest(at(t), 0.1).map_or(0.1, |n| n.signed);
+        let (mut t, mut before) = (0.0f64, 0.0f64);
+        for _ in 0..4000 {
+            let s = signed(t);
             if s <= ease + 1e-4 {
-                return Some(p);
+                if t == 0.0 || s >= ease - 1e-4 {
+                    return Some(at(t));
+                }
+                let (mut lo, mut hi) = (before, t);
+                for _ in 0..40 {
+                    let m = 0.5 * (lo + hi);
+                    if signed(m) > ease { lo = m } else { hi = m }
+                }
+                return Some(at(lo));
             }
+            before = t;
             t += (s - ease).max(MIN_STEP_M);
             if t > max_len {
                 return None;
             }
         }
         None
+    }
+
+    pub fn crossings(&self, origin: Point, dir: Point, length: f64) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        let mut count = 0;
+        let mut t = 0.0;
+        while t <= length {
+            let c = cell(add(origin, scale(dir, t)));
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        for &tri in self.grid.get(&(c.0 + dx, c.1 + dy, c.2 + dz)).into_iter().flatten() {
+                            if seen.insert(tri) && !self.left_out(tri as usize) && ray_hits(origin, dir, self.triangles[tri as usize].map(|v| self.points[v as usize])) {
+                                count += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            t += CELL_M * 0.5;
+        }
+        count
+    }
+
+    pub fn inside_by_parity(&self, p: Point) -> bool {
+        PARITY_RAYS.iter().filter(|d| self.crossings(p, unit(**d), PARITY_RAY_M) % 2 == 1).count() * 2 > PARITY_RAYS.len()
     }
 
     pub fn eased(&self, origin: Point, dir: Point, t_exit: f64, ease: f64) -> Point {

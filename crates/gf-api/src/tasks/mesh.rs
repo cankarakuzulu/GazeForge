@@ -2144,14 +2144,27 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                         if row["physics"] != "springbone" {
                             let reach = row["opening_m"].as_f64().unwrap_or(0.0);
                             let applies = row["physics"] != "cloth" && !item.manifest.transparent && item.manifest.attach.is_none() && reach > 0.0;
-                            if !applies {
+                            if !applies && item.manifest.follow.is_none() {
                                 opening_rows.push(Value::Null);
                                 spring_skin.push(None);
                                 continue;
                             }
                             let bound = binding_influences(item, &br.by_obj, body_cap);
-                            let (blended, n) = super::wearable::opening_influences(positions, &ladder[0].1, &bound, &skin, reach);
-                            opening_rows.push(json!({"reach_m": reach, "vertices_blended": n}));
+                            let (blended, mut opening) = if applies {
+                                let (b, n) = super::wearable::opening_influences(positions, &ladder[0].1, &bound, &skin, reach);
+                                (b, json!({"reach_m": reach, "vertices_blended": n}))
+                            } else {
+                                (bound, json!({}))
+                            };
+                            let blended = match &item.manifest.follow {
+                                Some(f) => {
+                                    let (followed, n, bone) = super::wearable::follow_influences(f, &blended, &br.rig, br.head_joint, body_cap)?;
+                                    opening["follows"] = json!({"bone": bone, "vertices": n});
+                                    followed
+                                }
+                                None => blended,
+                            };
+                            opening_rows.push(opening);
                             spring_skin.push(Some(blended));
                             continue;
                         }

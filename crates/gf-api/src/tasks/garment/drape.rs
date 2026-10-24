@@ -51,6 +51,12 @@ pub fn lean(points: &[[f64; 2]], start: [f64; 2], floor: f64, tilt: f64) -> Vec<
     chain
 }
 
+pub fn flare(chain: &[[f64; 2]], tilt: f64) -> Vec<[f64; 2]> {
+    let Some(widest) = chain.iter().map(|p| p[0]).enumerate().max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0))).map(|(i, _)| i) else { return Vec::new() };
+    let top = chain[widest][1];
+    chain.iter().enumerate().map(|(i, p)| if i > widest { [p[0] + (top - p[1]).max(0.0) * tilt.tan(), p[1]] } else { *p }).collect()
+}
+
 pub fn taut(points: &[[f64; 2]], from: [f64; 2], to: [f64; 2]) -> Vec<[f64; 2]> {
     let (lo, hi) = (from[1].min(to[1]), from[1].max(to[1]));
     let mut pts: Vec<[f64; 2]> = points.iter().copied().filter(|p| p[1] > lo && p[1] < hi).collect();
@@ -244,6 +250,10 @@ mod tests {
         assert!(below >= 0.149, "the string stays out at the bulge's depth below it: {below}");
         assert!(chain.windows(2).all(|w| w[1][1] <= w[0][1] + 1e-12), "it only goes down");
         assert!((chain.last().unwrap()[1]).abs() < 1e-12, "it ends at the floor");
+        let cone = flare(&chain, 0.2);
+        let lowest = cone.last().unwrap();
+        assert!((lowest[0] - (0.15 + 0.55 * 0.2f64.tan())).abs() < 2e-3, "below the widest point the string leans out by the angle: {lowest:?}");
+        assert!(cone.iter().zip(&chain).all(|(c, h)| c[1] == h[1] && c[0] >= h[0]), "it only moves out, at the same heights");
         let t = taut(&pts, [0.1, 0.3], [0.1, 0.9]);
         assert!(t.iter().any(|p| (p[0] - 0.15).abs() < 1e-3), "a taut string rests on the bulge's peak: {t:?}");
         assert!(t[0] == [0.1, 0.3] && *t.last().unwrap() == [0.1, 0.9], "it runs between its ends");

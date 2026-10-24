@@ -19,6 +19,20 @@ mod tests;
 
 pub const KINDS: [&str; 3] = ["headscarf", "shawl", "apron"];
 const AVOID_BONES: &[&str] = &["lowerarm", "hand", "thumb", "index", "middle", "ring", "pinky"];
+const PUSH_OUT_M: f64 = 0.002;
+pub const INSIDE_LIMIT_M: f64 = 0.001;
+
+pub fn refuse_inside(cloth: &cloth::Cloth, figure: &figure::Figure) -> Result<(), String> {
+    let (count, deepest) = cloth.inside_body(figure, INSIDE_LIMIT_M);
+    if count > 0 {
+        return Err(format!(
+            "{count} garment vertices lie more than {:.0} mm inside the body at rest after the push-out, the deepest {:.1} mm; nothing was stored",
+            INSIDE_LIMIT_M * 1000.0,
+            deepest * 1000.0
+        ));
+    }
+    Ok(())
+}
 pub const COMMON_KEYS: &[&str] = &["store", "spec", "macro", "base", "kind", "name", "ease-mm", "spacing-mm", "colour", "tile-mm", "out-obj"];
 pub const HEADSCARF_KEYS: &[&str] = &["tie", "ears", "tail", "front-mm"];
 pub const SHAWL_KEYS: &[&str] = &["back", "front", "knot"];
@@ -124,6 +138,7 @@ pub fn run(opts: &Options) -> Result<Value, String> {
         lifted += piece.lift_faces(&figure);
     }
     figure.leave_out(&[]);
+    let pushed = cloth.push_out(&figure, PUSH_OUT_M);    refuse_inside(&cloth, &figure)?;
     let (inside, deepest, close) = cloth.inside(&figure, 0.0);
     let faces_through = cloth.faces_through(&figure);
     let (quads, faces) = cloth.faces();
@@ -171,6 +186,7 @@ pub fn run(opts: &Options) -> Result<Value, String> {
         keys: vec![("z_depth".into(), format!("{}", kind.z_depth)), ("garment".into(), kind.name.into())],
         normal: Some(normal_path.clone()),
         fabric: Some(fabric_record),
+        follow: (kind.name == "headscarf").then(|| gf_io::wearable_store::Follow { bone: "head".into(), share: headscarf::follow_shares(&cloth) }),
         avoid_bones: AVOID_BONES,
     };
     let bound = super::wearable::bind_made(&bind, made)?;
@@ -181,8 +197,8 @@ pub fn run(opts: &Options) -> Result<Value, String> {
     let pieces: Vec<Value> = cloth.pieces.iter().map(|p| json!({"name": p.name, "vertices": p.positions.len(), "faces": p.faces.len(), "uv_flipped_faces": p.uv_flips()})).collect();
     Ok(json!({"ok": true, "command": "wearable make", "wearable": bound["wearable"], "name": name, "kind": kind.name, "category": kind.category,
               "vertices": cloth.vertices(), "faces": faces, "quads": quads, "quad_share": (quads as f64 / faces.max(1) as f64 * 1000.0).round() / 1000.0, "pieces": pieces,
-              "inside_body": {"vertices": inside, "deepest_mm": (deepest * 1e4).round() / 10.0, "closer_than_ease": close, "faces_through": faces_through, "vertices_lifted_for_faces": lifted,
-                              "meaning": "on the character it was made on: garment vertices on the inner side of the body and head surface (the nearest point's side, by its interpolated normal), those nearer than their ease less 1 mm (knots excluded: they float by design), and faces whose centre or an edge's middle lies inside the body; before measuring, vertices of faces dipping under 60 % of their ease were lifted along the body's normal"},
+              "inside_body": {"vertices": inside, "deepest_mm": (deepest * 1e4).round() / 10.0, "closer_than_ease": close, "faces_through": faces_through, "vertices_lifted_for_faces": lifted, "vertices_pushed_out": pushed,
+                              "meaning": "on the character it was made on, after the cloth was finished: vertices is the garment vertices on the inner side of the body and head surface (the nearest point's side, by its interpolated normal) and deepest_mm the deepest of them; closer_than_ease counts vertices nearer the surface than their own ease less 1 mm (a knot's ease is half the garment's, so knots are counted against that, not left out); faces_through counts faces whose centre or an edge's middle lies inside; vertices_lifted_for_faces were lifted along the body's normal because their face dipped under 60 % of its ease; vertices_pushed_out were nearer than 2 mm (or inside) and were pushed out to 2 mm. A garment with any vertex more than 1 mm inside after that (by the nearest side and by ray parity) is refused, not stored"},
               "uv": density, "ease_mm": ease * 1000.0, "spacing_mm": spacing * 1000.0, "z_depth": kind.z_depth, "hide_reach_mm": kind.hide_reach_m * 1000.0,
               "parameters": parameters, "shape": shape, "joint_heights_m": joint_heights, "bind": bound, "obj": obj_path.to_string_lossy(), "texture": png_path.to_string_lossy(), "normal_texture": normal_path.to_string_lossy(),
               "time_ms": {"character": load_ms, "garment": build_ms, "bind": bind_ms, "total": started.elapsed().as_millis()},

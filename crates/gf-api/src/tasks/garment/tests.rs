@@ -2,9 +2,9 @@ use std::collections::HashMap;
 
 use gf_core::game_mesh::Point;
 
-use super::cloth::Piece;
+use super::cloth::{Cloth, Piece};
 use super::figure::Figure;
-use crate::tasks::groom::{cross, dot, scale};
+use crate::tasks::groom::{cross, dot, scale, unit};
 
 fn directed_edges(p: &Piece) -> HashMap<(u32, u32), usize> {
     let mut e = HashMap::new();
@@ -110,6 +110,72 @@ fn the_obj_keeps_the_knot_s_own_uvs_and_tiles_the_rest() {
     let last_face = text.lines().rfind(|l| l.starts_with("f ")).unwrap();
     let ids: Vec<usize> = last_face.split_whitespace().skip(1).map(|c| c.split('/').next().unwrap().parse().unwrap()).collect();
     assert!(ids.iter().all(|&i| i > gv && i <= gv + kv), "the knot's faces index its own vertices: {last_face}");
+}
+
+#[test]
+fn a_ray_with_no_ease_stops_on_the_surface_it_meets_first() {
+    let f = sphere(0.1, 40);
+    for (o, d) in [([0.3, 0.095, 0.0], [-1.0, 0.0, 0.0]), ([0.3, 0.08, 0.03], [-1.0, 0.0, 0.0]), ([0.3, 0.013, 0.021], [-1.0, 0.0, 0.0]), ([0.02, -0.3, 0.05], [0.0, 1.0, 0.0]), ([0.21, 0.2, -0.04], unit([-1.0, -1.0, 0.1]))] {
+        let hit = f.first_hit_from_outside(o, d, 0.0, 0.4).expect("the ray meets the sphere");
+        let s = f.signed(hit, 0.3).unwrap();
+        assert!(s.abs() < 1e-3, "on the surface: {s} at {hit:?}");
+        assert!(dot(hit, d) < 0.0, "on the near side, not tunnelled through: {hit:?}");
+    }
+    for k in 0..40 {
+        let o = [0.3, 0.02 + 0.0015 * k as f64, 0.011];
+        let hit = f.first_hit_from_outside(o, [-1.0, 0.0, 0.0], 0.0, 0.4).expect("the ray meets the sphere");
+        assert!(hit[0] > 0.0 && f.signed(hit, 0.3).unwrap().abs() < 1e-3, "a ray {k} at an angle stops on the near side: {hit:?}");
+    }
+}
+
+#[test]
+fn parity_and_the_nearest_side_agree_on_a_closed_surface() {
+    let f = sphere(0.1, 24);
+    assert!(f.inside_by_parity([0.0, 0.01, 0.02]));
+    assert!(f.inside_by_parity([0.08, 0.0, 0.0]));
+    assert!(!f.inside_by_parity([0.12, 0.0, 0.0]));
+    assert!(!f.inside_by_parity([0.0, 0.3, 0.0]));
+}
+
+fn cloth_with(points: Vec<Point>) -> Cloth {
+    Cloth { pieces: vec![Piece::new("p", points, Vec::new(), 0.01)] }
+}
+
+#[test]
+fn a_garment_inside_the_body_is_refused_and_one_pushed_out_is_not() {
+    let f = sphere(0.1, 40);
+    let mut deep = cloth_with(vec![[0.12, 0.0, 0.0], [0.0, 0.0, 0.11], [0.0, 0.095, 0.0]]);
+    let err = super::refuse_inside(&deep, &f).expect_err("a vertex 5 mm inside is refused");
+    let depth: f64 = err.split("the deepest ").nth(1).and_then(|r| r.split(' ').next()).and_then(|x| x.parse().ok()).unwrap_or(0.0);
+    assert!(err.starts_with("1 garment vertices lie more than 1 mm inside") && (4.5..=5.1).contains(&depth), "{err}");
+    assert!(super::refuse_inside(&cloth_with(vec![[0.0, 0.0, 0.1005], [0.0, 0.0, 0.0995]]), &f).is_ok(), "half a millimetre inside is within the limit");
+    let pushed = deep.push_out(&f, 0.002);
+    assert_eq!(pushed, 1);
+    assert!(super::refuse_inside(&deep, &f).is_ok());
+    let s = f.signed(deep.pieces[0].positions[2], 0.3).unwrap();
+    assert!((s - 0.002).abs() < 2e-4, "pushed to the clearance: {s}");
+}
+
+#[test]
+fn a_scarf_s_hanging_ends_hand_over_from_the_head_to_the_body_and_the_rest_follows_the_head() {
+    let grid = |name: &str| Piece::grid(name, 5, 3, 0.01, |i, j| [j as f64 * 0.01, 0.1, 1.5 - i as f64 * 0.05]);
+    let cloth = Cloth { pieces: vec![grid("cap"), grid("point"), grid("left tail"), grid("knot")] };
+    let s = super::headscarf::follow_shares(&cloth);
+    assert_eq!(s.len(), cloth.vertices());
+    assert!(s[..15].iter().all(|&x| x == 1.0) && s[45..].iter().all(|&x| x == 1.0), "cap and knot follow the head");
+    for tail in [&s[15..30], &s[30..45]] {
+        assert_eq!((tail[0], tail[14]), (1.0, 0.0), "the top follows the head, the bottom the body");
+        assert!(tail.windows(3).step_by(3).all(|w| w[0] == w[2]), "a row shares one weight");
+        assert!((0..4).all(|r| tail[3 * r] > tail[3 * (r + 1)]), "falling row by row: {tail:?}");
+    }
+}
+
+#[test]
+fn a_skirt_row_is_laid_by_its_length_round_the_body() {
+    let row = (vec![[-0.1, 0.0, 1.0], [0.0, -0.1, 1.0], [0.1, 0.0, 1.0]], vec![-0.1f64.hypot(0.1), 0.0, 0.1f64.hypot(0.1)]);
+    let p = super::apron::along(&row, 0.5 * 0.1f64.hypot(0.1));
+    assert!((p[0] - 0.05).abs() < 1e-12 && (p[1] + 0.05).abs() < 1e-12, "{p:?}");
+    assert_eq!(super::apron::along(&row, 0.0), [0.0, -0.1, 1.0]);
 }
 
 #[test]

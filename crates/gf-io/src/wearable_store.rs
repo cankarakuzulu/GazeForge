@@ -37,6 +37,14 @@ pub struct WearableManifest {
     pub uv_density: Option<UvDensity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fabric: Option<Fabric>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<Follow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Follow {
+    pub bone: String,
+    pub share: Vec<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -83,6 +91,7 @@ pub struct Extras {
     pub levels: Vec<Level>,
     pub normal: Option<std::path::PathBuf>,
     pub fabric: Option<Fabric>,
+    pub follow: Option<Follow>,
 }
 
 pub const MAKEHUMAN_UNIT_M: f64 = 0.1;
@@ -225,6 +234,7 @@ impl Store {
             levels: Vec::new(),
             uv_density: density(&mesh.positions, &mesh.uvs, &mesh.faces, MAKEHUMAN_UNIT_M),
             fabric: None,
+            follow: None,
         };
         let reference = self.put_manifest("wearables", &manifest)?;
         if let Some(c) = known_category(mhclo_folder(dir).as_deref(), &mhclo_tags(&text)) {
@@ -277,6 +287,7 @@ impl Store {
             attach: Some(attach),
             levels: Vec::new(),
             fabric: None,
+            follow: None,
         };
         Ok((self.put_manifest("wearables", &manifest)?, manifest))
     }
@@ -317,6 +328,7 @@ impl Store {
             uv_density: density(&mesh.positions, &mesh.uvs, &split_levels(mesh.faces.clone(), &extras.levels)?.0, 1.0),
             levels: extras.levels,
             fabric: extras.fabric,
+            follow: extras.follow,
         };
         Ok((self.put_manifest("wearables", &manifest)?, manifest))
     }
@@ -535,6 +547,7 @@ mod tests {
             levels: Vec::new(),
             uv_density: None,
             fabric: None,
+            follow: None,
         }
     }
 

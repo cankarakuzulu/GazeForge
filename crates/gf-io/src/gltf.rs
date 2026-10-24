@@ -1260,6 +1260,30 @@ mod tests {
     }
 
     #[test]
+    fn a_repeating_material_samples_with_wrap_repeat_and_the_others_keep_the_clamped_sampler() {
+        let mut head = lod(vec![[0.0; 3]; 4]);
+        head.material = Some(0);
+        let mut cloth = lod(vec![[0.0; 3]; 4]);
+        cloth.material = Some(1);
+        cloth.name = "fabric_LOD0".into();
+        let fabric = Material { name: "fabric".into(), repeat: true, ..material(None) };
+        let (bytes, _) = glb_with_parts(&[head, cloth], &[], &["m".into()], Sparse::Auto, json!({}), "test", None, &[], &[material(None), fabric]).unwrap();
+        let doc = document(&bytes);
+        let samplers = doc["samplers"].as_array().unwrap();
+        assert_eq!(samplers.len(), 2);
+        assert_eq!((samplers[0]["wrapS"].as_u64(), samplers[0]["wrapT"].as_u64()), (Some(10497), Some(33071)), "the first sampler is unchanged");
+        assert_eq!((samplers[1]["wrapS"].as_u64(), samplers[1]["wrapT"].as_u64()), (Some(10497), Some(10497)));
+        let sampler_of = |m: usize, slot: &str| {
+            let t = if slot == "normal" { &doc["materials"][m]["normalTexture"]["index"] } else { &doc["materials"][m]["pbrMetallicRoughness"]["baseColorTexture"]["index"] };
+            doc["textures"][t.as_u64().unwrap() as usize]["sampler"].as_u64().unwrap()
+        };
+        assert_eq!((sampler_of(0, "base"), sampler_of(0, "normal")), (0, 0));
+        assert_eq!((sampler_of(1, "base"), sampler_of(1, "normal")), (1, 1), "both of the fabric's textures repeat");
+        let (plain, _) = glb_with_parts(&[lod(vec![[0.0; 3]; 4])], &[], &["m".into()], Sparse::Auto, json!({}), "test", None, &[], &[material(None)]).unwrap();
+        assert_eq!(document(&plain)["samplers"].as_array().unwrap().len(), 1, "no repeating material, no second sampler");
+    }
+
+    #[test]
     fn a_missing_material_or_texture_slot_is_refused() {
         let mut head = lod(vec![[0.0; 3]; 4]);
         head.material = Some(1);
