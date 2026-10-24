@@ -858,7 +858,7 @@ pub fn stitch(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
                 let strand_count = input.get("strands_preview").and_then(Value::as_u64).unwrap_or(STRANDS_PREVIEW) as usize;
                 for ((w, item, p, tris, _), cut) in dressed.iter().zip(&cuts) {
                     if w.strands && item.manifest.transparent && item.manifest.attach.is_none() {
-                        let texture = item.manifest.material.get("diffuse").and_then(|r| store.get_ref(r).ok()).and_then(|png| gf_io::png::decode_rgba(&png).ok());
+                        let texture = crate::fabric::card_colour_texture(&store, &w.asset, item, w.material.as_ref(), crate::fabric::PREVIEW_MAX).ok().flatten();
                         if let Some((tw, th, rgba)) = texture {
                             let (ctris, uvs): (Vec<[u32; 3]>, Vec<[gf_geom::Uv; 3]>) = {
                                 let (t, u) = crate::tasks::mesh::garment_triangles(item, p);

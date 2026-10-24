@@ -247,6 +247,19 @@ pub fn look(store: &Store, asset: &str, item: &Wearable, material: Option<&WearM
     Ok(made)
 }
 
+pub fn card_colour_texture(store: &Store, asset: &str, item: &Wearable, material: Option<&WearMaterial>, max: usize) -> Result<Option<(usize, usize, Vec<u8>)>, String> {
+    if !item.manifest.material.contains_key("diffuse") {
+        return Ok(None);
+    }
+    match material.and_then(WearMaterial::canonical) {
+        None => decode(store, item, "diffuse"),
+        Some(m) => {
+            let l = look(store, asset, item, Some(&m), max)?;
+            Ok(l.albedo.clone().map(|a| (l.width, l.height, a)))
+        }
+    }
+}
+
 fn orm_from(ao: &(usize, usize, Vec<u8>), roughness: f32) -> (usize, usize, Vec<u8>) {
     let rough = (roughness * 255.0).round() as u8;
     (ao.0, ao.1, ao.2.chunks_exact(4).flat_map(|p| [p[0], rough, 0, 255]).collect())

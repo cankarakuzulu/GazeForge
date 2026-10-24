@@ -2058,11 +2058,11 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                         return Err(format!("the scalp cap keeps off {CAP_FACE:?}, and the skin regions are {:?}", gf_core::skin_regions::NAMES));
                     }
                     let scalp: Vec<f64> = regions.weights.iter().map(|w| (1.0 - face.iter().map(|&k| w[k] as f64).sum::<f64>()).clamp(0.0, 1.0)).collect();
-                    for ((item, _, _, ladder, row), positions) in worn.iter().zip(&placed) {
+                    for (((item, _, _, ladder, row), positions), w) in worn.iter().zip(&placed).zip(&worn_refs) {
                         if row["scalp_cap"] != true {
                             continue;
                         }
-                        let decoded = item.manifest.material.get("diffuse").and_then(|r| store.get_ref(r).ok()).and_then(|png| gf_io::png::decode_rgba(&png).ok());
+                        let decoded = crate::fabric::card_colour_texture(&store, &w.asset, item, w.material.as_ref(), wear_max).ok().flatten();
                         let Some((colour, (w, h, rgba))) = decoded.and_then(|d| super::wearable::hair_colour(&d.2).map(|c| (c, d))) else {
                             cap_parts.push((item.manifest.name.clone(), Vec::new(), [0.0; 3]));
                             continue;
@@ -2079,11 +2079,11 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                 {
                     let mut hairs = Vec::new();
                     let chosen = worn.iter().any(|w| w.4["strands"] == true);
-                    for ((item, _, _, ladder, row), positions) in worn.iter().zip(&placed) {
+                    for (((item, _, _, ladder, row), positions), worn_ref) in worn.iter().zip(&placed).zip(&worn_refs) {
                         if !item.manifest.transparent || item.manifest.attach.is_some() || (chosen && row["strands"] != true) {
                             continue;
                         }
-                        let Some((w, h, rgba)) = item.manifest.material.get("diffuse").and_then(|r| store.get_ref(r).ok()).and_then(|png| gf_io::png::decode_rgba(&png).ok()) else {
+                        let Some((w, h, rgba)) = crate::fabric::card_colour_texture(&store, &worn_ref.asset, item, worn_ref.material.as_ref(), wear_max).ok().flatten() else {
                             strand_rows.push(json!({"wearable": item.manifest.name, "strands": 0, "reason": "no colour texture to trace"}));
                             continue;
                         };
