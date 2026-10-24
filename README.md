@@ -549,55 +549,67 @@ gazeforge wearable make   --store DIR --spec FILE --base BASE_OBJ --kind headsca
     forehead) to the nape, over the ears or behind them (`--ears over|behind`). It is tied under the chin (`--tie chin`:
     straps along the jaw to a knot, two short ends, and the point hanging down the back) or at the nape (`--tie nape`:
     a knot and two tails). `--tail 1` hangs the point or the tails down to half way between the rig's `neck_01` and
-    `spine_03` joints, about the shoulder blades. The default ease is 8 mm, room for a hair cap.
+    `spine_03` joints, about the shoulder blades. The default ease is 8 mm, room for a hair cap. The scarf moves with
+    the head: the cap and a nape knot follow the head bone, the straps run from the head at the jaw to a chin knot
+    shared by head and neck, and the point, tails and hanging ends hand over to the body towards their tips, so
+    turning the head keeps the pieces together.
   - `--kind shawl`: a triangle folded round the neck, over the shoulders and upper arms, with the back point at
     mid-back (`--back 1`). Its front ends are knotted at the chest with two ends hanging towards the waist
     (`--knot knot`, `--front 1`) or crossed over each other (`--knot cross`). Knitted, 10 mm ease. Wear it over other
     clothes with a higher `layer` (it carries `z_depth` 70; MakeHuman's suits are 50), and it is pushed out over them.
-  - `--kind apron`: a front panel hung from the natural waist to the knee (`--length 1`), hip to hip (`--width 1`),
-    widening towards the hem (`--flare-deg 6`). A band runs round the waist and is knotted at the back with two ties,
-    and `--bib on` adds a bib held by a neck strap.
+  - `--kind apron`: a panel hung from the natural waist to the knee (`--length 1`), hip to hip (`--width 1`),
+    widening towards the hem (`--flare-deg 6`). The panel is laid round the body, so the flare wraps the hips and legs
+    and the hem stands off them like a cone. A band runs round the waist and is knotted at the back with two ties, and
+    `--bib on` adds a bib held by a neck strap.
   - Common options: `--ease-mm` (distance from the body), `--spacing-mm` (edge length, which sets the vertex count),
     `--colour`, `--tile-mm` (the cloth one texture repeat covers) and `--out-obj` (the mesh as made).
 
-  The cloth is quads only, at a game density: about 2,000-2,500 vertices for a headscarf, 1,400-1,700 for a shawl and
-  800-1,200 for an apron. Its UVs are in metres divided by the tile size, so the generated fabric texture (a printed
-  cotton, a knit or a twill, with a normal map) tiles at the same scale everywhere. The glb samples it with repeat
-  wrapping. The wearable's manifest records `fabric` (tile size, UV units per metre, the spread of texel density and
-  the parameters). Every face is drawn on both sides. The body under the cloth is hidden where the cloth lies within
-  3-4 cm of it.
+  In both clients, **Make a garment…** in the Body shape, clothes and hair panel's wearables section takes the kind and
+  its main options, runs the command as a job with its progress, and wears the result: one undo step (the garment
+  stays in the store). The task list has the same command as "Make a garment on the character".
+
+  The cloth is quads only, at a game density. Its UVs are in metres divided by the tile size, so the generated fabric
+  texture (a printed cotton, a knit or a twill, with a normal map) tiles at the same scale everywhere. The glb, the
+  `wearable.texture` look and both clients' previews sample it with repeat wrapping; a fabric laid on a made garment
+  with a material override is baked a whole number of times per tile (the nearest to the asked repeats), so it
+  still tiles. The wearable's manifest records `fabric` (tile size, UV units per metre, the spread of texel density
+  and the parameters) and the headscarf's `follow` shares. Every face is drawn on both sides. The body under the
+  cloth is hidden where the cloth lies within 3-4 cm of it.
 
   How the cloth is placed: the headscarf's cap is a quad disk, cast from the head's centre onto the head and smoothed
-  at its ease. The shawl and apron hang like strings in vertical planes: over the shoulders, belly or thighs, then
-  straight down. The bib and straps lie taut, and the knots are small quad ellipsoids. After smoothing, every vertex is
-  kept at its ease, and faces that dip into the body are lifted. This is a rule-based drape, not a simulation, so the
-  only folds are the ones the knots and ends make.
+  at its ease; its edge runs through anchors found by rays from outside the head, retried a few millimetres up and
+  down and mirrored from the other side when one misses or lands far from its mirror. The shawl hangs like a string in
+  vertical planes over the shoulders, then straight down; the apron hangs the same way in planes through the waist's
+  centre. The bib and straps lie taut, and the knots are small quad ellipsoids. After smoothing, every vertex is kept at
+  its ease, faces that dip into the body are lifted, and any vertex nearer the body than 2 mm is pushed out. A garment
+  with a vertex more than 1 mm inside the body at rest (by the nearest surface and by ray parity) is refused, not
+  stored. This is a rule-based drape, not a simulation, so the only folds are the ones the knots and ends make.
 
-  Measured on three bodies: a child (age 0.2), a thin adult, and a heavy elder woman (gender 0, age 0.85, weight 0.8,
-  height 0.3).
-  - Inside the body, as made: 0 vertices.
-  - Inside the exported, skinned glb at rest: 0 vertices on every level, except 1 vertex at 0.9 mm on the child
-    headscarf's coarsest level.
-  - Head turned 40 degrees and both arms 30 degrees down: at most 1 vertex on any level, up to 3.1 mm.
-  - The elder's garments worn by the child and the thin adult through their binding: the same, at most 1 vertex, up to
-    4.6 mm.
-  - Texel density: the middle 90 % of the area lies within 0.76-1.16 of the intended density on a headscarf, 0.45-1.34
-    on a shawl (the cloth that bridges an A-pose arm and the chest stretches) and 0.99-1.01 on an apron.
-  - Time: a garment takes 7-13 s, mostly loading the character and binding.
+  Measured on four bodies (a child, age 0.2; a thin woman, weight 0.05; a heavy man, weight 1; a heavy elder woman,
+  age 0.85, weight 0.8, height 0.3): eleven garments, two aprons flared 25 degrees, and the elder's headscarf worn by
+  the other three through its binding.
+  - Cloth: all quads; 2,101-2,506 vertices per headscarf, 1,421-1,682 per shawl, 720-1,249 per apron. Triangles per
+    level of detail (LOD0-5): the elder's headscarf 4,158 / 1,988 / 930 / 414 / 179 / 84, her shawl 3,144 / 1,548 /
+    720 / 317 / 138 / 64, the heavy man's apron with a bib 2,060 / 910 / 391 / 165 / 72 / 34.
+  - Inside the body, in the exported, skinned glb (a vertex more than 1 mm inside by the nearest surface and by ray
+    parity): 0 on every level, at rest, with the head turned 40 degrees, with both arms 30 degrees down and with both.
+  - Texel density: the middle 90 % of the area lies within 0.70-1.18 of the intended density on a headscarf, 0.47-1.29
+    on a shawl (the cloth that bridges an A-pose arm and the chest stretches) and 0.95-1.05 on an apron.
+  - Time: a garment takes 5-17 s, mostly loading the character and binding.
 
   Not done yet:
-  - Neither client has a panel or task for making garments.
-  - Both previews sample textures with the V wrap clamped, so a made garment's fabric may show stretched rows there
-    (not checked in either client). The glb is correct.
-  - Skinned cloth does not collide. The body-through-garment pose check (12 poses, LOD0) fails on aprons and shawls
-    in its `arms_up` pose: 104-303 body vertices on the aprons and 13-26 on the shawls, up to 30 mm. In this rig that
-    pose swings the arms down and in front of the body. A render of the elder's apron shows the hands in front of the
-    cloth, which the check cannot tell from skin through it, so part of the count may be that.
-  - The child's chin-tied headscarf fails the same check at rest: 147 head vertices, normals pointing up, 2-3 cm
-    above the knot under the chin. They read as the mouth's inside, not skin through the knot, but this is not
-    proven.
-  - Triangles per level of detail (LOD0-5): headscarf 4,340 / 2,081 / 969 / 439 / 193 / 89, shawl 3,084 / 1,512 / 704 /
-    312 / 134 / 65, apron with a bib 1,870 / 823 / 346 / 152 / 65 / 30 (the elder's).
+  - Skinned cloth does not collide. Counting the body vertices that come out through the cloth in twelve test poses
+    (within 3 cm of it, on its outside): with the arms raised, which in this rig swings them down and in front of the
+    body, 136-258 on the aprons and 18-65 on two of the four shawls, up to 30 mm; a 25-degree apron also takes 88 when
+    the legs spread. Part of the apron count is the hands in front of the cloth, which the count cannot tell from skin
+    through it.
+  - Headscarves: at rest, 24 head vertices on the heavy man's scarf and, through the binding, 99 on the child and 18
+    on the thin woman wearing the elder's, up to 30 mm; with the neck bent forward, 3 head vertices under the thin
+    woman's scarf. The heavy man's are on the forehead 2-3 cm above the cap's front edge, the child's 2-3 cm above the
+    chin knot and the thin woman's just under the front edge; whether they are skin through the cloth or a misreading
+    of the count is not proven (the at-rest counts were the same before the scarf followed the head: 24, and 72 and 17
+    on the earlier make of the elder's scarf). A head nodded with the head bone alone can bring the cap's back edge to
+    the nape; not measured.
 
 When worn, each item is pushed out of the body (opaque items), layered over the items under it (by its `layer`, or
 MakeHuman's `z_depth` when it has none: lower is closer to the skin; on equal depths the item listed later in the spec

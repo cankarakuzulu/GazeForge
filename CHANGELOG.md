@@ -49,7 +49,6 @@ open, with its last measurement, rather than left out.
   the 1024 preview; the 10 mm repeat of 5 mm stripes (a dark and a light band) measures 10.8 mm on a fitted suit and
   10.4 mm on a hat (the fabric is sized on the modelled garment, so it stretches with the fit); three overrides add
   about 2.8 s and 15 MB to a 13.6 s, 21 MB export.
-
 - **A whole character in Godot by dropping the glb in.** New addon `clients/godot-addon/addons/gazeforge` (one plugin to
   enable, the humanoid, physics and skin folders beside it): before a file's first import it writes its import options
   (no generated mesh LODs; for a rigged character the preset's bone map with Godot's rest fixer and fix silhouette);
@@ -82,23 +81,26 @@ open, with its last measurement, rather than left out.
   extension). Two items worn under one name (one sword on each hand) are two parts: the second and later take the
   first free suffix (`sword_2`), in their node names and spring joints too, and the sidecar row names it as
   `node_name`; a character without such names exports byte for byte as before.
-- **Garments made on the character (`wearable make`, `wearable.make`).** A headscarf (tied under the chin or at the
-  nape, over or behind the ears, with a knot and a point or two tails), a shawl (knotted or crossed at the chest) and an
-  apron (waist to knee, flared, with an optional bib) are shaped from the character's own body, head, face landmarks
-  and rig joints. They are quad cloth with fabric UVs in metres and a generated tiling texture with a normal map, and
-  are stored and bound like `wearable bind`, so any body can wear them, skinned from the body's weights. The manifest
-  records the fabric (`fabric`: tile size, UV units per metre, density spread, parameters). glb exports sample a made
-  garment's textures with repeat wrapping, a second sampler written only when such a garment is worn (other exports
-  are byte-identical: checked on a cape export, same sha256 as before). Measured on a child, a thin adult and a heavy elder woman (nine
-  garments, plus the elder's three worn by the other two through their binding):
-  - Cloth: all quads; 2,022-2,412 vertices per headscarf, 1,425-1,700 per shawl, 819-1,142 per apron.
-  - Inside the body: 0 vertices and 0 faces where each was made. In the exported, skinned glb at rest: 0 vertices on
-    every level, except 1 vertex at 0.9 mm on the child headscarf's coarsest level. Head turned 40 degrees and arms 30
-    degrees down: at most 1 vertex, up to 4.6 mm.
-  - Texel density: 90 % of the area lies within 0.45-1.34 of the intended density, and within 0.99-1.01 on aprons.
-  - Time: 7-13 s per garment.
-  - Open: the body-through-garment pose check fails in its `arms_up` pose on aprons and shawls, and at rest on the
-    child's chin-tied headscarf (details in the README). Neither client has a panel or task for this yet.
+- **Garments made on the character (`wearable make`, `wearable.make`, Make a garment… in both clients).** A headscarf
+  (tied under the chin or at the nape, over or behind the ears, with a knot and a point or two tails), a shawl (knotted
+  or crossed at the chest) and an apron (waist to knee, flared round the hips and legs like a cone, with an optional
+  bib) are shaped from the character's own body, head, face landmarks and rig joints. They are quad cloth with fabric
+  UVs in metres and a generated tiling texture with a normal map, and are stored and bound like `wearable bind`, so
+  any body can wear them, skinned from the body's weights; a headscarf moves with the head (its point, tails and ends
+  hand over to the body). The manifest records the fabric (`fabric`: tile size, UV units per metre, density spread,
+  parameters). glb exports, `wearable.texture` (`repeat`) and both clients' previews sample a made garment's
+  textures with repeat wrapping (a second glb sampler, written only when such a garment is worn); a fabric override on
+  one is baked a whole number of times per tile. A garment with a vertex more than 1 mm inside the body is refused.
+  The Body shape, clothes and hair panel's Make a garment… runs it as a job with progress and wears the result as one
+  undo step; the task list has "Make a garment on the character". Measured on four bodies (a child, a thin woman, a
+  heavy man and a heavy elder woman; eleven garments, two 25-degree aprons and the elder's headscarf on the others):
+  - Cloth: all quads; 2,101-2,506 vertices per headscarf, 1,421-1,682 per shawl, 720-1,249 per apron.
+  - Inside the body in the exported, skinned glb: 0 vertices on every level, at rest, head turned 40 degrees, arms 30
+    degrees down and both.
+  - Texel density: 90 % of the area within 0.47-1.29 of the intended density, and within 0.95-1.05 on aprons.
+  - Time: 5-17 s per garment.
+  - Open: skinned cloth does not collide, so raised arms come through aprons and shawls; some head vertices read as
+    outside headscarves at rest or with the neck bent (details in the README).
 - **A Skin panel in the browser.** Create a skin from the base's landmark table and a look, change the look and export
   size, add layers and presets, and edit a layer (live or baked, pattern, amount, second state, colour, seed, order,
   remove, clear its painted marks), each change an undo step; the head shows the skin in the lit render modes. The
