@@ -1505,6 +1505,7 @@ function setBody(spec) {
   notify("body");
   scheduleDirty();
   scheduleSettle();
+  refreshSkin();
 }
 
 function skinChanged() {
@@ -1522,10 +1523,12 @@ function setSkin(spec) {
 async function refreshSkin() {
   if (D.skinBusy) { D.skinAgain = true; return; }
   const skin = D.start.skin ? JSON.parse(JSON.stringify(D.start.skin)) : null;
-  const key = skin ? JSON.stringify(skin) : null;
+  const body = typeof D.start.body?.pack === "string" ? D.start.body.pack : null;
+  const key = skin ? JSON.stringify({ skin, body }) : null;
   if (key === D.skinHave) return;
   if (!skin) {
     V.setSkin(0, 0, null);
+    V.setBodySkin(0, 0, null);
     D.skinHave = null;
     D.skinStatus = { state: "none" };
     skinChanged();
@@ -1536,9 +1539,11 @@ async function refreshSkin() {
   D.skinStatus = { state: "busy" };
   skinChanged();
   try {
-    const r = await api("skin.preview", { store, game: D.base.game, skin });
+    const r = await api("skin.preview", body ? { store, game: D.base.game, skin, body } : { store, game: D.base.game, skin });
     if (r.vertices !== D.n) throw new Error(tr("skin.base_mismatch", { head: D.n, skin: r.vertices }));
     V.setSkin(r.size, r.size, new Uint8Array(bytesOf(r.albedo_rgba_u8_b64)));
+    if (r.body) V.setBodySkin(r.body.size, r.body.size, new Uint8Array(bytesOf(r.body.albedo_rgba_u8_b64)));
+    else V.setBodySkin(0, 0, null);
     D.skinHave = key;
     D.skinStatus = { state: "ready", problems: r.problems || [] };
   } catch (e) {

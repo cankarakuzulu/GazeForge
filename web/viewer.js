@@ -546,6 +546,8 @@ export class Viewer {
     }
     const s = this.skinCPU;
     this.skinTex = s ? this.materialTexture(s.width, s.height, s.rgba) : null;
+    const b = this.bodySkinCPU;
+    this.bodySkinTex = b ? this.materialTexture(b.width, b.height, b.rgba) : null;
     this.labelKey = "";
   }
 
@@ -698,7 +700,13 @@ export class Viewer {
     this.skinTex = rgba ? this.materialTexture(width, height, rgba) : null;
   }
 
-  drawSkin(p, lod) {
+  setBodySkin(width, height, rgba) {
+    if (this.bodySkinTex) this.gl.deleteTexture(this.bodySkinTex);
+    this.bodySkinCPU = rgba ? { width, height, rgba } : null;
+    this.bodySkinTex = rgba ? this.materialTexture(width, height, rgba) : null;
+  }
+
+  drawSkin(p, lod, texture = this.skinTex) {
     const gl = this.gl;
     gl.uniform1i(p.u("matOn"), 1);
     gl.uniform4fv(p.u("matCol"), [1, 1, 1, 1]);
@@ -706,7 +714,7 @@ export class Viewer {
     gl.uniform1i(p.u("matGlass"), 0);
     gl.uniform1i(p.u("matHasTex"), 1);
     gl.activeTexture(gl.TEXTURE8);
-    gl.bindTexture(gl.TEXTURE_2D, this.skinTex);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.drawArrays(gl.TRIANGLES, 0, lod.tri * 3);
     gl.uniform1i(p.u("matOn"), 0);
     gl.activeTexture(gl.TEXTURE0);
@@ -1300,6 +1308,7 @@ export class Viewer {
       this.bindMesh(mp, m, lod);
       if (lit && m.look) this.drawParts(mp, m, false);
       else if (lit && m.kind === "head" && this.skinTex && this.opts.skin && lod.uv) this.drawSkin(mp, lod);
+      else if (lit && m.id === "stitch-body" && this.bodySkinTex && this.opts.skin && lod.uv) this.drawSkin(mp, lod, this.bodySkinTex);
       else gl.drawArrays(gl.TRIANGLES, 0, lod.tri * 3);
     }
     if (lit && meshes.some((m) => m.look)) {

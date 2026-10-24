@@ -393,7 +393,7 @@ mod tests {
         let mut fixed = uvs.clone();
         for (tri, uv) in t.iter().zip(fixed.iter_mut()) {
             for k in 0..3 {
-                if tri[k] as usize % around == 0 && tri.iter().any(|&v| v as usize % around == around - 1) {
+                if (tri[k] as usize).is_multiple_of(around) && tri.iter().any(|&v| v as usize % around == around - 1) {
                     uv[k][0] = 0.95;
                 }
             }

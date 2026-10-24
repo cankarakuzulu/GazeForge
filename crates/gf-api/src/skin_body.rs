@@ -245,7 +245,11 @@ pub fn run(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     let started = Instant::now();
     let look = crate::skin::resolve_look(input)?;
     let size = input.get("size").and_then(Value::as_u64).map_or(crate::skin::DEFAULT_SIZE, |s| s as usize);
-    let store = Store::open(Path::new(text(input, "store"))).map_err(ApiError::not_found)?;
+    let root = text(input, "store");
+    if !Path::new(root).join("game").is_dir() {
+        return Err(ApiError::not_found(format!("{root}: not a store (no game folder)")));
+    }
+    let store = Store::open(Path::new(root)).map_err(ApiError::not_found)?;
     let (manifest, mesh) = store.load_game(text(input, "game")).map_err(ApiError::not_found)?;
     let (_, dense) = store.load_pack(&manifest.pack).map_err(ApiError::not_found)?;
     let (_, pack) = store.load_body(text(input, "body")).map_err(ApiError::not_found)?;
@@ -304,4 +308,38 @@ pub fn run(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     let mut report = made.report;
     report["source"] = source;
     Ok(json!({"albedo": albedo_path, "normal": normal_path, "orm": orm_path, "regions": regions_path, "report": report, "seconds": started.elapsed().as_secs_f64()}))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use serde_json::json;
+
+    use crate::error::Code;
+    use crate::{Ctx, call, error_code};
+
+    #[test]
+    fn flipping_rows_reverses_the_image_rows_only() {
+        let rgba: Vec<u8> = (0..2 * 2 * 4).map(|x| x as u8).collect();
+        let flipped = super::flip_rows(&rgba, 2);
+        assert_eq!(&flipped[..8], &rgba[8..]);
+        assert_eq!(&flipped[8..], &rgba[..8]);
+        assert_eq!(super::flip_rows(&flipped, 2), rgba);
+    }
+
+    #[test]
+    fn skin_body_refuses_a_missing_store_and_a_bad_size() {
+        let ctx = Ctx { jobs_dir: std::env::temp_dir(), exe: PathBuf::from("x"), job_id: None, projects: std::env::temp_dir() };
+        let store = std::env::temp_dir().join("gf_skin_body_test_store");
+        let _ = std::fs::remove_dir_all(&store);
+        let input = json!({"store": store.display().to_string(), "game": "sha256:00", "body": "sha256:01", "out": std::env::temp_dir().join("gf_skin_body_out").display().to_string()});
+        let r = call(&ctx, "skin.body", &input);
+        assert_eq!(error_code(&r), Some(Code::NotFound), "{r}");
+        assert!(!store.exists(), "a missing store was created");
+        let mut big = input.clone();
+        big["size"] = json!(16384);
+        let r = call(&ctx, "skin.body", &big);
+        assert_eq!(error_code(&r), Some(Code::InvalidInput), "{r}");
+    }
 }

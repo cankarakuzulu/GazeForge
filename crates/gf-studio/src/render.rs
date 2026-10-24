@@ -133,6 +133,7 @@ struct GpuExtra {
     colour: [f32; 3],
     has_uv: bool,
     has_ref: bool,
+    body: bool,
 }
 
 struct GpuLook {
@@ -187,7 +188,7 @@ enum Draw {
     EyePart(u32, usize, bool),
     Points(u32, usize),
     Lines(LinePipe, u32, u32, u32),
-    Extra(MeshPipe, u32, usize),
+    Extra(MeshPipe, u32, usize, bool),
     ExtraPoints(u32, usize),
 }
 
@@ -212,6 +213,7 @@ pub struct Renderer {
     sampler: wgpu::Sampler,
     white: Option<wgpu::BindGroup>,
     skin: Option<SkinTexture>,
+    body_skin: Option<wgpu::BindGroup>,
     looks: std::collections::HashMap<String, Vec<GpuLook>>,
     point: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
@@ -410,6 +412,7 @@ impl Renderer {
             sampler,
             white: None,
             skin: None,
+            body_skin: None,
             looks: std::collections::HashMap::new(),
             point,
             lines,
@@ -457,7 +460,25 @@ impl Renderer {
         self.sync_skin(device, queue, &mut world.skin);
     }
 
+    fn sync_body_skin(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, skin: &mut crate::skin::SkinUi) {
+        if skin.spec.is_none() {
+            self.body_skin = None;
+            skin.body_dirty = false;
+            return;
+        }
+        if !std::mem::take(&mut skin.body_dirty) {
+            return;
+        }
+        self.body_skin = skin
+            .work
+            .as_ref()
+            .and_then(|w| w.body.as_ref().map(|b| (w.size, b)))
+            .filter(|(size, b)| b.albedo.len() == size * size * 4)
+            .map(|(size, b)| material_bind(device, queue, &self.g2, &self.sampler, size, size, &b.albedo));
+    }
+
     fn sync_skin(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, skin: &mut crate::skin::SkinUi) {
+        self.sync_body_skin(device, queue, skin);
         if skin.spec.is_none() {
             self.skin = None;
             skin.dirty = None;
@@ -529,7 +550,7 @@ impl Renderer {
             layout: &self.g1,
             entries: &entries.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect::<Vec<_>>(),
         });
-        GpuExtra { key: e.key, tri: tri as u32, verts: verts as u32, bind, colour: e.colour, has_uv, has_ref }
+        GpuExtra { key: e.key, tri: tri as u32, verts: verts as u32, bind, colour: e.colour, has_uv, has_ref, body: e.id == "stitch-body" }
     }
 
     fn make_eyes(&self, device: &wgpu::Device, e: &crate::session::EyeMesh) -> GpuEyes {
@@ -872,7 +893,12 @@ impl Renderer {
                     u[88] = 0.0;
                 }
                 u[100..104].copy_from_slice(&[1.0, if x.has_ref { 1.0 } else { 0.0 }, if x.has_uv { 1.0 } else { 0.0 }, if o.seams { 1.0 } else { 0.0 }]);
-                first.draws.push(Draw::Extra(if o.points { MeshPipe::Biased } else { MeshPipe::Plain }, chunk(u, &mut uni), k));
+                let skinned = o.skin && x.body && x.has_uv && self.body_skin.is_some();
+                if skinned {
+                    u[152..156].copy_from_slice(&[1.0; 4]);
+                    u[156..160].copy_from_slice(&[1.0, 0.45, 0.0, 1.0]);
+                }
+                first.draws.push(Draw::Extra(if o.points { MeshPipe::Biased } else { MeshPipe::Plain }, chunk(u, &mut uni), k, skinned));
             }
             passes.push(first);
             let planes = viewer::planes(o, &st.bounds);
@@ -898,7 +924,7 @@ impl Renderer {
                 u[163] = 0.0;
                 let c = chunk(u, &mut uni);
                 for k in 0..self.extras.len() {
-                    last.draws.push(Draw::Extra(MeshPipe::Xray, c, k));
+                    last.draws.push(Draw::Extra(MeshPipe::Xray, c, k, false));
                 }
             }
             if has_head && o.points {
@@ -990,6 +1016,7 @@ impl Renderer {
         let bg = background(st.opts.dark);
         let white = self.white.as_ref();
         let skin_bind = self.skin.as_ref().map(|t| &t.bind);
+        let body_bind = self.body_skin.as_ref();
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         let (mut draws, mut pass_count) = (0usize, 0usize);
         for (r, passes) in &plans {
@@ -1050,7 +1077,7 @@ impl Renderer {
                             pass.set_bind_group(2, bind.or(white).expect("material default"), &[]);
                             pass.draw(first * 3..(first + count) * 3, 0..1);
                         }
-                        Draw::Extra(pipe, c, k) => {
+                        Draw::Extra(pipe, c, k, skinned) => {
                             let x = &self.extras[*k];
                             let i = match pipe {
                                 MeshPipe::Plain => 0,
@@ -1061,7 +1088,7 @@ impl Renderer {
                             pass.set_pipeline(&self.mesh[i]);
                             pass.set_bind_group(0, &self.uniform_bg, &[(*c as u64 * USTRIDE) as u32]);
                             pass.set_bind_group(1, &x.bind, &[]);
-                            pass.set_bind_group(2, white.expect("material default"), &[]);
+                            pass.set_bind_group(2, if *skinned { body_bind.or(white) } else { white }.expect("material default"), &[]);
                             pass.draw(0..x.tri * 3, 0..1);
                         }
                         Draw::ExtraPoints(c, k) => {

@@ -52,6 +52,7 @@ pub struct SkinUi {
     pub undone: Vec<Option<SkinSpec>>,
     pub revision: u64,
     pub dirty: Option<Dirty>,
+    pub body_dirty: bool,
     pub hover: Option<[f64; 3]>,
     pub last_error: Option<String>,
 }
@@ -80,6 +81,7 @@ impl Default for SkinUi {
             undone: Vec::new(),
             revision: 0,
             dirty: None,
+            body_dirty: false,
             hover: None,
             last_error: None,
         }
@@ -172,21 +174,24 @@ impl World {
             return;
         }
         let existing = self.skin.work.take().filter(|w| w.landmarks_ref == spec.landmarks);
+        let body = self.skin_body_pack();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let out = (|| -> Result<SkinWork, String> {
                 let store = Store::open(Path::new(&store))?;
-                match existing {
+                let mut work = match existing {
                     Some(mut work) => {
                         work.sync(&store, &spec)?;
-                        Ok(work)
+                        work
                     }
                     None => {
                         let (manifest, mesh) = store.load_game(&game)?;
                         let (_, dense) = store.load_pack(&manifest.pack)?;
-                        SkinWork::new(&store, &spec, PREVIEW_SIZE, &dense.positions, &mesh)
+                        SkinWork::new(&store, &spec, PREVIEW_SIZE, &dense.positions, &mesh)?
                     }
-                }
+                };
+                work.sync_body(&store, body.as_deref())?;
+                Ok(work)
             })();
             let _ = tx.send(out);
         });
@@ -209,6 +214,7 @@ impl World {
                 }
                 let size = work.size;
                 self.skin.work = Some(work);
+                self.skin.body_dirty = true;
                 self.skin.mark(Some(Dirty::full(size)));
                 self.skin.status = tr("skin.ready").into();
                 self.skin.last_error = None;
@@ -219,6 +225,20 @@ impl World {
             }
         }
         if self.skin.pending {
+            self.skin_rebuild();
+        }
+    }
+
+    pub fn skin_body_pack(&self) -> Option<String> {
+        self.session.as_ref().and_then(|s| s.character.body.get("pack")).and_then(Value::as_str).map(str::to_string)
+    }
+
+    pub fn skin_body_check(&mut self) {
+        if !self.skin.ready() || self.skin.last_error.is_some() {
+            return;
+        }
+        let have = self.skin.work.as_ref().and_then(|w| w.body.as_ref()).map(|b| b.pack.clone());
+        if have != self.skin_body_pack() {
             self.skin_rebuild();
         }
     }
@@ -572,7 +592,8 @@ impl World {
                     .collect()
             })
             .unwrap_or_default();
-        json!({"spec": self.skin.spec.as_ref().map(SkinSpec::canonical), "status": self.skin.status, "busy": self.skin.busy(), "size": self.skin.work.as_ref().map(|w| w.size),
+        let body = self.skin.work.as_ref().and_then(|w| w.body.as_ref()).map(|b| json!({"pack": b.pack, "albedo_sha256": gf_core::hash::sha256_hex(&b.albedo), "delta_e2000": b.report["seam"]["delta_e2000_after"]}));
+        json!({"spec": self.skin.spec.as_ref().map(SkinSpec::canonical), "status": self.skin.status, "busy": self.skin.busy(), "size": self.skin.work.as_ref().map(|w| w.size), "body": body,
                "masks": masks, "revision": self.skin.revision, "undo": self.skin.done.len(), "redo": self.skin.undone.len(), "error": self.skin.last_error})
     }
 }

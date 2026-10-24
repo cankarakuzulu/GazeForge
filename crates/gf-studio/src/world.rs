@@ -282,6 +282,7 @@ impl World {
         }
         self.face_poll();
         self.skin_poll();
+        self.skin_body_check();
         self.wearables_poll();
         self.journal_tick();
         self.stitch_poll();

@@ -230,7 +230,7 @@ pub fn fit(head: &[Sample], body: &[Sample], period: f64) -> Option<SeamFit> {
     }
     let gain = ratio_fit(head_mean, &body_colours, [1.0; 3]);
     let mut fit = SeamFit { gain, ..SeamFit::identity(period) };
-    let mut raw = vec![[1.0f32; 3]; SECTORS];
+    let mut raw = [[1.0f32; 3]; SECTORS];
     for (s, slot) in raw.iter_mut().enumerate() {
         let hs: Vec<[f32; 3]> = head.iter().filter(|x| fit.sector_of(x.0) == s).map(|x| x.1).collect();
         let bs: Vec<[f32; 3]> = body.iter().filter(|x| fit.sector_of(x.0) == s).map(|x| mul(x.1, gain)).collect();
