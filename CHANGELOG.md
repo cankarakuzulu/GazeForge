@@ -50,6 +50,27 @@ open, with its last measurement, rather than left out.
   10.4 mm on a hat (the fabric is sized on the modelled garment, so it stretches with the fit); three overrides add
   about 2.8 s and 15 MB to a 13.6 s, 21 MB export.
 
+- **A whole character in Godot by dropping the glb in.** New addon `clients/godot-addon/addons/gazeforge` (one plugin to
+  enable, the humanoid, physics and skin folders beside it): before a file's first import it writes its import options
+  (no generated mesh LODs; for a rigged character the preset's bone map with Godot's rest fixer and fix silhouette);
+  on import the bones take Godot's humanoid names, spring bones and cloth are built and then placed on the renamed,
+  rest-fixed bones, and every level of every part gets a distance band so exactly one draws. An autoload `GazeForge`
+  does the same at run time (`GazeForge.load_character(path)`), with a GDScript port of Godot's rest fixer. Measured
+  on a dressed character (suit, cloth cape, spring-bone hair, `game_engine`, six levels), editor import and run time
+  alike: one level per part at every distance, switching at 5.8 / 14.5 / 36.3 / 90.6 / 226.6 m (within one 2 cm step);
+  every capsule on its renamed bone within 0.085 mm; hair and cape 0 mm into the body (66 / 84 mm without the
+  capsules); the run-time skeleton, binds and drawn vertices equal the editor import's (0.00 mm), and a baked clip's
+  bones within 0.0003 mm (against an editor import with its key optimizer off); 46 clips of
+  Quaternius' Universal Animation Library (CC0, T-pose rig) played through Godot's retargeting put hands and feet in
+  the clips' directions within 1.6 degrees on average, 3.9 at the 95th percentile, 7.1 at worst (36 degrees mean
+  without fix silhouette, 43 with a left/right swapped map). Gates: `tests/lod_test.gd`, `tests/character_test.gd`
+  (fails on every capsule when the colliders are looked up by their original bone names), `tests/rest_parity_test.gd`,
+  `tests/retarget_test.gd`.
+- **`GAZEFORGE_lod`.** `export-glb` writes the levels of detail into the glb: every part's nodes by level, one ladder
+  of screen sizes, the character's bounds and the switch distances at a 75 degree field of view
+  ([contract](extensions/GAZEFORGE_lod/README.md)); the sidecar repeats them as `lod_ranges`. Nothing else in the
+  file changes (checked: the JSON and binary chunks of a dressed export equal the previous exporter's but for the
+  extension).
 - **A Skin panel in the browser.** Create a skin from the base's landmark table and a look, change the look and export
   size, add layers and presets, and edit a layer (live or baked, pattern, amount, second state, colour, seed, order,
   remove, clear its painted marks), each change an undo step; the head shows the skin in the lit render modes. The
@@ -320,6 +341,12 @@ open, with its last measurement, rather than left out.
 
 ### Changed
 
+- **Godot physics placement.** `gazeforge_physics` keeps every collider as mesh-space points and a bone index and
+  places it through the skin's bind poses (`GazeForgePhysicsExtension.resolve`), so capsules survive a bone rename and
+  a rewritten rest; the cloth skins its pins and its starting shape through the bind poses too, and its colliders are
+  bone indices. Placements are unchanged where nothing is renamed (the physics and cloth tests on earlier exports give
+  the same numbers). A collider whose bone the skeleton lacks is now an error (the character imports without its
+  physics) instead of a warning and a skipped capsule. The addon test project enables the `gazeforge` plugin.
 - **Clearer body section names.** "Body shape" is now "Body shape, clothes and hair" and "Body" is now "Body mesh
   and neck seam", in both clients, the task texts and the README, so the names say where wearables and hair are and
   where the stitch is.
@@ -770,6 +797,11 @@ open, with its last measurement, rather than left out.
 
 ### Open (bodies)
 
+- The genitals' UV seams can open under a pose: vertices that share a position carry different skin weights there
+  (on a `game_engine` export, 86 of 189 shared positions at LOD0 and 16 of 44 at LOD3, L1 weight difference up to 0.29);
+  the head, body and clothes have none. Not fixed.
+- Godot: the shared LOD box is also the frustum-culling box, so root motion kept on the hips can carry the figure out
+  of it; a cloth item keeps simulating while a coarser level draws.
 - The neck seam with six levels of detail (ladder above, 800-vertex floor): 119 of the 128 characters of the macro grid
   pass the stitch gates at every level (116 with the earlier three levels); the 9 left carry 10 failures, 5 on band
   folds or flips and 5 on the seam angle (one character at two levels). The seams that pass stay at or under 53

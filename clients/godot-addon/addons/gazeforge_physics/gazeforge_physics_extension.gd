@@ -6,6 +6,8 @@ const EXTENSION := "GAZEFORGE_physics"
 const SIMULATOR := "GazeForgeSprings"
 const FRAME_NODE := "Character"
 const PIN_LIMIT := 0.5
+const COLLIDER_META := "gazeforge_collider"
+const CHARACTER_META := "gazeforge_character"
 const Cloth := preload("res://addons/gazeforge_physics/gazeforge_cloth.gd")
 
 
@@ -15,17 +17,23 @@ func _get_supported_extensions() -> PackedStringArray:
 
 func _import_post(state: GLTFState, root: Node) -> Error:
 	var ext = (state.json.get("extensions", {}) as Dictionary).get(EXTENSION)
-	if not ext is Dictionary:
+	if not ext is Dictionary or root.has_meta(CHARACTER_META):
 		return OK
+	var result := build(root, ext, joint_names(state.json), pins_of(state, ext))
+	if result.has("error"):
+		push_error("%s: %s; the character imports without its physics" % [EXTENSION, result["error"]])
+	for e in result.get("errors", []):
+		push_error("%s: %s" % [EXTENSION, e])
+	return OK
+
+
+static func pins_of(state: GLTFState, ext: Dictionary) -> Dictionary:
 	var pins := {}
 	for c in ext.get("cloth", []):
 		var nodes: Array = c.get("nodes", [])
 		if not nodes.is_empty():
 			pins[str(nodes[0])] = float_attribute(state, str(nodes[0]), str(c.get("pin", "_PIN")))
-	var result := build(root, ext, joint_names(state.json), pins)
-	if result.has("error"):
-		push_error("%s: %s; the character imports without its physics" % [EXTENSION, result["error"]])
-	return OK
+	return pins
 
 
 static func float_attribute(state: GLTFState, node_name: String, attribute: String) -> PackedFloat32Array:
@@ -70,6 +78,18 @@ static func build(root: Node, ext: Dictionary, names: PackedStringArray, pins :=
 		if cloth.has("error"):
 			return cloth
 		out.merge(cloth)
+	var resolved := resolve(root)
+	if not resolved["errors"].is_empty():
+		out["errors"] = resolved["errors"]
+	out["resolved"] = resolved
+	return out
+
+
+static func missing_bones(skeleton: Skeleton3D, colliders: Array) -> PackedStringArray:
+	var out := PackedStringArray()
+	for c in colliders:
+		if skeleton.find_bone(str(c.get("bone", ""))) < 0:
+			out.append(str(c.get("bone", "")))
 	return out
 
 
@@ -95,15 +115,15 @@ static func build_cloth(root: Node, ext: Dictionary, pins: Dictionary) -> Dictio
 		for i in pin.size():
 			if pin[i] >= PIN_LIMIT:
 				pinned.append(i)
+		var missing := missing_bones(skeleton, colliders)
+		if not missing.is_empty():
+			return {"error": "cloth %s: the skeleton has no bone for colliders %s" % [str(c.get("wearable")), ", ".join(missing)]}
 		var to_skeleton := frame_to_skeleton(root, skeleton)
+		var scale := to_skeleton.basis.get_scale().x
 		var bodies := []
 		for k in colliders:
-			var bone := skeleton.find_bone(str(k.get("bone", "")))
-			if bone < 0:
-				continue
-			var rest := skeleton.get_bone_global_rest(bone).affine_inverse()
-			bodies.append({"bone": str(k["bone"]), "radius": float(k.get("radius", 0.05)),
-					"head": rest * (to_skeleton * vec(k.get("head"))), "tail": rest * (to_skeleton * vec(k.get("tail")))})
+			bodies.append({"bone": skeleton.find_bone(str(k["bone"])), "bone_name": str(k["bone"]), "radius_mesh": float(k.get("radius", 0.05)) * scale,
+					"head_mesh": to_skeleton * vec(k.get("head")), "tail_mesh": to_skeleton * vec(k.get("tail"))})
 		var cloth := Cloth.new()
 		cloth.name = "%s_Cloth" % str(c.get("wearable", mi.name))
 		cloth.cloth_mesh = array_mesh
@@ -115,6 +135,7 @@ static func build_cloth(root: Node, ext: Dictionary, pins: Dictionary) -> Dictio
 		mi.get_parent().add_child(cloth)
 		cloth.owner = root
 		cloth.skeleton_path = NodePath("..") if mi.get_parent() == skeleton else cloth.get_path_to(skeleton)
+		cloth.range_source = cloth.get_path_to(mi)
 		mi.visible = false
 		made.append(cloth)
 	return {"cloth": made}
@@ -161,33 +182,25 @@ static func build_springs(root: Node, ext: Dictionary, names: PackedStringArray)
 		sim.set_gravity(i, float(defaults.get("gravity", 0.1)))
 		sim.set_radius(i, float(springs[i].get("hit_radius_m", defaults.get("hit_radius_m", 0.02))) * world)
 		sim.set_enable_all_child_collisions(i, true)
+	var missing := missing_bones(skeleton, ext.get("colliders", []))
+	if not missing.is_empty():
+		sim.free()
+		return {"error": "the skeleton has no bone for colliders %s" % ", ".join(missing)}
 	var made := 0
-	var skipped := PackedStringArray()
 	var capsules := []
+	var scale := to_skeleton.basis.get_scale().x
 	for c in ext.get("colliders", []):
 		var bone := skeleton.find_bone(str(c.get("bone", "")))
-		capsules.append(null)
-		if bone < 0:
-			skipped.append(str(c.get("bone", "")))
-			continue
-		var rest := skeleton.get_bone_global_rest(bone).affine_inverse()
-		var head: Vector3 = rest * (to_skeleton * vec(c.get("head")))
-		var tail: Vector3 = rest * (to_skeleton * vec(c.get("tail")))
 		var capsule := SpringBoneCollisionCapsule3D.new()
 		capsule.name = "Collider_%s" % c.get("bone")
 		sim.add_child(capsule)
 		capsule.owner = root
 		capsule.bone_name = str(c.get("bone"))
 		capsule.bone = bone
-		capsule.radius = float(c.get("radius", 0.05)) * world
-		capsule.mid_height = head.distance_to(tail) * world
-		capsule.position_offset = (head + tail) * 0.5 * world
-		if head.distance_to(tail) > 1e-6:
-			capsule.rotation_offset = Quaternion(Vector3.UP, (tail - head).normalized())
-		capsules[capsules.size() - 1] = capsule
+		capsule.set_meta(COLLIDER_META, {"bone": bone, "head": to_skeleton * vec(c.get("head")), "tail": to_skeleton * vec(c.get("tail")),
+				"radius": float(c.get("radius", 0.05)) * scale})
+		capsules.append(capsule)
 		made += 1
-	if not skipped.is_empty():
-		push_warning("%s: no bone for colliders %s" % [EXTENSION, ", ".join(skipped)])
 	var excluded := []
 	for i in chains.size():
 		excluded.append([])
@@ -201,8 +214,9 @@ static func build_springs(root: Node, ext: Dictionary, names: PackedStringArray)
 				continue
 			var own := (capsules[k] as SpringBoneCollisionCapsule3D).duplicate() as SpringBoneCollisionCapsule3D
 			own.name = "%s_chain%d" % [capsules[k].name, i]
-			own.radius = float(r.get("radius", 0.0)) * world
-			own.mid_height = (capsules[k] as SpringBoneCollisionCapsule3D).mid_height
+			var data: Dictionary = (capsules[k].get_meta(COLLIDER_META) as Dictionary).duplicate()
+			data["radius"] = float(r.get("radius", 0.0)) * scale
+			own.set_meta(COLLIDER_META, data)
 			sim.add_child(own)
 			own.owner = root
 			excluded[i].append(capsules[k])
@@ -278,3 +292,113 @@ static func world_scale(root: Node, skeleton: Skeleton3D) -> float:
 
 static func vec(a) -> Vector3:
 	return Vector3(float(a[0]), float(a[1]), float(a[2])) if a is Array and a.size() == 3 else Vector3.ZERO
+
+
+# Colliders are kept as points of the skin's mesh space and bone indices, and placed through the skin's bind poses, not
+# the rests: Godot's retarget import renames the bones, rewrites rests and binds together and moves the Character's
+# scale into the skeleton, after which a bone-local offset taken at import is wrong while bind * point stays where the
+# skin draws it.
+static func resolve(root: Node) -> Dictionary:
+	var errors := PackedStringArray()
+	var done := {"capsules": 0, "settings": 0, "cloth_colliders": 0, "errors": errors}
+	for sim in root.find_children("*", "SpringBoneSimulator3D", true, false):
+		var skeleton := sim.get_parent() as Skeleton3D
+		if sim.name != SIMULATOR or skeleton == null:
+			continue
+		var count := skeleton.get_bone_count()
+		for i in sim.setting_count:
+			var a: int = sim.get_root_bone(i)
+			var b: int = sim.get_end_bone(i)
+			if a < 0 or a >= count or b < 0 or b >= count:
+				errors.append("spring setting %d has bones %d..%d, the skeleton has %d" % [i, a, b, count])
+				continue
+			sim.set_root_bone_name(i, skeleton.get_bone_name(a))
+			sim.set_end_bone_name(i, skeleton.get_bone_name(b))
+			sim.set_root_bone(i, a)
+			sim.set_end_bone(i, b)
+			done["settings"] += 1
+		var binds := bind_poses(root, skeleton)
+		for cap in sim.get_children():
+			if not (cap is SpringBoneCollisionCapsule3D and cap.has_meta(COLLIDER_META)):
+				continue
+			var p := place(root, skeleton, binds, cap.get_meta(COLLIDER_META))
+			if p.has("error"):
+				errors.append("capsule %s: %s" % [cap.name, p["error"]])
+				continue
+			cap.bone_name = p["name"]
+			cap.bone = p["bone"]
+			cap.radius = p["radius"]
+			cap.mid_height = p["mid_height"]
+			cap.position_offset = p["offset"]
+			cap.rotation_offset = p["rotation"]
+			done["capsules"] += 1
+	for cloth in root.find_children("*", "SoftBody3D", true, false):
+		if cloth.get_script() != Cloth:
+			continue
+		var skeleton := cloth.get_node_or_null(cloth.skeleton_path) as Skeleton3D
+		if skeleton == null:
+			errors.append("cloth %s has no skeleton at %s" % [cloth.name, cloth.skeleton_path])
+			continue
+		var binds := bind_poses(root, skeleton)
+		for c in cloth.colliders:
+			var p := place(root, skeleton, binds, {"bone": c["bone"], "head": c["head_mesh"], "tail": c["tail_mesh"], "radius": c["radius_mesh"]})
+			if p.has("error"):
+				errors.append("cloth %s collider %s: %s" % [cloth.name, c.get("bone_name"), p["error"]])
+				continue
+			c["bone_name"] = p["name"]
+			c["head"] = p["head_local"]
+			c["tail"] = p["tail_local"]
+			c["radius"] = p["radius_local"]
+			done["cloth_colliders"] += 1
+	return done
+
+
+static func place(root: Node, skeleton: Skeleton3D, binds: Dictionary, data: Dictionary) -> Dictionary:
+	var b := int(data["bone"])
+	if b < 0 or b >= skeleton.get_bone_count():
+		return {"error": "bone index %d, the skeleton has %d bones" % [b, skeleton.get_bone_count()]}
+	if not binds.has(b):
+		return {"error": "no skin of the skeleton binds bone %s" % skeleton.get_bone_name(b)}
+	var bind: Transform3D = binds[b]
+	var to_root := node_to(root, skeleton) * skeleton.get_bone_global_rest(b)
+	var turn := to_root.basis.orthonormalized()
+	var head: Vector3 = to_root * (bind * (data["head"] as Vector3))
+	var tail: Vector3 = to_root * (bind * (data["tail"] as Vector3))
+	var axis := turn.inverse() * (tail - head)
+	return {"bone": b, "name": skeleton.get_bone_name(b), "offset": turn.inverse() * ((head + tail) * 0.5 - to_root.origin),
+			"mid_height": axis.length(), "radius": float(data["radius"]) * (to_root.basis * bind.basis).get_scale().x,
+			"rotation": Quaternion(Vector3.UP, axis.normalized()) if axis.length() > 1e-6 else Quaternion.IDENTITY,
+			"head_local": bind * (data["head"] as Vector3), "tail_local": bind * (data["tail"] as Vector3),
+			"radius_local": float(data["radius"]) * bind.basis.get_scale().x}
+
+
+static func bind_poses(root: Node, skeleton: Skeleton3D) -> Dictionary:
+	var out := {}
+	for mi in root.find_children("*", "", true, false):
+		var path: NodePath
+		if mi is MeshInstance3D:
+			path = (mi as MeshInstance3D).skeleton
+		elif mi is ImporterMeshInstance3D:
+			path = (mi as ImporterMeshInstance3D).skeleton_path
+		else:
+			continue
+		var skin: Skin = mi.skin
+		if skin == null or path.is_empty() or mi.get_node_or_null(path) != skeleton:
+			continue
+		for j in skin.get_bind_count():
+			var bone := skin.get_bind_bone(j)
+			if bone < 0:
+				bone = skeleton.find_bone(skin.get_bind_name(j))
+			if bone >= 0 and not out.has(bone):
+				out[bone] = skin.get_bind_pose(j)
+	return out
+
+
+static func node_to(root: Node, node: Node) -> Transform3D:
+	var t := Transform3D.IDENTITY
+	var at := node
+	while at != null and at != root:
+		if at is Node3D:
+			t = (at as Node3D).transform * t
+		at = at.get_parent()
+	return t

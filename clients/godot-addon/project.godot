@@ -4,8 +4,8 @@ config_version=5
 
 [application]
 
-config/name="GazeForge skin addon tests"
-config/description="Test project for the gazeforge_skin addon."
+config/name="GazeForge addon tests"
+config/description="Test project for the GazeForge addons."
 config/features=PackedStringArray("4.7", "Forward Plus")
 run/low_processor_mode=false
 
@@ -18,7 +18,7 @@ window/vsync/vsync_mode=0
 
 [editor_plugins]
 
-enabled=PackedStringArray("res://addons/gazeforge_skin/plugin.cfg", "res://addons/gazeforge_physics/plugin.cfg", "res://addons/gazeforge_humanoid/plugin.cfg")
+enabled=PackedStringArray("res://addons/gazeforge/plugin.cfg")
 
 [rendering]
 

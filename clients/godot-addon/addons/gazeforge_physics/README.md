@@ -13,13 +13,23 @@ chains, and the full capsule is excluded from it.
 
 For each cloth item, the addon adds a `GazeForgeCloth` (a `SoftBody3D`) beside the item's finest mesh and hides that
 mesh. Its pinned points are the vertices whose `_PIN` is at least 0.5; every physics frame it moves them to their
-skinned positions (the vertex's own bone weights, up to four bones), so the pinned cloth follows the body exactly and the
-rest hangs. The body's colliders become capsule `AnimatableBody3D`s the cloth collides with, moved with their bones.
-Coarser levels of the item stay as imported (skinned, not simulated). The cloth renders both sides of its faces (a
+skinned positions (the vertex's own bone weights and the skin's bind poses), so the pinned cloth follows the body
+exactly and the rest hangs. The body's colliders become capsule `AnimatableBody3D`s the cloth collides with, moved with
+their bones. Coarser levels of the item stay as imported (skinned, not simulated). The cloth renders both sides of its faces (a
 duplicate of the item's material with culling off): simulated cloth folds and shows its back. Nothing else in the scene changes; a character
 without the extension imports exactly as before.
 
+Every capsule (of the springs and of the cloth) is kept as two points in the skin's mesh space and a bone index, and
+placed through the skin's bind pose for that bone, so it stays on its bone when the bones are renamed or the rest is
+rewritten (Godot's retarget import does both); `GazeForgePhysicsExtension.resolve(scene)` places them again after such
+a change. A collider whose bone the skeleton does not have is an error: the character imports without its physics
+rather than with a capsule missing.
+
 Tested with Godot 4.7.2 (Forward+), through the editor import and through `GLTFDocument` at run time.
+
+**With the [GazeForge plugin](../gazeforge/README.md)** this runs as part of the character import, on the bones it
+renames; enable either GazeForge or this plugin, not both. The tests below exercise this plugin alone (original bone
+names); `tests/character_test.gd` exercises physics with the rename.
 
 ## Install
 
@@ -79,7 +89,9 @@ godot --headless --fixed-fps 60 --path clients/godot-addon --script res://tests/
 It passes when there is one setting per chain with the right root and end bones, one capsule per collider sitting on
 its collider (within 1 mm), the chains swing when the head turns with the simulator on and follow it rigidly with it
 off, and the capsules hold the chains out of the body: with them removed the joints go deeper than with them. A `res://`
-path tests the editor import instead (copy the glb into the project and run `godot --headless --import` first).
+path tests the editor import instead (copy the glb into the project and run `godot --headless --import` first); it
+expects the original bone names, so it needs a project with this plugin enabled instead of GazeForge (the test project
+enables GazeForge, whose editor import renames the bones: use `tests/character_test.gd` there).
 `--fixed-fps 60` makes the run deterministic. Joints within 3 cm of their chain's root are left out of the depth (their
 root drags them in when it enters a capsule); the report keeps their depth too.
 

@@ -314,7 +314,11 @@ target on every LOD, `F(c + e) - F(c)`: the placed game positions of the charact
 those without it. Morph targets are written as sparse accessors when that is smaller (`auto`), always, or never.
 `extras.gazeforge` names the spec revision, pack, game base, placement version and tool. A sidecar `FILE.gazeforge.json`
 lists the morph names and targets (with how many game vertices each moves), each LOD's node, vertex count and screen
-size, the spec hash and the sha256 of the `.glb`.
+size, the spec hash and the sha256 of the `.glb`. The levels themselves are in the glb as the root extension
+[`GAZEFORGE_lod`](extensions/GAZEFORGE_lod/README.md): every part's nodes by level (head, body, genitals, each worn
+item), one ladder of screen sizes for all of them, the character's bounding box and sphere, and the switch distances
+at a 75 degree field of view (`switch = radius / (screen_size * tan(fov / 2))`; the sidecar repeats them as
+`lod_ranges`), so an engine can draw one level of every part at a time and switch them together.
 
 Game-ready options (each is opt-in; without them the output is unchanged):
 
@@ -481,7 +485,8 @@ into the glb as `GAZEFORGE_humanoid` ([contract](extensions/GAZEFORGE_humanoid/R
 names and Unity's to the preset's bones. The Godot addon `clients/godot-addon/addons/gazeforge_humanoid` attaches the
 map to the skeleton on import and ships a ready retarget bone map per preset; through Godot's own retargeter the bones
 take the humanoid names and an animation made on them plays (tested on `mixamo` and `default`: turning `LeftUpperArm`
-moves the left hand 36 cm and the right hand not at all). **Head joints follow the head:** the joints under the head
+moves the left hand 36 cm and the right hand not at all); the `gazeforge` addon (Wearables, below) sets that bone map
+on import by itself and plays whole animation clips through it. **Head joints follow the head:** the joints under the head
 bone (jaw, eyes, the `default` preset's face bones) move with the head's own sliders, head scale and sculpt on export -
 each by the displacement of the head surface around it, from the head the body targets would give to the head as
 exported. Measured with `--body-rig default` on a character whose eyes were moved by head sliders and whose head was
@@ -616,6 +621,20 @@ Godot 4.7.2: turning the head 60 degrees, the long hair swings up to 47 cm and s
 the capsules, up to 69 mm without); a test cape's pinned collar stays on the skin to 0.05 mm and, with the spine bent 35
 degrees either way, its free cloth stays out of the body (0 mm, up to 78 mm without the capsules). In a `.vrm` the
 chains are written as `VRMC_springBone` (below).
+
+**A whole character in Godot.** The addon [`clients/godot-addon/addons/gazeforge`](clients/godot-addon/addons/gazeforge/README.md)
+(with the humanoid, physics and skin folders beside it; enable only "GazeForge") makes "drop the glb in" work for a
+complete character: before the first import it sets the file's import options (Godot's generated mesh LODs off; the
+rig preset's bone map with Godot's rest fixer, fix silhouette on, so the A-pose rest becomes the T-pose humanoid
+libraries are made on); on import the bones take Godot's humanoid names, spring bones and cloth are built on the
+renamed bones, and every level of every part gets its distance band, so exactly one draws. An autoload does the same
+for characters a game loads at run time, with the addon's port of Godot's rest fixer. Measured in Godot 4.7.2 on a
+dressed character (suit, cloth cape, spring-bone hair, `game_engine` rig, six levels), on the editor import and at run
+time alike: one level per part at every camera distance, switching at 5.8, 14.5, 36.3, 90.6 and 226.6 m; every capsule
+on its renamed bone within 0.085 mm; the hair and the cape 0 mm into the body (66 and 84 mm without the capsules); the
+run-time rest equal to the editor's to 0.00 mm; and Quaternius' Universal Animation Library (46 clips, T-pose rig)
+played through Godot's retargeting puts hands and feet in the clip's directions within 1.6 degrees on average (7.1 at
+worst; 36 without the rest fix).
 
 **Strand hair.** `export-glb --strands HAIR.usda` also writes the hair the character wears as strands: a USD text file
 of `BasisCurves` in the same frame as the glb, for Blender and other tools that take curves (no game engine reads

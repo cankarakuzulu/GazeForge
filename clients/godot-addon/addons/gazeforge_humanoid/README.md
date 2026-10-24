@@ -5,6 +5,11 @@ Lets Godot retarget humanoid animation onto GazeForge characters. Format:
 
 Tested with Godot 4.7.2, through the editor import (Godot's own retargeter) and through `GLTFDocument` at run time.
 
+**With the [GazeForge plugin](../gazeforge/README.md) none of the steps below are needed:** it sets the bone map and
+the rest fixer before the first import, renames the bones at run time too, and plays humanoid libraries on the
+character. This folder still has to be in the project (GazeForge uses its maps and code); enable either GazeForge or
+this plugin, not both.
+
 ## What it gives you
 
 - **On import**, a character exported with a rig preset gets a `BoneMap` (profile `SkeletonProfileHumanoid`) built from

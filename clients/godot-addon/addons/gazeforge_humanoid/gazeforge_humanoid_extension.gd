@@ -12,7 +12,7 @@ func _get_supported_extensions() -> PackedStringArray:
 
 func _import_post(state: GLTFState, root: Node) -> Error:
 	var ext = (state.json.get("extensions", {}) as Dictionary).get(EXTENSION)
-	if not ext is Dictionary:
+	if not ext is Dictionary or root.has_meta("gazeforge_character"):
 		return OK
 	var result := build(root, ext, godot_names(state))
 	if result.has("error"):

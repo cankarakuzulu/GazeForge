@@ -160,7 +160,7 @@ func bend(cloth: Cloth, skeleton: Skeleton3D, deg: float) -> Dictionary:
 func depth(cloth: Cloth, skeleton: Skeleton3D, scale: float, p: Vector3) -> float:
 	var deepest := -INF
 	for c in cloth.colliders:
-		var w := skeleton.global_transform * skeleton.get_bone_global_pose(skeleton.find_bone(str(c["bone"])))
+		var w := skeleton.global_transform * skeleton.get_bone_global_pose(int(c["bone"]))
 		var h: Vector3 = w * c["head"]
 		var t: Vector3 = w * c["tail"]
 		var s := clampf((p - h).dot(t - h) / maxf((t - h).length_squared(), 1e-12), 0.0, 1.0)
