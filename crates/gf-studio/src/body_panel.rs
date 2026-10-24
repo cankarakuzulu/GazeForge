@@ -20,6 +20,7 @@ pub struct StoreWear {
     pub transparent: bool,
     pub category: String,
     pub kept: bool,
+    pub face_part: Option<String>,
 }
 
 pub struct StoreFabric {
@@ -378,6 +379,7 @@ impl World {
                         transparent: w["transparent"].as_bool().unwrap_or(false),
                         category: w["category"].as_str().unwrap_or("other").to_string(),
                         kept: w["category_source"] == "store",
+                        face_part: w["face_part"].as_str().map(str::to_string),
                     })
                 })
                 .collect();
@@ -916,6 +918,10 @@ impl crate::studio::Studio<'_> {
             let body = self.world.session.as_ref().map_or(Value::Null, |s| s.character.body.clone());
             let look_errors: BTreeMap<String, String> =
                 body["wearables"].as_array().into_iter().flatten().filter_map(|w| w["asset"].as_str()).filter_map(|a| Some((a.to_string(), self.world.wear_look_error(a)?))).collect();
+            let auto_colours: BTreeMap<String, [f64; 3]> = self.world.stitch.last.as_ref().map(|m| m.wearables.iter().filter_map(|w| {
+                let t = w.auto_tint.as_ref()?.as_array()?;
+                Some((w.asset.clone()?, [0, 1, 2].map(|k| t.get(k).and_then(Value::as_f64).unwrap_or(1.0))))
+            }).collect()).unwrap_or_default();
             let ui_state = &mut self.world.body_ui;
             let mut pair_commit = None;
             let mut compound_commit = None;
@@ -1126,18 +1132,24 @@ impl crate::studio::Studio<'_> {
                 let title = if m.is_object() { tr("body.wear_material_set") } else { tr("body.wear_material") };
                 egui::CollapsingHeader::new(egui::RichText::new(title).weak()).id_salt(("wear_look", asset.as_str())).default_open(false).show(ui, |ui| ui.horizontal_wrapped(|ui| {
                     let tint = m["tint"].as_array().filter(|t| t.len() == 3).map(|t| [0, 1, 2].map(|k| t[k].as_f64().unwrap_or(1.0)));
+                    let hair_part = ui_state.store_wear.iter().find(|w| w.reference == *asset).and_then(|w| w.face_part.as_deref()).is_some_and(|p| p == "eyebrows" || p == "eyelashes");
+                    let (label, tip, reset) = if hair_part { ("body.wear_colour", "body.wear_colour_tip", "body.wear_colour_auto") } else { ("body.wear_tint", "body.wear_tint_tip", "body.wear_tint_reset") };
                     let key = format!("t:{asset}");
-                    let mut c = ui_state.colour_live.get(&key).copied().unwrap_or_else(|| srgb_of(tint.unwrap_or([1.0; 3])));
-                    ui.label(tr("body.wear_tint")).on_hover_text(tr("body.wear_tint_tip"));
-                    if ui.color_edit_button_srgb(&mut c).on_hover_text(tr("body.wear_tint_tip")).changed() {
+                    let shown = tint.or_else(|| auto_colours.get(asset.as_str()).copied().filter(|_| hair_part)).unwrap_or([1.0; 3]);
+                    let mut c = ui_state.colour_live.get(&key).copied().unwrap_or_else(|| srgb_of(shown));
+                    ui.label(tr(label)).on_hover_text(tr(tip));
+                    if ui.color_edit_button_srgb(&mut c).on_hover_text(tr(tip)).changed() {
                         ui_state.colour_live.insert(key.clone(), c);
                     }
                     if ui_state.colour_live.contains_key(&key) && !egui::Popup::is_any_open(ui.ctx()) {
                         ui_state.colour_live.remove(&key);
                         material_commit = Some((asset.clone(), MaterialEdit::Tint(Some(c.map(|x| (gf_core::fabric::to_linear(x) as f64 * 1e4).round() / 1e4)))));
                     }
-                    if ui.add_enabled(tint.is_some(), egui::Button::new(tr("body.wear_tint_reset")).small()).clicked() {
+                    if ui.add_enabled(tint.is_some(), egui::Button::new(tr(reset)).small()).clicked() {
                         material_commit = Some((asset.clone(), MaterialEdit::Tint(None)));
+                    }
+                    if hair_part {
+                        return;
                     }
                     let fabric = m["fabric"]["asset"].as_str().map(str::to_string);
                     let fabric_text = |r: &str| {

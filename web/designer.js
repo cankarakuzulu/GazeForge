@@ -61,7 +61,7 @@ const D = {
   panelHooks: new Map(),
   grid: null, gridPromise: null, probe: null, probeMode: false, probeListeners: [], pinListeners: [], eyeListeners: [], eyeLooks: new Map(), eyeBaseKey: null,
   skinListeners: [], skinStatus: { state: "none" }, skinHave: null, skinBusy: false, skinAgain: false,
-  wearLookErrors: new Map(), wearLookListeners: [],
+  wearLookErrors: new Map(), wearLookListeners: [], wearAutoColours: new Map(),
   project: { name: null, doc: null, active: 0, savedSig: null, dirty: false, autosaved: false, saving: false, leaving: false, autosaves: 0, recovered: false, slotShared: false, slotLock: null },
 };
 window.gfDesigner = D;
@@ -1618,6 +1618,8 @@ function makeApi(panelId) {
         for (const cb of D.wearLookListeners) { try { cb(k, now); } catch (e) { console.error(e); } }
       },
       onChange: (cb) => { if (typeof cb === "function") D.wearLookListeners.push(cb); },
+      autoColour: (asset) => D.wearAutoColours.get(String(asset)) || null,
+      setAutoColour: (asset, tint) => { if (Array.isArray(tint)) D.wearAutoColours.set(String(asset), tint.slice()); else D.wearAutoColours.delete(String(asset)); },
     },
     panel: panelId,
   };

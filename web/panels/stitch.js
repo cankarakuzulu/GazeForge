@@ -137,7 +137,8 @@ function mount(root, api) {
 
   function lookFor(w) {
     if (!w.asset || w.strands || !api.materialTexture) return null;
-    const material = materialOf(w.asset);
+    const own = materialOf(w.asset);
+    const material = w.autoTint && !(own && own.tint) ? { ...(own || {}), tint: w.autoTint } : own;
     const store = api.character().store;
     const key = `${store}|${w.asset}|${JSON.stringify(material)}`;
     const have = looks.get(key);
@@ -191,6 +192,7 @@ function mount(root, api) {
     const keys = wearKeys(wear);
     const used = new Set();
     wear.forEach((w, i) => {
+      if (w.asset && api.wearLooks && api.wearLooks.setAutoColour) api.wearLooks.setAutoColour(w.asset, w.autoTint);
       const l = lookFor(w);
       if (l) used.add(l.key);
       const spec = { positions: w.positions, indices: w.indices, normals: w.normals, cornerUvs: w.uvs, color: (l && l.colour) || w.color || WEAR_COLORS[i % WEAR_COLORS.length], label: w.name, key: `wear:${keys[i]}` };
@@ -248,6 +250,7 @@ function mount(root, api) {
         indices: new Uint32Array(bytes(w.indices)),
         uvs: w.triangle_uvs ? new Float32Array(bytes(w.triangle_uvs)) : null,
         color: Array.isArray(w.color) ? w.color : null,
+        autoTint: w.material && Array.isArray(w.material.tint) ? w.material.tint : null,
       })),
       values: { ...state.values },
     };

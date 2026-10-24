@@ -407,7 +407,7 @@ pub fn glb_with_root(
     let mut nodes = Vec::new();
     let mut report = Vec::new();
     let no_morphs: Vec<String> = Vec::new();
-    for (lod, morph_names) in lods.iter().map(|l| (l, morph_names)).chain(extra.iter().map(|l| (l, &no_morphs[..]))) {
+    for (lod, morph_names) in lods.iter().map(|l| (l, morph_names)).chain(extra.iter().map(|l| (l, if l.morphs.is_empty() { &no_morphs[..] } else { morph_names }))) {
         let n = lod.positions.len();
         if lod.normals.len() != n || lod.uvs.len() != n || lod.morphs.len() != morph_names.len() {
             return Err(format!("{}: attribute or morph counts disagree", lod.name));

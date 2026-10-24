@@ -232,13 +232,14 @@ pub fn look_key(asset: &str, material: Option<&WearMaterial>, max: usize) -> Str
 }
 
 pub fn look(store: &Store, asset: &str, item: &Wearable, material: Option<&WearMaterial>, max: usize) -> Result<Arc<Look>, String> {
-    let key = look_key(asset, material, max);
+    let hair = crate::tasks::face::part(store, asset, item, &crate::tasks::face::known(store)).is_some_and(crate::tasks::face::Part::hair);
+    let key = format!("{}{}", look_key(asset, material, max), if hair { "|face-hair" } else { "" });
     if let Ok(c) = cache().lock()
         && let Some((_, l)) = c.iter().find(|(k, _)| *k == key)
     {
         return Ok(l.clone());
     }
-    let made = Arc::new(make_look(store, item, material.and_then(WearMaterial::canonical).as_ref(), max, key.clone())?);
+    let made = Arc::new(make_look(store, item, material.and_then(WearMaterial::canonical).as_ref(), max, key.clone(), hair)?);
     if let Ok(mut c) = cache().lock() {
         c.retain(|(k, _)| *k != key);
         c.push((key, made.clone()));
@@ -266,7 +267,7 @@ fn orm_from(ao: &(usize, usize, Vec<u8>), roughness: f32) -> (usize, usize, Vec<
     (ao.0, ao.1, ao.2.chunks_exact(4).flat_map(|p| [p[0], rough, 0, 255]).collect())
 }
 
-fn make_look(store: &Store, item: &Wearable, material: Option<&WearMaterial>, max: usize, key: String) -> Result<Look, String> {
+fn make_look(store: &Store, item: &Wearable, material: Option<&WearMaterial>, max: usize, key: String, hair: bool) -> Result<Look, String> {
     let started = std::time::Instant::now();
     let diffuse = decode(store, item, "diffuse")?;
     let normal = decode(store, item, "normal")?;
@@ -288,6 +289,20 @@ fn make_look(store: &Store, item: &Wearable, material: Option<&WearMaterial>, ma
         report: Value::Null,
         repeat: item.manifest.fabric.is_some(),
     };
+    if hair && let Some(t) = material.and_then(|m| m.tint) {
+        let px = t.map(|x| fb::to_srgb_u8(x as f32));
+        let (width, height, rgba) = match diffuse.map(|d| fit(d, max)) {
+            Some((w, h, mut d)) => {
+                for c in d.chunks_exact_mut(4) {
+                    c[..3].copy_from_slice(&px);
+                }
+                (w, h, d)
+            }
+            None => (4, 4, [px[0], px[1], px[2], 255].repeat(16)),
+        };
+        return Ok(Look { width, height, albedo: Some(rgba), mean_srgb: Some(px.map(|x| x as f32 / 255.0)),
+                         report: json!({"tint": t, "face_hair": "eyebrows and eyelashes: the tint is the colour, replacing the texture's and keeping its alpha"}), ..base });
+    }
     let Some(m) = material else {
         let d = diffuse.map(|d| fit(d, max));
         let n = normal.map(|n| fit(n, max));

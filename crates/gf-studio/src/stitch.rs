@@ -29,6 +29,7 @@ pub struct WearMesh {
     pub color: Option<[f32; 3]>,
     pub asset: Option<String>,
     pub strands: bool,
+    pub auto_tint: Option<Value>,
 }
 
 pub struct WearLook {
@@ -142,6 +143,7 @@ fn mesh(r: &Value, pass: bool) -> Result<StitchMesh, String> {
             color: w["color"].as_array().filter(|c| c.len() == 3).map(|c| [0, 1, 2].map(|k| c[k].as_f64().unwrap_or(0.5) as f32)),
             asset: w["asset"].as_str().map(str::to_string),
             strands: !w["strands"].is_null(),
+            auto_tint: w["material"]["tint"].as_array().map(|t| Value::Array(t.clone())),
         });
     }
     Ok(StitchMesh {
@@ -445,7 +447,14 @@ impl World {
 
     fn wear_look_id(&self, asset: &str) -> Option<(String, Value, String)> {
         let store = self.session.as_ref()?.store.clone();
-        let material = self.wear_material(asset);
+        let mut material = self.wear_material(asset);
+        let auto = self.stitch.last.as_ref().and_then(|m| m.wearables.iter().find(|w| w.asset.as_deref() == Some(asset))).and_then(|w| w.auto_tint.clone());
+        if let Some(t) = auto.filter(|_| material["tint"].is_null()) {
+            if !material.is_object() {
+                material = json!({});
+            }
+            material["tint"] = t;
+        }
         let key = format!("{store}|{asset}|{material}");
         Some((store, material, key))
     }

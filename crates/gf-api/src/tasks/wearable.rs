@@ -657,6 +657,26 @@ impl BaseFrame {
         }
     }
 
+    pub fn on_head(&self, v: u32) -> bool {
+        self.head.contains_key(&v)
+    }
+
+    pub fn shaped_makehuman(&self, v: u32) -> Option<Point> {
+        self.helpers.get(&v).or_else(|| self.body.get(&v)).or_else(|| self.head.get(&v)).map(|&p| self.to_makehuman(p))
+    }
+
+    pub fn with_target(&self, pack: &gf_core::body::BodyPack, controls: &gf_core::body::Controls, dense: &[Point], target: &gf_core::catalog::SparseTarget) -> BaseFrame {
+        let mut head = self.head.clone();
+        let pivot = pack.pivot();
+        for (&i, d) in target.indices.iter().zip(&target.deltas) {
+            let (Some(&o), Some(p)) = (pack.cage_source.get(i as usize), dense.get(i as usize)) else { continue };
+            let mut q = [[p[0] + d[0] as f64, p[1] + d[1] as f64, p[2] + d[2] as f64]];
+            gf_core::body::scale_about(&mut q, pivot, controls.head_scale);
+            head.insert(o, q[0]);
+        }
+        BaseFrame { body: self.body.clone(), helpers: self.helpers.clone(), head, unit: self.unit }
+    }
+
     pub fn to_makehuman(&self, p: Point) -> Point {
         [p[0] / self.unit, p[2] / self.unit, -p[1] / self.unit]
     }
@@ -1496,14 +1516,41 @@ pub fn fit(opts: &Options) -> Result<Value, String> {
     let mut covered: HashSet<u32> = HashSet::new();
     let mut offset = head.len() + st.positions.len();
     let mut rows = Vec::new();
+    let head_skin = super::face::Skin::new(&head, &base.triangles);
+    let mut head_faces: Option<Vec<[u32; 3]>> = None;
+    let mut head_fit: Option<crate::body::HeadFit> = None;
     for file in need(opts, "mhclo")?.split(',') {
         let path = Path::new(file);
         let text = std::fs::read_to_string(path).map_err(|e| format!("{file}: {e}"))?;
-        let binding = Binding::parse(&text).map_err(|e| format!("{file}: {e}"))?;
+        let mut binding = Binding::parse(&text).map_err(|e| format!("{file}: {e}"))?;
+        let part = gf_io::wearable_store::mhclo_face_part(path.parent().unwrap_or(Path::new(".")), &text).and_then(super::face::Part::of);
+        let mut face_row = Value::Null;
+        if part.is_some_and(super::face::Part::hair) && binding.bound.iter().flat_map(|b| b.vertices).any(|v| !frame.on_head(v)) {
+            if head_faces.is_none() {
+                head_faces = Some(super::face::cage_faces(&store.load_pack_quads(&spec.base.pack)?, &dense, &pack.cage_source));
+            }
+            face_row = super::face::rebind_to_head(&mut binding, &frame, head_faces.as_deref().unwrap_or_default()).map_err(|e| format!("{file}: {e}"))?.unwrap_or(Value::Null);
+        }
         let mut positions = frame.evaluate(&binding).map_err(|e| format!("{file}: {e}"))?;
         let mesh_path = path.parent().unwrap_or(Path::new(".")).join(binding.keys.get("obj_file").ok_or_else(|| format!("{file}: no obj_file line"))?);
         let faces = gf_io::body::read_obj(&mesh_path, None)?.faces;
-        let pushed = push.then(|| push_out(&mut positions, &triangles_of(&faces), &surf, CLEARANCE_M));
+        match part {
+            Some(super::face::Part::Brows) => {
+                let roots = frame.evaluate(&super::face::rootless(&binding)).map_err(|e| format!("{file}: {e}"))?;
+                face_row = super::face::place_brows(&mut positions, &triangles_of(&faces), &roots, &head_skin);
+            }
+            Some(p) if p.mouth() => {
+                if head_fit.is_none() {
+                    head_fit = Some(crate::body::head_fit(&store, &spec, source.as_ref(), pack, &shaped.controls, &dense)?);
+                }
+                if let Some(fit) = &head_fit {
+                    face_row = super::face::follow_head(&mut positions, &super::face::mouth_groups(p, &binding), &|q| fit.shift(q));
+                }
+                face_row["fit_inside"] = super::face::fit_inside(&mut positions, &super::face::mouth_groups(p, &binding), &head_skin);
+            }
+            _ => {}
+        }
+        let pushed = (push && part.is_none()).then(|| push_out(&mut positions, &triangles_of(&faces), &surf, CLEARANCE_M));
         let mut depths = Vec::new();
         let mut deepest = (0.0, [0.0; 3]);
         let garment_normals = vertex_normals(&positions, &triangles_of(&faces));
@@ -1540,7 +1587,7 @@ pub fn fit(opts: &Options) -> Result<Value, String> {
             }
         }
         offset += positions.len();
-        rows.push(json!({"name": name, "file": file, "vertices": positions.len(), "faces": faces.len(), "hides_base_vertices": binding.hidden.len(), "pushed": pushed,
+        rows.push(json!({"name": name, "file": file, "vertices": positions.len(), "faces": faces.len(), "hides_base_vertices": binding.hidden.len(), "pushed": pushed, "face_part": part.map(super::face::Part::name), "face": face_row,
                          "inside_body": {"vertices": depths.len(), "facing_out": facing_out, "share": depths.len() as f64 / positions.len() as f64,
                                          "max_mm": depths.last().copied().unwrap_or(0.0), "p95_mm": depths.get((depths.len() as f64 * 0.95) as usize).copied().unwrap_or(0.0),
                                          "deepest_world": deepest.1}}));

@@ -413,7 +413,7 @@ Game-ready options (each is opt-in; without them the output is unchanged):
 `--rig face` (with `--morphs`, `--morph-dir`, `--rig-jaw` and `--eyes`, optionally `--rig-rounds N`, default 2) adds 24
 facial joints to the head rig: `brow_inner/mid/outer_L/R`, `lid_upper/lower_L/R`, `cheek_L/R`, `nose`, `nostril_L/R`,
 `lip_corner_L/R`, `lip_upper_L/C/R` (children of `head`) and `lip_lower_L/C/R`, `chin` (children of `jaw`). The head cage
-has no tongue geometry, so there is no tongue joint.
+has no tongue geometry, so there is no tongue joint; a worn tongue (a face part, under Wearables) rides the jaw.
 
 - **Placement by index.** Each facial joint has a seed vertex on the dense base and sits at the mean of the character's
   dense positions over the base vertices within 2 mm of it; the lid joints sit at the eye centres and turn about them.
@@ -668,6 +668,50 @@ to the body's ratio (hair and beard cards kept whole, and thinned more gently on
 head gets the hair's colour painted where it covers the scalp: `scalp_cap`), and skinned with the body rig. The Body shape, clothes and hair panel (studio and
 browser) wears, hides, takes off, orders and sets the openings, coarse detail, far-level paint and physics of each item,
 with undo; the stitch preview draws them with their textures in the lit modes (hair cards cut out by their alpha).
+
+**Face parts: eyebrows, eyelashes, teeth and a tongue.** Four wearable categories (`eyebrows`, `eyelashes`, `teeth`,
+`tongue`) are worn as parts of the face rather than as clothes. MakeHuman's CC0 system assets carry all four (12 card
+eyebrows, 4 card eyelash sets, `teeth_base` and `tongue01`), and community packs add strand-built ones (for example
+Mindfront's CC0 eyebrows and eyelashes); import them like any MakeHuman clothes and wear them in `body.wearables`. An
+item takes its part from its category (`wearable.list` reports it as `face_part`), or from its MakeHuman folder and name
+when a store kept the generic `facial_hair` or `other` for it before these categories existed.
+
+- **On the skin, not pushed out of it.** A face part skips the push-out and the layering that clothes go through: on a
+  strand item those tore every hair apart (each vertex pushed 2 mm along the nearest skin normal, half of a hair's
+  ring skipped as facing inward). Eyebrows are moved by the gap between their bound point on the MakeHuman cage and the
+  exported head surface (the dense detail the cage does not carry), then kept clear of it: a card 0.2 mm above the
+  skin, a strand item whole hairs at a time with each root at most 0.5 mm under the skin. Eyelashes stay on the lid
+  vertices they are bound to. An item bound to MakeHuman's helper geometry (the system eyelashes are pinned to the
+  helper lash strips) is first bound again to the nearest head cage triangle, on the head shaped like the body, so it
+  follows this character's own lids, a rebuilt eye region and the face shapes.
+- **Coloured from the character.** An eyebrow's or eyelash's `material.tint` is its colour: it replaces the texture's
+  colour and keeps its alpha (the system cards are near black, so a multiply would do nothing). Without a tint the
+  colour is the character's hair: the groom's colour, else the worn hair cards' (their alpha-weighted mean), else the
+  skin look's hair colour, else dark brown; eyelashes take 0.45 of it. In both clients the item's Colour section shows
+  the colour in use and From the hair returns to it; each change is one undo step.
+- **Following the face.** With `--morphs`, every head morph target is written on the face parts under the same name:
+  eyebrows and eyelashes by their binding evaluated on the head moved by that shape (eyebrows set on that shape's head
+  surface again), the lower teeth and the tongue by the jaw joint's pose that the face rig fits for that shape
+  (`--rig face` or `face2`; without a face rig the mouth gets zero targets). Deltas under 0.05 mm are dropped. Skinned,
+  eyebrows and eyelashes take the head's own weights at their bound points (the face rig's lid and brow joints), the
+  upper teeth the head bone and the lower teeth and the tongue the jaw.
+- **Teeth and a tongue in the mouth.** They sit on MakeHuman's helper geometry, shaped like the body, then each rigid
+  group (upper teeth; lower teeth with the tongue) takes the rigid motion that best follows how this character's head
+  moved away from that shape around it (the head fit the rig's joints follow). The head base has a mouth cavity; a
+  group that still lies in its wall (a child's mouth is smaller than MakeHuman's teeth) is shrunk about its centre, 1 %
+  at a time down to 80 %, until at most 0.5 % of its vertices are more than 0.5 mm inside the tissue.
+- **Levels of detail.** Cards are thinned whole, as hair cards are. A strand item (many small parts) keeps whole hairs
+  on its coarser levels, never a decimated hair.
+- **Painted brows.** Photo projection removes the photos' brows by default (`skin.project` `brows: remove`). When a
+  character wears eyebrows over a skin that still has its own, `export-glb` reports it under `skin.worn_eyebrows`: the
+  skin's luminance under the worn eyebrows against the forehead above them, `painted_brows_doubled` when under 0.75.
+
+Cards or strands for a game: a strand hair is a three-sided tube about 0.05 mm across (the median across-hair edge of
+Mindfront's eyebrows 03 is 0.047 mm, of its eyelashes 03 0.059 mm), under a quarter of a pixel even with the face
+filling a 1080p screen, so strands alias to speckle at every game distance, while an alpha card is mip-mapped. Per level
+of detail (LOD0-5) the system card eyebrows keep 124 / 88 / 62 / 44 / 32 / 32 vertices and the card eyelashes 250 / 177 /
+125 / 88 / 32 / 32; the strand eyebrows 14,544 / 10,284 / 7,272 / 5,136 / 900 / 480 and the strand eyelashes 12,528 /
+8,856 / 6,264 / 4,428 / 780 / 408. So the cards are the game path, and the strand items are for close renders.
 
 **Colours and fabrics.** Everyone wearing one garment need not wear the same print: a worn item takes a material
 override.

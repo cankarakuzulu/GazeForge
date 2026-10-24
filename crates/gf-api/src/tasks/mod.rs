@@ -12,6 +12,7 @@ pub mod api;
 pub mod bake;
 pub mod cards;
 pub mod data;
+pub mod face;
 pub mod garment;
 pub mod groom;
 pub mod mesh;

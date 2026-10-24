@@ -13,6 +13,29 @@ open, with its last measurement, rather than left out.
   round the waist (`--route belt`); `--width-mm` and `--hip` (where a shoulder strap meets the far hip). Pulled taut
   over the body through key points taken from the rig's joints, 5 mm off it, worn over other clothes. In both clients'
   Make a garment… form and the task list.
+- **Eyebrows, eyelashes, teeth and a tongue.** Four wearable categories (`eyebrows`, `eyelashes`, `teeth`, `tongue`)
+  are worn as face parts: never pushed out of the skin or layered like clothes; eyebrows set on the exported head
+  surface (the gap between their cage binding and the dense detail closed) and kept clear of it (cards 0.2 mm above,
+  strand hairs moved whole with their roots at most 0.5 mm under); items bound to MakeHuman's helper geometry (the
+  system eyelashes) bound again to the head cage so they follow the character's own lids; coloured by their tint,
+  which replaces the texture's colour and keeps its alpha, or else by the character's hair (groom, hair cards, skin
+  look, dark brown; eyelashes at 0.45); every head morph target written on them by name (eyebrows and eyelashes from
+  their binding on each shape's head, the lower teeth and tongue from the face rig's jaw pose per shape), skinned by
+  the head's own face-rig weights (the mouth to the head and jaw bones); teeth and tongue placed by the head fit as
+  rigid groups inside the mouth cavity; strand items keep whole hairs on coarser levels. `export-glb` reports each
+  part (`body.wearables.items[].face_part`, colour and its source, resurfacing, shapes) and checks for brows painted
+  in the skin under worn ones (`skin.worn_eyebrows`). `wearable.list` reports each item's `face_part`; `wearable fit`
+  places face parts the same way. Both clients show an eyebrow's or eyelash's Colour with From the hair (undoable),
+  and group the store's items under the four new categories.
+  Measured on four characters (an elder, a woman, a bearded man, a child) wearing MakeHuman's card eyebrows and
+  eyelashes, teeth and tongue, in the exported glb against its own head: no eyebrow vertex more than 0.3 mm inside the
+  skin; the upper eyelashes' root vertices stay within 0.6 mm of the lid at rest and within 1.4 mm (2.4 mm on the
+  child) at eyeBlink 0.5 and 1 while the lid moves 5.5 mm down; teeth vertices more than 0.5 mm in the tissue 2-4 of
+  4,494 at rest and 6-47 at jawOpen 1 on the adults; on the child 323 and 861 before the mouth fit, 42 and 167 after it
+  (the lower teeth stop at the 80 % floor). Cost per level of detail: card eyebrows 124 to 32 vertices, card eyelashes
+  250 to 32, a strand pair 14,544 and 12,528 at LOD0. A spec without face parts exports the same glb bytes as before.
+  Open: the child's lower teeth still reach into the tissue; the eyelash cards dip up to 6 mm under the closed lid at
+  full blink; the joint-driven face animations were not measured on the parts (their weights are the head's own).
 
 - **A textured body.** With a skin in the spec, `export-glb` gives every body level of detail and the genitals a
   `body_skin` material (albedo, normal, ORM) on the body's own UVs, painted from the same look as the head with body
@@ -475,6 +498,13 @@ open, with its last measurement, rather than left out.
 
 ### Fixed
 
+- **Strand eyebrows and eyelashes came out shredded.** Worn as clothes, every vertex of a strand item within 2 mm of
+  the skin was pushed out along the nearest skin normal while the half of each hair's ring facing inward was skipped,
+  tearing every hair into a spiky sheet (measured on one character, `wearable fit`: 1,212 of 1,212 eyebrow hairs and
+  1,044 of 1,044 eyelash hairs torn, across-hair edges grown from about 0.015 mm to a median 1.2 mm; with the push off
+  the binding alone tears 11 and 15). As face parts they are no longer pushed: 7 of 1,212 eyebrow hairs and 15 of
+  1,044 eyelash hairs move an edge past the limit (an along-hair edge outside half to twice its length, or an
+  across-hair edge grown by more than 0.3 mm).
 - **A body character no longer opens as unsaved.** In the browser the automatic first stitch after loading a character
   with a body was recorded in the project, after the page had taken its clean state, so the project read as unsaved
   with no edit made. Only a stitch you ask for is recorded now; the automatic one runs again by itself on reopen.

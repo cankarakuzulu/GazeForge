@@ -578,13 +578,15 @@ function mount(root, api) {
   function materialBox(w) {
     const m = w.material || {};
     const name = wearName(w.asset);
-    const tint = el('input', { type: 'color', 'data-wear-tint': w.asset, title: tr('body.wear_tint_tip'), 'aria-label': tr('body.wear_tint') });
-    tint.value = toHex(m.tint || [1, 1, 1]);
+    const part = (storeWear.find((x) => x.wearable === w.asset) || {}).face_part;
+    const hairPart = part === 'eyebrows' || part === 'eyelashes';
+    const tint = el('input', { type: 'color', 'data-wear-tint': w.asset, title: tr(hairPart ? 'body.wear_colour_tip' : 'body.wear_tint_tip'), 'aria-label': tr(hairPart ? 'body.wear_colour' : 'body.wear_tint') });
+    tint.value = toHex(m.tint || (hairPart && api.wearLooks && api.wearLooks.autoColour ? api.wearLooks.autoColour(w.asset) : null) || [1, 1, 1]);
     tint.addEventListener('change', () => {
       const t = [1, 3, 5].map((i) => Math.round(toLinear(parseInt(tint.value.slice(i, i + 2), 16) / 255) * 1e4) / 1e4);
       setMaterial(w.asset, (x) => { if (t.every((v) => v === 1)) delete x.tint; else x.tint = t; return x; }, tr('body.wear_tint_line', { name, colour: tint.value }));
     });
-    const tintReset = el('button', { type: 'button', class: 'small', 'data-wear-tint-reset': w.asset, text: tr('body.wear_tint_reset') });
+    const tintReset = el('button', { type: 'button', class: 'small', 'data-wear-tint-reset': w.asset, text: tr(hairPart ? 'body.wear_colour_auto' : 'body.wear_tint_reset') });
     tintReset.disabled = !m.tint;
     tintReset.addEventListener('click', () => setMaterial(w.asset, (x) => { delete x.tint; return x; }, tr('body.wear_tint_reset_line', { name })));
     const fabric = el('select', { 'data-wear-fabric': w.asset, title: tr('body.wear_fabric_tip') });
@@ -618,7 +620,7 @@ function mount(root, api) {
     const set = !!(m.tint || m.fabric || typeof m.roughness === 'number');
     const box = el('details', { class: 'gf-wear-more', 'data-wear-look': w.asset }, [
       el('summary', { text: set ? tr('body.wear_material_set') : tr('body.wear_material') }),
-      el('div', { class: 'gf-wear-controls' }, [
+      el('div', { class: 'gf-wear-controls' }, hairPart ? [el('label', {}, [el('span', { text: tr('body.wear_colour') }), tint]), tintReset] : [
         el('label', {}, [el('span', { text: tr('body.wear_tint') }), tint]), tintReset,
         el('label', {}, [el('span', { text: tr('body.wear_fabric') }), fabric]), make,
         el('label', {}, [el('span', { text: tr('body.wear_fabric_mode') }), mode]),

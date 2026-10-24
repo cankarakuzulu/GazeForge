@@ -216,7 +216,7 @@ pub static REGISTRY: &[CommandDef] = &[
     CommandDef {
         name: "wearable.categorize",
         kind: Kind::Mutation,
-        summary: "Say what a wearable in a store is (hair, facial_hair, hat, eyewear, top, bottom, outfit, shoes, accessory or other); the clients group their wearable pickers by it.",
+        summary: "Say what a wearable in a store is (hair, facial_hair, eyebrows, eyelashes, teeth, tongue, hat, eyewear, top, bottom, outfit, shoes, accessory or other); the clients group their wearable pickers by it, and the face parts (eyebrows, eyelashes, teeth, tongue) are worn as such: never pushed out of the skin, coloured from the character's hair when untinted, following the face shapes and the jaw.",
         limits: "Kept in the store's wearable_categories.json, beside the content-addressed wearables, so a wearable's reference never changes. Imports keep a category only when their source states it (MakeHuman's asset folder and tags; a groom's cards are hair); wearable.list infers one for the rest from the name, transparency and whether the item rides a bone. Entries with a category this build does not know are kept when the file is rewritten, and ignored.",
         input: wear::categorize_input,
         output: wear::categorize_output,

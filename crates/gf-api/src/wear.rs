@@ -16,7 +16,7 @@ pub fn list_input() -> Value {
 
 pub fn list_output() -> Value {
     shape(json!({"wearables": {"type": "array", "description": "per wearable: reference, name, kind (the import's source: makehuman, obj or attach), category (what it is: one of categories) with category_source (store: kept in the store at import or by wearable.categorize; inferred: from its name, tags and transparency), vertices, the base vertices it hides, transparent, its material maps, z_depth (the layer it takes unless the spec's wearables[].layer sets one: lower is closer to the skin)"},
-                 "categories": {"type": "array", "description": "the categories in display order"}}))
+                 "categories": {"type": "array", "description": "the categories in display order; per wearable also face_part (eyebrows, eyelashes, teeth, tongue or null): how the character wears it - its category, or for a generic facial_hair / other one, what its name and MakeHuman folder say"}}))
 }
 
 fn rows_seen() -> &'static Mutex<HashMap<String, (Value, String)>> {
@@ -54,6 +54,7 @@ pub fn list(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
                     (row, inferred)
                 }
             };
+            row["face_part"] = json!(gf_io::wearable_store::face_part(known.get(&reference).map(String::as_str), &inferred));
             let (category, source) = known.get(&reference).filter(|c| CATEGORIES.contains(&c.as_str())).map_or((inferred, "inferred"), |c| (c.clone(), "store"));
             row["category"] = json!(category);
             row["category_source"] = json!(source);

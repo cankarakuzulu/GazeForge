@@ -816,18 +816,49 @@ pub fn stitch(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
                 let surface = crate::tasks::wearable::Surface::new(points, &tris);
                 let mut covered = std::collections::HashSet::new();
                 let mut dressed = Vec::new();
-                for w in &b.wearables {
-                    let item = store.load_wearable(&w.asset).map_err(ApiError::not_found)?;
+                let known = crate::tasks::face::known(&store);
+                let loaded: Vec<gf_io::wearable_store::Wearable> = b.wearables.iter().map(|w| store.load_wearable(&w.asset)).collect::<Result<_, _>>().map_err(ApiError::not_found)?;
+                let parts: Vec<Option<crate::tasks::face::Part>> = b.wearables.iter().zip(&loaded).map(|(w, item)| crate::tasks::face::part(&store, &w.asset, item, &known)).collect();
+                let hair = if parts.iter().any(|p| p.is_some_and(crate::tasks::face::Part::hair)) {
+                    let pairs: Vec<(&gf_core::body_shape::WearableRef, &gf_io::wearable_store::Wearable)> = b.wearables.iter().zip(&loaded).collect();
+                    crate::tasks::face::hair_colour(&spec, crate::tasks::face::card_hair_colour(&store, &pairs, &known)).0
+                } else {
+                    [0.0; 3]
+                };
+                let head_fit = if parts.iter().any(|p| p.is_some_and(crate::tasks::face::Part::mouth)) { Some(head_fit(&store, &spec, source.as_ref(), &pack, &controls, &dense).map_err(ApiError::invalid)?) } else { None };
+                let skin0 = parts.iter().any(Option::is_some).then(|| crate::tasks::face::Skin::new(&head, &base.triangles));
+                let mut head_faces: Option<Vec<[u32; 3]>> = None;
+                for ((w, mut item), part) in b.wearables.iter().zip(loaded).zip(&parts) {
+                    if part.is_some_and(crate::tasks::face::Part::hair) && item.binding.bound.iter().flat_map(|b| b.vertices).any(|v| !frame.on_head(v)) {
+                        if head_faces.is_none() {
+                            head_faces = Some(crate::tasks::face::cage_faces(&store.load_pack_quads(&spec.base.pack).map_err(ApiError::internal)?, &dense, &pack.cage_source));
+                        }
+                        crate::tasks::face::rebind_to_head(&mut item.binding, &frame, head_faces.as_deref().unwrap_or_default()).map_err(ApiError::invalid)?;
+                    }
                     let mut p = crate::tasks::wearable::place(&item, &frame, &pack, &controls).map_err(ApiError::invalid)?;
                     if w.hide_body {
                         covered.extend(item.binding.hidden.iter().copied());
                     }
                     let tris = crate::tasks::wearable::triangles_of(&item.faces);
                     let out = crate::tasks::wearable::faces_out(&p, &tris, &surface);
-                    if !item.manifest.transparent && item.manifest.attach.is_none() {
-                        crate::tasks::wearable::push_out(&mut p, &crate::tasks::wearable::wound_out(&tris, out), &surface, crate::tasks::wearable::CLEARANCE_M);
+                    match (part, &skin0) {
+                        (Some(crate::tasks::face::Part::Brows), Some(skin0)) => {
+                            let roots = frame.evaluate(&crate::tasks::face::rootless(&item.binding)).map_err(ApiError::invalid)?;
+                            crate::tasks::face::place_brows(&mut p, &tris, &roots, skin0);
+                        }
+                        (Some(m), Some(skin0)) if m.mouth() => {
+                            if let Some(fit) = &head_fit {
+                                crate::tasks::face::follow_head(&mut p, &crate::tasks::face::mouth_groups(*m, &item.binding), &|q| fit.shift(q));
+                            }
+                            crate::tasks::face::fit_inside(&mut p, &crate::tasks::face::mouth_groups(*m, &item.binding), skin0);
+                        }
+                        (Some(_), _) => {}
+                        (None, _) if !item.manifest.transparent && item.manifest.attach.is_none() => {
+                            crate::tasks::wearable::push_out(&mut p, &crate::tasks::wearable::wound_out(&tris, out), &surface, crate::tasks::wearable::CLEARANCE_M);
+                        }
+                        (None, _) => {}
                     }
-                    dressed.push((w, item, p, tris, out));
+                    dressed.push((w, item, p, tris, out, *part));
                 }
                 let head_z = gf_core::base_landmarks::on(&dense).ok().and_then(|l| Some((l.get(&234)?[2] + l.get(&454)?[2]) / 2.0));
                 let mut cuts: Vec<Vec<bool>> = dressed.iter().map(|d| vec![false; d.2.len()]).collect();
@@ -835,12 +866,12 @@ pub fn stitch(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
                     let mut layers: Vec<crate::tasks::wearable::Layered> = dressed
                         .iter_mut()
                         .zip(cuts.iter_mut())
-                        .map(|((w, item, p, tris, out), cut)| crate::tasks::wearable::Layered {
+                        .map(|((w, item, p, tris, out, part), cut)| crate::tasks::wearable::Layered {
                             triangles: tris.clone(),
                             depth: crate::tasks::wearable::layer_depth(&item.binding, w.layer),
-                            opaque: !item.manifest.transparent && item.manifest.attach.is_none(),
-                            transparent: item.manifest.transparent,
-                            rigid: item.manifest.attach.is_some(),
+                            opaque: !item.manifest.transparent && item.manifest.attach.is_none() && part.is_none(),
+                            transparent: item.manifest.transparent && part.is_none(),
+                            rigid: item.manifest.attach.is_some() || part.is_some(),
                             hide_hair: w.hair == "hide",
                             cut: Some(cut),
                             faces_out: *out,
@@ -849,15 +880,15 @@ pub fn stitch(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
                         .collect();
                     crate::tasks::wearable::layer(&mut layers, head_z);
                 }
-                for ((_, _, _, tris, _), cut) in dressed.iter_mut().zip(&cuts) {
+                for ((_, _, _, tris, _, _), cut) in dressed.iter_mut().zip(&cuts) {
                     tris.retain(|t| !t.iter().all(|&v| cut[v as usize]));
                 }
                 cover_head = head_z;
-                hat_covers = dressed.iter().filter(|(_, item, ..)| !item.manifest.transparent).map(|(w, _, p, tris, _)| (p.clone(), tris.clone(), w.hair == "hide")).collect();
+                hat_covers = dressed.iter().filter(|(_, item, .., part)| !item.manifest.transparent && part.is_none()).map(|(w, _, p, tris, _, _)| (p.clone(), tris.clone(), w.hair == "hide")).collect();
                 let mut meshes = Vec::new();
                 let strand_count = input.get("strands_preview").and_then(Value::as_u64).unwrap_or(STRANDS_PREVIEW) as usize;
-                for ((w, item, p, tris, _), cut) in dressed.iter().zip(&cuts) {
-                    if w.strands && item.manifest.transparent && item.manifest.attach.is_none() {
+                for ((w, item, p, tris, _, part), cut) in dressed.iter().zip(&cuts) {
+                    if w.strands && item.manifest.transparent && item.manifest.attach.is_none() && part.is_none() {
                         let texture = crate::fabric::card_colour_texture(&store, &w.asset, item, w.material.as_ref(), crate::fabric::PREVIEW_MAX).ok().flatten();
                         if let Some((tw, th, rgba)) = texture {
                             let (ctris, uvs): (Vec<[u32; 3]>, Vec<[gf_geom::Uv; 3]>) = {
@@ -882,9 +913,18 @@ pub fn stitch(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
                         let (t, u) = crate::tasks::mesh::garment_triangles(item, p);
                         t.into_iter().zip(u).filter(|(t, _)| !t.iter().all(|&v| cut[v as usize])).unzip()
                     };
-                    meshes.push(json!({"asset": w.asset, "name": item.manifest.name, "hide_body": w.hide_body, "transparent": item.manifest.transparent,
+                    let mut row = json!({"asset": w.asset, "name": item.manifest.name, "hide_body": w.hide_body, "transparent": item.manifest.transparent,
                                        "positions": f32s(p), "normals": f32s(&n), "indices": b64(&idx), "vertices": p.len(), "triangles": tris.len(),
-                                       "triangle_uvs": (ut == *tris).then(|| uv_f32s(&uvs))}));
+                                       "triangle_uvs": (ut == *tris).then(|| uv_f32s(&uvs))});
+                    if let Some(part) = part {
+                        row["face_part"] = json!(part.name());
+                        if part.hair() {
+                            let m = crate::tasks::face::material(*part, w.material.as_ref(), hair);
+                            row["color"] = json!(m.as_ref().and_then(|m| m.tint).map(|t| t.map(crate::tasks::face::to_srgb)));
+                            row["material"] = json!(m);
+                        }
+                    }
+                    meshes.push(row);
                 }
                 if !covered.is_empty() {
                     let hidden = crate::tasks::wearable::hidden_body(&pack, 0, &st, &covered).map_err(ApiError::invalid)?;

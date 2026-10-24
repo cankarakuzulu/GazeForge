@@ -271,7 +271,14 @@ fn faces_triangles(item: &gf_io::wearable_store::Wearable, garment: &[Point], fa
     (triangles, uvs)
 }
 
-fn wearable_ladder(item: &gf_io::wearable_store::Wearable, garment: &[Point], body_counts: &[usize], power: f64) -> Vec<GarmentLevel> {
+#[derive(Clone, Copy, PartialEq)]
+pub enum Ladder {
+    Auto,
+    Whole,
+    Decimate,
+}
+
+fn wearable_ladder(item: &gf_io::wearable_store::Wearable, garment: &[Point], body_counts: &[usize], power: f64, mode: Ladder) -> Vec<GarmentLevel> {
     let (triangles, uvs) = garment_triangles(item, garment);
     let textured = item.faces.iter().all(|f| f.iter().all(|c| c.1.is_some())) && !item.uvs.is_empty();
     let n = garment.len();
@@ -279,7 +286,11 @@ fn wearable_ladder(item: &gf_io::wearable_store::Wearable, garment: &[Point], bo
         return set_ladder(item, garment, (triangles, uvs), body_counts, power);
     }
     let mut out: Vec<GarmentLevel> = vec![((0..n as u32).collect(), triangles.clone(), uvs.clone())];
-    let cards = if item.manifest.transparent { card_levels(garment, &triangles, &uvs, body_counts, power) } else { None };
+    let cards = match mode {
+        Ladder::Whole => card_levels_unchecked(garment, &triangles, &uvs, body_counts, power),
+        Ladder::Auto if item.manifest.transparent => card_levels(garment, &triangles, &uvs, body_counts, power),
+        _ => None,
+    };
     if let Some(levels) = cards {
         out.extend(levels);
     } else if body_counts.len() > 1 && body_counts[0] > 0 {
@@ -410,8 +421,16 @@ fn card_prefix(order: &[Card], triangles: &[[u32; 3]], uvs: &[[gf_geom::Uv; 3]],
 }
 
 fn card_levels(garment: &[Point], triangles: &[[u32; 3]], uvs: &[[gf_geom::Uv; 3]], body_counts: &[usize], power: f64) -> Option<Vec<GarmentLevel>> {
+    card_levels_with(garment, triangles, uvs, body_counts, power, true)
+}
+
+fn card_levels_unchecked(garment: &[Point], triangles: &[[u32; 3]], uvs: &[[gf_geom::Uv; 3]], body_counts: &[usize], power: f64) -> Option<Vec<GarmentLevel>> {
+    card_levels_with(garment, triangles, uvs, body_counts, power, false)
+}
+
+fn card_levels_with(garment: &[Point], triangles: &[[u32; 3]], uvs: &[[gf_geom::Uv; 3]], body_counts: &[usize], power: f64, check_share: bool) -> Option<Vec<GarmentLevel>> {
     let n = garment.len();
-    let order = card_order(garment, triangles, true)?;
+    let order = card_order(garment, triangles, check_share)?;
     let mut out = Vec::new();
     let mut above = n;
     for (level, &b) in body_counts.iter().enumerate().skip(1) {
@@ -464,9 +483,25 @@ pub fn worn_node_names(names: &[&str]) -> Vec<(String, String)> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn garment_lod(item: &gf_io::wearable_store::Wearable, positions: &[Point], kept: &[u32], triangles: &[[u32; 3]], uvs: &[[gf_geom::Uv; 3]], by_obj: Option<&HashMap<u32, gf_core::body_rig::Influences>>, joint: Option<usize>, material: usize, pin: Option<&[f32]>, override_skin: Option<&[gf_core::body_rig::Influences]>, cap: usize) -> Lod {
+fn garment_lod(item: &gf_io::wearable_store::Wearable, positions: &[Point], kept: &[u32], triangles: &[[u32; 3]], uvs: &[[gf_geom::Uv; 3]], by_obj: Option<&HashMap<u32, gf_core::body_rig::Influences>>, joint: Option<usize>, material: usize, pin: Option<&[f32]>, override_skin: Option<&[gf_core::body_rig::Influences]>, cap: usize, shapes: Option<(&[Vec<Point>], usize)>) -> Lod {
     let normals = super::wearable::vertex_normals(positions, triangles);
     let surface = gm::split_seams(triangles, uvs);
+    let morphs: Vec<MorphData> = match shapes {
+        Some((deltas, total)) => (0..total)
+            .map(|k| match deltas.get(k) {
+                Some(d) => {
+                    let moved: Vec<Point> = positions.iter().zip(kept).map(|(p, &o)| [p[0] + d[o as usize][0], p[1] + d[o as usize][1], p[2] + d[o as usize][2]]).collect();
+                    let n = super::wearable::vertex_normals(&moved, triangles);
+                    MorphData {
+                        positions: surface.source.iter().map(|&v| gm::to_gltf(d[kept[v as usize] as usize])).collect(),
+                        normals: surface.source.iter().map(|&v| delta(normals[v as usize], n[v as usize])).collect(),
+                    }
+                }
+                None => MorphData { positions: vec![[0.0; 3]; surface.source.len()], normals: vec![[0.0; 3]; surface.source.len()] },
+            })
+            .collect(),
+        None => Vec::new(),
+    };
     let skin = by_obj.map(|w| {
         if let Some(j) = joint {
             return skin_data(&vec![[(j, 1.0)].as_slice(); surface.source.len()]);
@@ -495,7 +530,7 @@ fn garment_lod(item: &gf_io::wearable_store::Wearable, positions: &[Point], kept
         normals: surface.source.iter().map(|&v| gm::to_gltf(normals[v as usize])).collect(),
         uvs: surface.uvs.clone(),
         indices: surface.indices,
-        morphs: Vec::new(),
+        morphs,
         skin,
         material: Some(material),
         custom: pin.map(|w| vec![("_PIN".to_string(), surface.source.iter().map(|&v| w[v as usize]).collect())]).unwrap_or_default(),
@@ -1581,6 +1616,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
     let mut face_meta = Value::Null;
     let mut face_skin: Option<gf_core::face_rig::Influences> = None;
     let mut face2_correctives: Option<(Vec<Vec<gf_core::face_rig::JointPose>>, Vec<Point>)> = None;
+    let mut jaw_poses: Option<(Vec<gf_core::face_rig::JointPose>, Point)> = None;
     if rigged {
         crate::jobs::progress("rig", 0, 1, "");
         use gf_core::rig;
@@ -1667,6 +1703,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
             let bounds = fr2::bounds();
             let bar = fr2::barrier(&neutral.game, &eyes, LID_FRONT_DEG);
             let fits = fr2::fit_shapes(&problem, &deltas, &bounds, Some(&bar));
+            jaw_poses = Some((fits.iter().map(|f| f.0[rig::JAW]).collect(), pivots[rig::JAW]));
             rig_value.names = fr2::names();
             rig_value.parents = fr2::parents();
             rig_value.global = pivots.iter().map(|p| gm::to_gltf(*p)).collect();
@@ -1718,6 +1755,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
             let emphasis = fr::lid_emphasis(&neutral.game, &[(left.centre, left.radius), (right.centre, right.radius)]);
             let problem = fr::Problem { rest: &neutral.game, influences: &base_rig.influences, pivots: &pivots, emphasis: Some(&emphasis) };
             let fits = fr::fit_shapes(&problem, &deltas);
+            jaw_poses = Some((fits.iter().map(|f| f.0[rig::JAW]).collect(), pivots[rig::JAW]));
             rig_value.names = fr::names();
             rig_value.parents = fr::parents();
             rig_value.global = pivots.iter().map(|p| gm::to_gltf(*p)).collect();
@@ -1760,12 +1798,14 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
         rig_data = Some((rig_value, weights));
     }
     let mut corrective_skin: Option<gf_core::face_rig::Influences> = None;
+    let mut jaw_joint: Option<usize> = body_rig.as_ref().and_then(|br| preset_bone(br, "Jaw"));
     if let (Some(br), Some(body_rig_out), Some(hi)) = (&body_rig, body_gltf_rig.as_mut(), head_influences.as_mut())
         && let Some((head_rig, weights)) = rig_data.take()
     {
         let neck = br.rig.bones[br.head_joint].parent.as_deref().and_then(|p| br.rig.bones.iter().position(|b| b.name == p)).ok_or("the body rig's head bone has no parent to take the head rig's neck")?;
         let on = super::rig::OnBody { neck, head: br.head_joint, jaw: preset_bone(br, "Jaw"), eyes: [preset_bone(br, "LeftEye"), preset_bone(br, "RightEye")] };
         let (map, report) = super::rig::merge_head_rig(body_rig_out, head_rig, &on);
+        jaw_joint = map.get(gf_core::rig::JAW).copied();
         if body_rig_out.names.len() > 256 {
             return Err(format!("the body and face rigs together have {} joints; a glTF skin here holds at most 256", body_rig_out.names.len()));
         }
@@ -1796,6 +1836,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
     let mut physics_ext: Option<Value> = None;
     let mut wear_materials: Vec<gltf::Material> = Vec::new();
     let mut cap_parts: Vec<(String, Vec<f32>, [f32; 3])> = Vec::new();
+    let mut worn_brows: Vec<(Vec<Point>, Vec<[u32; 3]>)> = Vec::new();
     if let Some((pack, pack_manifest, controls)) = &body {
         crate::jobs::progress("body", 0, 1, "");
         use gf_core::body as gb;
@@ -1819,14 +1860,47 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
         let mut springs: Vec<Value> = Vec::new();
         let body_counts: Vec<usize> = (0..levels.len()).map(|i| pack.lod_mesh(i.min(pack.lod_count() - 1)).map(|m| m.1.len())).collect::<Result<_, _>>()?;
         let mut covered: std::collections::HashSet<u32> = std::collections::HashSet::new();
-        for w in &worn_refs {
-            let item = store.load_wearable(&w.asset)?;
-            let garment = super::wearable::place(&item, &frame, pack, controls).map_err(|e| format!("wearable {}: {e}", w.asset))?;
+        let known = super::face::known(&store);
+        let loaded: Vec<gf_io::wearable_store::Wearable> = worn_refs.iter().map(|w| store.load_wearable(&w.asset)).collect::<Result<_, _>>()?;
+        let parts: Vec<Option<super::face::Part>> = worn_refs.iter().zip(&loaded).map(|(w, item)| super::face::part(&store, &w.asset, item, &known)).collect();
+        let (hair, hair_source) = if parts.iter().any(|p| p.is_some_and(super::face::Part::hair)) {
+            let pairs: Vec<(&gf_core::body_shape::WearableRef, &gf_io::wearable_store::Wearable)> = worn_refs.iter().zip(&loaded).collect();
+            super::face::hair_colour(&spec, super::face::card_hair_colour(&store, &pairs, &known))
+        } else {
+            ([0.0; 3], "")
+        };
+        let head_fit = if parts.iter().any(|p| p.is_some_and(super::face::Part::mouth)) { Some(crate::body::head_fit(&store, &spec, source.as_ref(), pack, controls, &positions)?) } else { None };
+        let mut faces: Vec<Option<super::face::Worn>> = Vec::new();
+        let mut head_faces: Option<Vec<[u32; 3]>> = None;
+        for ((w, mut item), part) in worn_refs.iter().zip(loaded).zip(&parts) {
+            let mut rebound = Value::Null;
+            if part.is_some_and(super::face::Part::hair) && item.binding.bound.iter().flat_map(|b| b.vertices).any(|v| !frame.on_head(v)) {
+                if head_faces.is_none() {
+                    head_faces = Some(super::face::cage_faces(&store.load_pack_quads(&spec.base.pack)?, &dense.positions, &pack.cage_source));
+                }
+                rebound = super::face::rebind_to_head(&mut item.binding, &frame, head_faces.as_deref().unwrap_or_default()).map_err(|e| format!("wearable {}: {e}", w.asset))?.unwrap_or(Value::Null);
+            }
+            let mut garment = super::wearable::place(&item, &frame, pack, controls).map_err(|e| format!("wearable {}: {e}", w.asset))?;
+            let mut face_row = Value::Null;
+            match part {
+                Some(p) => {
+                    if let (true, Some(fit)) = (p.mouth(), &head_fit) {
+                        face_row = super::face::follow_head(&mut garment, &super::face::mouth_groups(*p, &item.binding), &|q| fit.shift(q));
+                    }
+                    let roots = if p.hair() { frame.evaluate(&super::face::rootless(&item.binding)).map_err(|e| format!("wearable {}: {e}", w.asset))? } else { Vec::new() };
+                    faces.push(Some((*p, garment.clone(), roots)));
+                }
+                None => faces.push(None),
+            }
             if w.hide_body {
                 covered.extend(item.binding.hidden.iter().copied());
             }
             let slot = wear_materials.len();
-            let over = w.material.as_ref().and_then(gf_core::body_shape::WearMaterial::canonical);
+            let effective = match part {
+                Some(p) => super::face::material(*p, w.material.as_ref(), hair),
+                None => w.material.clone(),
+            };
+            let over = effective.as_ref().and_then(gf_core::body_shape::WearMaterial::canonical);
             let material_row = match &over {
                 Some(m) => {
                     let started = std::time::Instant::now();
@@ -1846,16 +1920,34 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
             if w.physics == "springbone" && item.manifest.attach.is_some() {
                 return Err(format!("wearable {} is a rigid item: it cannot hang in spring-bone chains", item.manifest.name));
             }
-            let coarse_power = w.coarse_power.unwrap_or(if item.manifest.transparent { gf_core::body_shape::COARSE_POWER_CARDS } else { 1.0 });
-            let scalp_cap = item.manifest.transparent && item.manifest.attach.is_none() && w.scalp_cap.unwrap_or(true);
-            let row = json!({"asset": w.asset, "name": item.manifest.name, "hide_body": w.hide_body, "physics": w.physics, "layer": w.layer, "opening_m": w.opening_m, "coarse_power": coarse_power, "scalp_cap": scalp_cap, "strands": w.strands, "hair": if w.hair == "hide" { "hide" } else { "tuck" },
+            let hair_part = part.is_some_and(super::face::Part::hair);
+            let coarse_power = w.coarse_power.unwrap_or(if item.manifest.transparent || hair_part { gf_core::body_shape::COARSE_POWER_CARDS } else { 1.0 });
+            let scalp_cap = item.manifest.transparent && item.manifest.attach.is_none() && part.is_none() && w.scalp_cap.unwrap_or(true);
+            let mut row = json!({"asset": w.asset, "name": item.manifest.name, "hide_body": w.hide_body, "physics": w.physics, "layer": w.layer, "opening_m": w.opening_m, "coarse_power": coarse_power, "scalp_cap": scalp_cap, "strands": w.strands, "hair": if w.hair == "hide" { "hide" } else { "tuck" },
                              "depth": super::wearable::layer_depth(&item.binding, w.layer), "vertices": garment.len(), "hides_base_vertices": item.binding.hidden.len(), "material": item.manifest.material.keys().collect::<Vec<_>>(),
                              "uv_density": item.uv_density(), "material_override": material_row});
+            if let Some(p) = part {
+                row["face_part"] = json!(p.name());
+                if p.hair() {
+                    let c = super::face::colour(*p, w.material.as_ref().and_then(|m| m.tint), hair);
+                    row["colour_srgb"] = json!(c.map(super::face::to_srgb));
+                    row["colour_from"] = json!(if w.material.as_ref().and_then(|m| m.tint).is_some() { "tint" } else { hair_source });
+                }
+                if !face_row.is_null() {
+                    row["follow_head"] = face_row;
+                }
+                if !rebound.is_null() {
+                    row["bound_to_head"] = rebound;
+                }
+            }
             pending.push((item, garment, slot, row));
         }
         let head_z = gf_core::base_landmarks::on(&placed_dense).ok().and_then(|l| Some((l.get(&234)?[2] + l.get(&454)?[2]) / 2.0));
         let mut rows = Vec::new();
         let mut failures = Vec::new();
+        let mut face_shapes: Vec<Option<Vec<Vec<Point>>>> = Vec::new();
+        let mut face_rows_seconds = 0.0f64;
+        let morph_total = if face2_correctives.is_some() { names.len() * 2 } else { names.len() };
         for (i, level) in levels.iter().enumerate() {
             let (game, _) = lod_state(level, &neutral.game);
             let dense_of: Vec<u32> = level.map.iter().map(|&g| base.kept[g as usize]).collect();
@@ -1885,23 +1977,39 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                 let tris: Vec<[u32; 3]> = level.triangles.iter().copied().chain(st.triangles.iter().map(|t| t.map(|v| v + h))).collect();
                 let surface = super::wearable::Surface::new(points, &tris);
                 let mut dressed = std::mem::take(&mut pending);
-                for (item, garment, _, row) in dressed.iter_mut() {
+                let face_skin0 = super::face::Skin::new(&game, &level.triangles);
+                for ((item, garment, _, row), face) in dressed.iter_mut().zip(&faces) {
                     let tris = super::wearable::triangles_of(&item.faces);
                     let out = super::wearable::faces_out(garment, &tris, &surface);
                     row["faces_out"] = json!(out);
-                    row["pushed"] = if item.manifest.attach.is_some() { json!("no: a rigid item rides its bone") } else if item.manifest.transparent { json!("no: alpha cards cross the skin on purpose") } else { super::wearable::push_out(garment, &super::wearable::wound_out(&tris, out), &surface, super::wearable::CLEARANCE_M) };
+                    row["pushed"] = if let Some((p, _, roots)) = face {
+                        if *p == super::face::Part::Brows {
+                            row["resurfaced"] = super::face::place_brows(garment, &tris, roots, &face_skin0);
+                        }
+                        if p.mouth() {
+                            row["fit_inside"] = super::face::fit_inside(garment, &super::face::mouth_groups(*p, &item.binding), &face_skin0);
+                        }
+                        json!("no: a face part is placed on the skin, not pushed out of it")
+                    } else if item.manifest.attach.is_some() {
+                        json!("no: a rigid item rides its bone")
+                    } else if item.manifest.transparent {
+                        json!("no: alpha cards cross the skin on purpose")
+                    } else {
+                        super::wearable::push_out(garment, &super::wearable::wound_out(&tris, out), &surface, super::wearable::CLEARANCE_M)
+                    };
                 }
                 let mut cuts: Vec<Vec<bool>> = dressed.iter().map(|d| vec![false; d.1.len()]).collect();
                 let reports = {
                     let mut layers: Vec<super::wearable::Layered> = dressed
                         .iter_mut()
                         .zip(cuts.iter_mut())
-                        .map(|((item, garment, _, row), cut)| super::wearable::Layered {
+                        .zip(&faces)
+                        .map(|(((item, garment, _, row), cut), face)| super::wearable::Layered {
                             triangles: super::wearable::triangles_of(&item.faces),
                             depth: row["depth"].as_f64().unwrap_or(50.0),
-                            opaque: !item.manifest.transparent && item.manifest.attach.is_none(),
-                            transparent: item.manifest.transparent,
-                            rigid: item.manifest.attach.is_some(),
+                            opaque: !item.manifest.transparent && item.manifest.attach.is_none() && face.is_none(),
+                            transparent: item.manifest.transparent && face.is_none(),
+                            rigid: item.manifest.attach.is_some() || face.is_some(),
                             hide_hair: row["hair"] == "hide",
                             cut: Some(cut),
                             faces_out: row["faces_out"] != false,
@@ -1910,9 +2018,17 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                         .collect();
                     super::wearable::layer(&mut layers, head_z)
                 };
-                for (((item, garment, slot, mut row), layered), cut) in dressed.into_iter().zip(reports).zip(&cuts) {
+                for ((((item, garment, slot, mut row), layered), cut), face) in dressed.into_iter().zip(reports).zip(&cuts).zip(&faces) {
                     row["layered"] = layered;
-                    let mut ladder = wearable_ladder(&item, &garment, &body_counts, row["coarse_power"].as_f64().unwrap_or(1.0));
+                    let mode = match face {
+                        Some((p, ..)) if p.mouth() => Ladder::Decimate,
+                        Some((p, ..)) if p.hair() && super::face::hairs(garment.len(), &super::wearable::triangles_of(&item.faces)).is_some() => Ladder::Whole,
+                        _ => Ladder::Auto,
+                    };
+                    if mode == Ladder::Whole {
+                        row["strand_hairs"] = json!(super::face::hairs(garment.len(), &super::wearable::triangles_of(&item.faces)));
+                    }
+                    let mut ladder = wearable_ladder(&item, &garment, &body_counts, row["coarse_power"].as_f64().unwrap_or(1.0), mode);
                     if cut.iter().any(|c| *c) {
                         let mut dropped = Vec::new();
                         for (kept, tris, uvs) in ladder.iter_mut() {
@@ -1930,6 +2046,45 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                     row["lod_pushed"] = json!([]);
                     worn.push((item, garment, slot, ladder, row));
                 }
+                worn_brows = worn.iter().zip(&faces).filter(|(_, f)| matches!(f, Some((super::face::Part::Brows, ..)))).map(|(w, _)| (w.1.clone(), super::wearable::triangles_of(&w.0.faces))).collect();
+                face_shapes = vec![None; worn.len()];
+                if !morph_games.is_empty() && faces.iter().any(Option::is_some) {
+                    let started = std::time::Instant::now();
+                    let hair_any = faces.iter().any(|f| f.as_ref().is_some_and(|(p, ..)| p.hair()));
+                    let mut out: Vec<Option<Vec<Vec<Point>>>> = faces.iter().map(|f| f.as_ref().map(|_| Vec::with_capacity(ids.len()))).collect();
+                    let jaws: Vec<Vec<bool>> = worn.iter().zip(&faces).map(|(w, f)| f.as_ref().map_or_else(Vec::new, |(p, ..)| super::face::on_jaw(*p, &w.0.binding))).collect();
+                    let rootless: Vec<Option<gf_core::wearable::Binding>> = worn.iter().zip(&faces).map(|(w, f)| f.as_ref().filter(|(p, ..)| p.hair()).map(|_| super::face::rootless(&w.0.binding))).collect();
+                    for (k, id) in ids.iter().enumerate() {
+                        let moved = if hair_any { Some(frame.with_target(pack, controls, &positions, &load(id)?)) } else { None };
+                        let skin_k = super::face::Skin::new(&morph_games[k], &levels[0].triangles);
+                        for (w, face) in faces.iter().enumerate() {
+                            let (Some((p, ..)), Some(list)) = (face, out[w].as_mut()) else { continue };
+                            let neutral_at = &worn[w].1;
+                            let mut d: Vec<Point> = match (&moved, &rootless[w], &jaw_poses) {
+                                (Some(mf), Some(bare), _) if p.hair() => {
+                                    let mut at = mf.evaluate(&worn[w].0.binding)?;
+                                    if *p == super::face::Part::Brows {
+                                        let roots = mf.evaluate(bare)?;
+                                        super::face::place_brows(&mut at, &super::wearable::triangles_of(&worn[w].0.faces), &roots, &skin_k);
+                                    }
+                                    at.iter().zip(neutral_at).map(|(a, b)| [a[0] - b[0], a[1] - b[1], a[2] - b[2]]).collect()
+                                }
+                                (_, _, Some((poses, pivot))) if p.mouth() => neutral_at.iter().zip(&jaws[w]).map(|(q, &j)| if j { super::face::rigid_delta(&poses[k], *pivot, *q) } else { [0.0; 3] }).collect(),
+                                _ => vec![[0.0; 3]; neutral_at.len()],
+                            };
+                            super::face::floor(&mut d);
+                            list.push(d);
+                        }
+                    }
+                    for ((w, face), shapes) in worn.iter_mut().zip(&faces).zip(&out) {
+                        let (Some((p, ..)), Some(shapes)) = (face, shapes) else { continue };
+                        let moves: Vec<(String, f64)> = names.iter().zip(shapes).map(|(n, d)| (n.clone(), d.iter().map(|x| (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt()).fold(0.0, f64::max) * 1000.0)).filter(|(_, mm)| *mm > 0.01).collect();
+                        w.4["shapes"] = json!({"morphs": names.len(), "moving": moves.len(), "floor_mm": super::face::SHAPE_FLOOR_M * 1000.0, "largest": moves.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|(n, mm)| json!({"morph": n, "max_mm": mm})),
+                                               "method": if p.hair() { "per shape, the binding evaluated on the shaped head (its cage moved by the shape's target; eyebrows set on that shape's exported head surface again, eyelashes left on their lid vertices); the delta to the neutral is the item's morph target of the same name" } else if jaw_poses.is_some() { "per shape, the lower teeth and the tongue take the jaw joint's fitted pose for that shape (the face rig's), the upper teeth none" } else { "no face rig: the mouth parts get zero morph targets (export with --rig face or face2 for the jaw's pose per shape)" }});
+                    }
+                    face_rows_seconds = started.elapsed().as_secs_f64();
+                    face_shapes = out;
+                }
                 if let Some(head) = head_z
                     && groom.is_some()
                     && let Some((_, strands)) = strand_groups.last_mut()
@@ -1938,7 +2093,9 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                     let covers: Vec<super::wearable::HairCover> = worn
                         .iter()
                         .zip(&triangles)
-                        .filter(|((item, ..), _)| !item.manifest.transparent)
+                        .zip(&faces)
+                        .filter(|(((item, ..), _), face)| !item.manifest.transparent && face.is_none())
+                        .map(|((w, t), _)| (w, t))
                         .map(|((_, garment, _, _, row), t)| super::wearable::HairCover { positions: garment, triangles: t, hide: row["hair"] == "hide" })
                         .collect();
                     if !covers.is_empty() {
@@ -2044,7 +2201,20 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                     }
                     let (kept, tris, _) = &ladder[i.min(ladder.len() - 1)];
                     let mut positions: Vec<Point> = kept.iter().map(|&k| garment[k as usize]).collect();
-                    if i > 0 && item.manifest.attach.is_none() {
+                    if let (true, Some((p, raw, roots))) = (i > 0, &faces[w]) {
+                        if *p == super::face::Part::Brows {
+                            let skin_i = super::face::Skin::new(&game, &level.triangles);
+                            positions = kept.iter().map(|&k| raw[k as usize]).collect();
+                            let r: Vec<Point> = kept.iter().map(|&k| roots[k as usize]).collect();
+                            let moved = super::face::place_brows(&mut positions, tris, &r, &skin_i);
+                            if !row["lod_resurfaced"].is_array() {
+                                row["lod_resurfaced"] = json!([]);
+                            }
+                            if let Some(list) = row["lod_resurfaced"].as_array_mut() {
+                                list.push(moved["shift_mm"]["max"].clone());
+                            }
+                        }
+                    } else if i > 0 && item.manifest.attach.is_none() {
                         let pushed = if item.manifest.transparent {
                             super::wearable::keep_outside(&mut positions, kept, tris, &surface, &clear0[w])
                         } else {
@@ -2068,12 +2238,13 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                     let mut layers: Vec<super::wearable::Layered> = worn
                         .iter()
                         .zip(placed.iter_mut())
-                        .map(|((item, _, _, ladder, row), positions)| super::wearable::Layered {
+                        .zip(&faces)
+                        .map(|(((item, _, _, ladder, row), positions), face)| super::wearable::Layered {
                             triangles: ladder[i.min(ladder.len() - 1)].1.clone(),
                             depth: row["depth"].as_f64().unwrap_or(50.0),
-                            opaque: !item.manifest.transparent && item.manifest.attach.is_none(),
-                            transparent: item.manifest.transparent,
-                            rigid: item.manifest.attach.is_some(),
+                            opaque: !item.manifest.transparent && item.manifest.attach.is_none() && face.is_none(),
+                            transparent: item.manifest.transparent && face.is_none(),
+                            rigid: item.manifest.attach.is_some() || face.is_some(),
                             hide_hair: row["hair"] == "hide",
                             cut: None,
                             faces_out: row["faces_out"] != false,
@@ -2140,7 +2311,19 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                     let mut skin_points: Vec<(u32, Point)> = frame.skin_points().filter(|(o, _)| br.by_obj.contains_key(o)).collect();
                     skin_points.sort_by_key(|x| x.0);
                     let skin: Vec<(Point, &[(usize, f64)])> = skin_points.iter().map(|(o, p)| (*p, br.by_obj[o].as_slice())).collect();
-                    for (((item, _, _, ladder, row), positions), (label, stem)) in worn.iter().zip(&placed).zip(&node_names) {
+                    let face_skin0 = super::face::Skin::new(&game, &level.triangles);
+                    for (w, (((item, _, _, ladder, row), positions), (label, stem))) in worn.iter().zip(&placed).zip(&node_names).enumerate() {
+                        if let Some((p, _, roots)) = &faces[w] {
+                            opening_rows.push(Value::Null);
+                            if p.hair() {
+                                spring_skin.push(head_influences.as_ref().map(|hi| super::face::follow_skin(roots, &face_skin0, hi, body_cap).0));
+                            } else {
+                                let jaw = super::face::on_jaw(*p, &item.binding);
+                                let joint = |on: bool| if on { jaw_joint.unwrap_or(br.head_joint) } else { br.head_joint };
+                                spring_skin.push(Some(jaw.iter().map(|&j| vec![(joint(j), 1.0)]).collect()));
+                            }
+                            continue;
+                        }
                         if row["physics"] != "springbone" {
                             let reach = row["opening_m"].as_f64().unwrap_or(0.0);
                             let applies = row["physics"] != "cloth" && !item.manifest.transparent && item.manifest.attach.is_none() && reach > 0.0;
@@ -2219,7 +2402,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                 let clothes_under = |cloth: usize| {
                     let (mut points, mut tris) = (Vec::new(), Vec::new());
                     for (k, ((item, _, _, ladder, row), positions)) in worn.iter().zip(&placed).enumerate() {
-                        if row["physics"] == "cloth" || item.manifest.transparent || item.manifest.attach.is_some() || order(k).0.total_cmp(&order(cloth).0).then(k.cmp(&cloth)).is_ge() {
+                        if row["physics"] == "cloth" || item.manifest.transparent || item.manifest.attach.is_some() || faces[k].is_some() || order(k).0.total_cmp(&order(cloth).0).then(k.cmp(&cloth)).is_ge() {
                             continue;
                         }
                         let offset = points.len() as u32;
@@ -2236,7 +2419,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                         let under = clothes_under(w);
                         positions.iter().map(|&p| on(&surface, p).max(under.as_ref().map_or(0.0, |s| on(s, p)))).collect()
                     });
-                    let lod = garment_lod(item, positions, kept, tris, uvs, body_rig.as_ref().map(|br| &br.by_obj), joint, *slot, pin.as_deref(), override_skin.as_deref(), body_cap);
+                    let lod = garment_lod(item, positions, kept, tris, uvs, body_rig.as_ref().map(|br| &br.by_obj), joint, *slot, pin.as_deref(), override_skin.as_deref(), body_cap, face_shapes.get(w).and_then(|s| s.as_deref()).map(|d| (d, morph_total)));
                     wear_slots.push((body_lods.len(), *slot));
                     if pin.is_some() {
                         cloth_nodes.entry(node_names[w].0.clone()).or_default().push(format!("{}_LOD{i}", node_names[w].1));
@@ -2286,6 +2469,11 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                 .collect();
             body_meta["wearables"] = json!({"items": items, "hidden_base_vertices": covered.len(),
                                             "method": "MakeHuman clothes bindings evaluated on the character (head cage on the dense head, body and helpers on the shaped body with its controls), outward-facing vertices of opaque wearables inside or within 2 mm of the stitched LOD0 character pushed out along its normal (alpha cards are left as they are), then each opaque wearable pushed out of the opaque ones with a lower z_depth (shoes 5 under trousers 50); one node per wearable per LOD (<name>_LODn): LOD0 the full garment, each coarser level a nested decimation sized by the body level's vertex ratio (at least 32 vertices), every kept vertex an original one so the binding and skin carry over (a wearable made of many alpha cards keeps whole cards, spread over it farthest-first from the largest, instead of collapsing them), each coarser level pushed out of its own body level (lod_pushed: vertices moved per level; an alpha-card item only where it lay outside the character at full detail, and its triangles that sag up to 1 cm under the coarse body lifted clear: lod_lifted) and layered again by z_depth (or the item's layer); body triangles whose corners are all covered by a hide_body wearable are left out of every body LOD; skinned through the binding's base vertices when a rig is asked, an opaque bound item's vertices within opening_m of its open edges blending toward the nearest body vertex's weights (fully at the edge) so cuffs and collars follow the hand and head"});
+            if faces.iter().any(Option::is_some) {
+                body_meta["wearables"]["face_parts"] = json!({
+                    "hair_colour_srgb": hair.map(super::face::to_srgb), "hair_colour_from": hair_source, "shapes_seconds": face_rows_seconds,
+                    "method": "worn items whose category is eyebrows, eyelashes, teeth or tongue (or whose name and MakeHuman folder say so under a generic facial_hair or other) are face parts: never pushed out of the skin or layered; eyelashes sit where their binding puts them (on the lid margin's vertices), eyebrows too, each vertex then moved by the gap between its bound cage point and the exported head surface of that level of detail and kept 0.2 mm above it (resurfaced), both coloured by their tint, which replaces the colour and keeps the texture's alpha, or else by the character's hair (the groom's colour, else the worn hair cards' colour, else the skin look's hair, else dark brown; eyelashes at 0.45 of it), a strand item keeps whole hairs on its coarser levels, skinned by the head's own (face rig) weights at its bound points, and given every head morph target by name; teeth and the tongue follow the head fit around the mouth as rigid groups, the lower teeth and the tongue skinned to the jaw and moved by the jaw joint's pose per shape when the face rig is exported"});
+            }
         }
         if genitals {
             body_meta["genitals"] = json!({"kind": "male", "lods": genital_rows,
@@ -2457,6 +2645,9 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
         Some(skin) => {
             crate::jobs::progress("skin", 0, 1, "textures and layers");
             let (material, mut report, head) = crate::skin::head_material(&store, skin, &dense.positions, &base)?;
+            if !worn_brows.is_empty() {
+                report["worn_eyebrows"] = super::face::painted_brows(&head.map, &head.albedo, &neutral.game, &base.triangles, &worn_brows);
+            }
             for lod in lods.iter_mut() {
                 lod.material = Some(materials.len());
             }

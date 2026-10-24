@@ -357,7 +357,8 @@ impl Store {
     }
 }
 
-pub const CATEGORIES: [&str; 10] = ["hair", "facial_hair", "hat", "eyewear", "top", "bottom", "outfit", "shoes", "accessory", "other"];
+pub const CATEGORIES: [&str; 14] = ["hair", "facial_hair", "eyebrows", "eyelashes", "teeth", "tongue", "hat", "eyewear", "top", "bottom", "outfit", "shoes", "accessory", "other"];
+pub const FACE_PARTS: [&str; 4] = ["eyebrows", "eyelashes", "teeth", "tongue"];
 const CATEGORY_FILE: &str = "wearable_categories.json";
 
 pub fn mhclo_folder(dir: &Path) -> Option<String> {
@@ -373,8 +374,11 @@ pub fn mhclo_tags(text: &str) -> Vec<String> {
 pub fn known_category(folder: Option<&str>, tags: &[String]) -> Option<&'static str> {
     match folder.map(str::to_lowercase).as_deref() {
         Some("hair") => return Some("hair"),
-        Some("eyebrows" | "eyelashes") => return Some("facial_hair"),
-        Some("teeth" | "tongue" | "eyes") => return Some("other"),
+        Some("eyebrows") => return Some("eyebrows"),
+        Some("eyelashes") => return Some("eyelashes"),
+        Some("teeth") => return Some("teeth"),
+        Some("tongue") => return Some("tongue"),
+        Some("eyes") => return Some("other"),
         _ => {}
     }
     tags.iter().find_map(|t| match t.as_str() {
@@ -382,6 +386,39 @@ pub fn known_category(folder: Option<&str>, tags: &[String]) -> Option<&'static 
         "hat" | "hats" => Some("hat"),
         _ => None,
     })
+}
+
+pub fn face_part(kept: Option<&str>, inferred: &str) -> Option<&'static str> {
+    let part = |c: &str| FACE_PARTS.iter().copied().find(|p| *p == c);
+    match kept.filter(|c| CATEGORIES.contains(c)) {
+        Some(c) if part(c).is_some() => part(c),
+        Some(c) if c != "facial_hair" && c != "other" => None,
+        _ => part(inferred),
+    }
+}
+
+pub fn mhclo_face_part(dir: &Path, text: &str) -> Option<&'static str> {
+    let name = text.lines().find_map(|l| l.trim().strip_prefix("name ")).unwrap_or("").trim().to_string();
+    let m = WearableManifest {
+        format: WEARABLE_FORMAT.into(),
+        name,
+        kind: "makehuman".into(),
+        binding: String::new(),
+        mesh: String::new(),
+        vertices: 0,
+        hidden: 0,
+        material: BTreeMap::new(),
+        transparent: false,
+        double_sided: false,
+        source: BTreeMap::new(),
+        notes: Vec::new(),
+        attach: None,
+        levels: Vec::new(),
+        uv_density: None,
+        fabric: None,
+        follow: None,
+    };
+    face_part(None, infer_category(&m, mhclo_folder(dir).as_deref(), &mhclo_tags(text)))
 }
 
 pub fn made_category(garment: &str) -> Option<&'static str> {
@@ -418,9 +455,13 @@ pub fn infer_category(m: &WearableManifest, folder: Option<&str>, tags: &[String
         }
     };
     let has = |words: &[&str]| words.iter().any(|w| hit(w));
-    let rules: [(&str, &[&str]); 10] = [
-        ("other", &["teeth", "tooth", "tongue", "eyeball", "eye", "eyes", "*eyes", "cornea", "low-poly", "high-poly"]),
-        ("facial_hair", &["beard", "*beard", "moustache", "mustache", "stubble", "goatee", "eyebrow", "eyelash", "brow", "brows"]),
+    let rules: [(&str, &[&str]); 14] = [
+        ("teeth", &["teeth", "tooth"]),
+        ("tongue", &["tongue"]),
+        ("eyebrows", &["eyebrow", "brow", "brows"]),
+        ("eyelashes", &["eyelash", "lash", "lashes"]),
+        ("other", &["eyeball", "eye", "eyes", "*eyes", "cornea", "low-poly", "high-poly"]),
+        ("facial_hair", &["beard", "*beard", "moustache", "mustache", "stubble", "goatee"]),
         ("eyewear", &["glasses", "*glasses", "goggles", "spectacles", "monocle"]),
         ("hat", &["hat", "hats", "*hat", "fedora", "helmet", "beanie", "bonnet", "turban", "sombrero"]),
         ("hair", &["hair", "*hair", "^hair", "cards", "=groom", "ponytail", "braid", "afro", "bob", "bun", "dreads"]),
@@ -528,6 +569,11 @@ impl Store {
         (infer_category(m, None, &tags).to_string(), "inferred")
     }
 
+    pub fn face_part_of(&self, reference: &str, m: &WearableManifest, known: &BTreeMap<String, String>) -> Option<&'static str> {
+        let (inferred, _) = self.category_of("", m, &BTreeMap::new());
+        face_part(known.get(reference).map(String::as_str), &inferred)
+    }
+
     pub fn keep_category(&self, reference: &str, category: &'static str) -> Result<(), String> {
         self.update_index(|all, unknown| {
             if !unknown.contains_key(reference) {
@@ -579,7 +625,11 @@ mod tests {
     fn categories_come_from_the_folder_the_tags_then_the_name() {
         let m = |n: &str, t: bool, a: bool| manifest(n, "obj", t, a);
         assert_eq!(infer_category(&m("long01", true, false), Some("hair"), &[]), "hair");
-        assert_eq!(infer_category(&m("eyebrow001", false, false), Some("eyebrows"), &[]), "facial_hair");
+        assert_eq!(infer_category(&m("eyebrow001", false, false), Some("eyebrows"), &[]), "eyebrows");
+        assert_eq!(infer_category(&m("x", false, false), Some("eyelashes"), &[]), "eyelashes");
+        assert_eq!(infer_category(&m("x", false, false), Some("teeth"), &[]), "teeth");
+        assert_eq!(infer_category(&m("x", false, false), Some("tongue"), &[]), "tongue");
+        assert_eq!(infer_category(&m("Mind_Eyebrows_03", false, false), None, &[]), "eyebrows");
         assert_eq!(infer_category(&m("shoes01", false, false), Some("clothes"), &["shoes".into()]), "shoes");
         assert_eq!(infer_category(&m("Scruffy_Beard", true, false), None, &[]), "facial_hair");
         assert_eq!(infer_category(&m("cap check", true, false), None, &[]), "hair");
@@ -590,10 +640,12 @@ mod tests {
         assert_eq!(infer_category(&m("male_casualsuit01", false, false), None, &[]), "outfit");
         assert_eq!(infer_category(&m("cape", false, false), None, &[]), "top");
         assert_eq!(infer_category(&m("garment_x", false, false), None, &[]), "other");
-        for (name, t) in [("Teeth_Shape02", false), ("tongue01", false), ("HighPolyEyes", true), ("Low-Poly", true)] {
+        for (name, t) in [("HighPolyEyes", true), ("Low-Poly", true)] {
             assert_eq!(infer_category(&m(name, t, false), None, &[]), "other", "{name}");
         }
-        assert_eq!(infer_category(&m("eyelashes03", true, false), None, &[]), "facial_hair");
+        assert_eq!(infer_category(&m("Teeth_Shape02", false, false), None, &[]), "teeth");
+        assert_eq!(infer_category(&m("tongue01", false, false), None, &[]), "tongue");
+        assert_eq!(infer_category(&m("eyelashes03", true, false), None, &[]), "eyelashes");
         assert_eq!(infer_category(&m("whatever_shirt", false, false), None, &[]), "top");
         assert_eq!(infer_category(&m("hatchet", false, true), None, &[]), "accessory");
         assert_eq!(infer_category(&m("round glasses", false, true), None, &[]), "eyewear");
@@ -611,6 +663,18 @@ mod tests {
         assert_eq!(mhclo_folder(Path::new("assets/Eyelashes")).as_deref(), Some("eyelashes"));
         assert_eq!(mhclo_folder(Path::new("downloads/bob01")), None);
         assert_eq!(mhclo_tags("# x\ntag Hats\ntag young\nname y\n"), vec!["hats".to_string(), "young".into()]);
+    }
+
+    #[test]
+    fn a_face_part_comes_from_its_category_or_from_a_generic_one_kept_before_parts_existed() {
+        assert_eq!(face_part(Some("eyebrows"), "hat"), Some("eyebrows"));
+        assert_eq!(face_part(Some("facial_hair"), "eyelashes"), Some("eyelashes"), "a store that kept facial_hair before the face parts existed");
+        assert_eq!(face_part(Some("other"), "teeth"), Some("teeth"));
+        assert_eq!(face_part(None, "tongue"), Some("tongue"));
+        assert_eq!(face_part(Some("hat"), "eyebrows"), None, "a category chosen on purpose wins");
+        assert_eq!(face_part(Some("cloak_of_tomorrow"), "eyebrows"), Some("eyebrows"), "an unknown kept category is ignored");
+        assert_eq!(face_part(None, "facial_hair"), None);
+        assert!(FACE_PARTS.iter().all(|p| CATEGORIES.contains(p)));
     }
 
     #[test]
