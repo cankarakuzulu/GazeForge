@@ -61,6 +61,7 @@ const D = {
   panelHooks: new Map(),
   grid: null, gridPromise: null, probe: null, probeMode: false, probeListeners: [], pinListeners: [], eyeListeners: [], eyeLooks: new Map(), eyeBaseKey: null,
   skinListeners: [], skinStatus: { state: "none" }, skinHave: null, skinBusy: false, skinAgain: false,
+  wearLookErrors: new Map(), wearLookListeners: [],
   project: { name: null, doc: null, active: 0, savedSig: null, dirty: false, autosaved: false, saving: false, leaving: false, autosaves: 0, recovered: false, slotShared: false, slotLock: null },
 };
 window.gfDesigner = D;
@@ -1607,6 +1608,16 @@ function makeApi(panelId) {
     skin: { get: () => (D.start.skin ? JSON.parse(JSON.stringify(D.start.skin)) : null), set: setSkin, status: () => D.skinStatus, game: () => D.base.game,
             shown: () => V.opts.skin !== false, show: (on) => { V.opts.skin = !!on; saveSettings(); request(false); },
             onChange: (cb) => { if (typeof cb === "function") D.skinListeners.push(cb); } },
+    wearLooks: {
+      error: (asset) => D.wearLookErrors.get(String(asset)) || null,
+      set: (asset, error) => {
+        const k = String(asset), was = D.wearLookErrors.get(k) || null, now = error ? String(error) : null;
+        if (was === now) return;
+        if (now) D.wearLookErrors.set(k, now); else D.wearLookErrors.delete(k);
+        for (const cb of D.wearLookListeners) { try { cb(k, now); } catch (e) { console.error(e); } }
+      },
+      onChange: (cb) => { if (typeof cb === "function") D.wearLookListeners.push(cb); },
+    },
     panel: panelId,
   };
 }

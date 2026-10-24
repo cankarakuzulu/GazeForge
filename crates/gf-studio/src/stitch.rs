@@ -32,6 +32,7 @@ pub struct WearMesh {
 }
 
 pub struct WearLook {
+    pub asset: String,
     pub material: Option<crate::world::ExtraMaterial>,
     pub colour: Option<[f32; 3]>,
     job: Option<Receiver<Result<Value, String>>>,
@@ -220,6 +221,7 @@ impl crate::studio::Studio<'_> {
                     self.undo_hint(tr("stitch.remove_body"));
                 }
             }
+            let look_errors = self.world.wear_look_errors();
             let st = &mut self.world.stitch;
             let mut restitch = false;
             for (i, (id, lo, hi, step, _)) in CONTROLS.iter().enumerate() {
@@ -247,6 +249,9 @@ impl crate::studio::Studio<'_> {
                 None => ui.visuals().weak_text_color(),
             };
             ui.colored_label(colour, &st.status);
+            for (name, e) in &look_errors {
+                ui.colored_label(ui.visuals().error_fg_color, trf("stitch.look_failed", &[("name", name), ("error", e)]));
+            }
             if restitch {
                 self.world.stitch_go();
             } else if redraw {
@@ -438,11 +443,33 @@ impl World {
         self.session.as_ref().and_then(|s| s.character.body["wearables"].as_array()?.iter().find(|w| w["asset"] == asset).map(|w| w["material"].clone())).unwrap_or(Value::Null)
     }
 
-    fn wear_look_key(&mut self, asset: &str) -> Option<String> {
-        let s = self.session.as_ref()?;
-        let store = if self.stitch.store.trim().is_empty() { s.store.clone() } else { self.stitch.store.trim().to_string() };
+    fn wear_look_id(&self, asset: &str) -> Option<(String, Value, String)> {
+        let store = self.session.as_ref()?.store.clone();
         let material = self.wear_material(asset);
         let key = format!("{store}|{asset}|{material}");
+        Some((store, material, key))
+    }
+
+    pub fn wear_look_error(&self, asset: &str) -> Option<String> {
+        let (_, _, key) = self.wear_look_id(asset)?;
+        self.stitch.looks.get(&key)?.error.clone()
+    }
+
+    pub fn wear_look_errors(&self) -> Vec<(String, String)> {
+        let Some(m) = &self.stitch.last else { return Vec::new() };
+        m.wearables.iter().filter(|w| !w.strands).filter_map(|w| Some((w.name.clone(), self.wear_look_error(w.asset.as_deref()?)?))).collect()
+    }
+
+    pub fn wear_looks_retry(&mut self, redraw: bool) {
+        let before = self.stitch.looks.len();
+        self.stitch.looks.retain(|_, l| l.error.is_none());
+        if redraw && self.stitch.looks.len() != before && self.stitch.last.is_some() {
+            self.stitch_draw();
+        }
+    }
+
+    fn wear_look_key(&mut self, asset: &str) -> Option<String> {
+        let (store, material, key) = self.wear_look_id(asset)?;
         if !self.stitch.looks.contains_key(&key) {
             let input = json!({"store": store, "wearable": asset, "material": material, "max_size": crate::stitch::LOOK_MAX});
             let (tx, rx) = channel();
@@ -450,13 +477,14 @@ impl World {
                 let env = gf_api::call(&gf_api::Ctx::from_env(), "wearable.texture", &input);
                 let _ = tx.send(if env["ok"] == true { Ok(env["result"].clone()) } else { Err(env["error"]["message"].as_str().unwrap_or("wearable.texture failed").to_string()) });
             });
-            self.stitch.looks.insert(key.clone(), WearLook { material: None, colour: None, job: Some(rx), error: None });
+            self.stitch.looks.insert(key.clone(), WearLook { asset: asset.to_string(), material: None, colour: None, job: Some(rx), error: None });
         }
         Some(key)
     }
 
     pub fn wear_looks_poll(&mut self) {
         let mut arrived = false;
+        let mut failed = Vec::new();
         for l in self.stitch.looks.values_mut() {
             let Some(rx) = &l.job else { continue };
             let Ok(out) = rx.try_recv() else { continue };
@@ -474,8 +502,15 @@ impl World {
                         cut: r["alpha_cutoff"].as_f64().unwrap_or(0.0) as f32,
                     });
                 }
-                Err(e) => l.error = Some(e),
+                Err(e) => {
+                    failed.push((l.asset.clone(), e.clone()));
+                    l.error = Some(e);
+                }
             }
+        }
+        for (asset, e) in failed {
+            let name = self.stitch.last.as_ref().and_then(|m| m.wearables.iter().find(|w| w.asset.as_deref() == Some(asset.as_str()))).map_or_else(|| asset.clone(), |w| w.name.clone());
+            self.note(trf("stitch.look_failed", &[("name", &name), ("error", &e)]));
         }
         if arrived && self.stitch.last.is_some() {
             self.stitch_draw();
@@ -501,6 +536,7 @@ impl World {
         if self.stitch.last.is_none() {
             return;
         }
+        self.wear_looks_retry(false);
         if !slider
             && !self.stitch.stale
             && self.stitch.job.is_none()

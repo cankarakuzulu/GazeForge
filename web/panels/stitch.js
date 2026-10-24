@@ -87,6 +87,9 @@ function mount(root, api) {
   const auto = el('input', { type: 'checkbox' });
   auto.checked = state.auto;
   const status = el('div', { class: 'gf-stitch-status', text: tr('stitch.not_stitched') });
+  const lookStatus = el('div', { class: 'gf-stitch-status', role: 'alert', 'data-look-errors': '' });
+  lookStatus.dataset.pass = 'no';
+  lookStatus.hidden = true;
   const go = el('button', { type: 'button', text: tr('stitch.go') });
   const sliders = {};
   const rows = CONTROLS.map((c) => {
@@ -135,14 +138,15 @@ function mount(root, api) {
   function lookFor(w) {
     if (!w.asset || w.strands || !api.materialTexture) return null;
     const material = materialOf(w.asset);
-    const store = state.store || api.character().store;
+    const store = api.character().store;
     const key = `${store}|${w.asset}|${JSON.stringify(material)}`;
     const have = looks.get(key);
     if (have) return have;
-    const l = { key, state: 'loading', tex: null, colour: null, roughness: 0.85, cut: 0 };
+    const l = { key, asset: w.asset, name: w.name, state: 'loading', tex: null, colour: null, roughness: 0.85, cut: 0, error: null };
     looks.set(key, l);
     api.call('wearable.texture', { store, wearable: w.asset, material, max_size: 1024 }).then((r) => {
       l.state = 'ready';
+      if (looks.get(key) === l && api.wearLooks) api.wearLooks.set(w.asset, null);
       l.roughness = r.roughness;
       l.cut = r.alpha_cutoff || 0;
       l.colour = Array.isArray(r.colour) ? r.colour : null;
@@ -152,8 +156,24 @@ function mount(root, api) {
         else api.dropTexture(tex);
       }
       if (looks.get(key) === l) draw();
-    }, () => { l.state = 'failed'; });
+    }, (e) => {
+      l.state = 'failed';
+      l.error = e && e.message ? e.message : String(e);
+      if (looks.get(key) !== l) return;
+      if (api.wearLooks) api.wearLooks.set(w.asset, l.error);
+      showLookErrors();
+    });
     return l;
+  }
+
+  function showLookErrors() {
+    const lines = [...looks.values()].filter((l) => l.state === 'failed').map((l) => tr('stitch.look_failed', { name: l.name, error: l.error }));
+    lookStatus.textContent = lines.join('\n');
+    lookStatus.hidden = !lines.length;
+  }
+
+  function retryLooks() {
+    for (const [k, l] of looks) if (l.state === 'failed') looks.delete(k);
   }
 
   function shapeKey(c) {
@@ -187,6 +207,7 @@ function mount(root, api) {
     }
     for (let i = wear.length; i < drawnWear; i++) api.setExtraMesh(`wear-${i}`, null);
     drawnWear = wear.length;
+    showLookErrors();
     if (!last || !(state.seam || !last.pass) || stale) api.setOverlay('stitch-seam', null);
     else api.setOverlay('stitch-seam', { lines: last.lines, color: last.pass ? [1.0, 0.35, 0.2] : [1.0, 0.0, 0.0] });
     api.setPose('stitch-head', visible && !stale && last.head && last.headScale !== 1 ? last.head : null);
@@ -298,6 +319,7 @@ function mount(root, api) {
   });
   auto.addEventListener('change', persist);
   api.onCharacterChange((c, info) => {
+    retryLooks();
     if (last && !stale && !busy && stitchedShape !== null && shapeKey(c) === stitchedShape) {
       draw();
       return;
@@ -336,8 +358,10 @@ function mount(root, api) {
     el('label', { class: 'gf-stitch-row' }, [auto, el('span', { text: tr('stitch.auto') })]),
     go,
     status,
+    lookStatus,
   ]));
   status.style.whiteSpace = 'pre-wrap';
+  lookStatus.style.whiteSpace = 'pre-wrap';
 
   let neutralCache = { key: null, refs: null };
   async function neutralReferences() {

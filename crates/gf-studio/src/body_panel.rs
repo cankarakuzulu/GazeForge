@@ -357,7 +357,9 @@ impl World {
                         m.remove("tint");
                     }
                     MaterialEdit::Fabric(Some(f)) => {
-                        m.insert("fabric".into(), json!({"asset": f}));
+                        let mut fabric = m.get("fabric").and_then(Value::as_object).cloned().unwrap_or_default();
+                        fabric.insert("asset".into(), json!(f));
+                        m.insert("fabric".into(), Value::Object(fabric));
                     }
                     MaterialEdit::Fabric(None) => {
                         m.remove("fabric");
@@ -440,6 +442,7 @@ impl World {
             self.body_ui.fabric_job = None;
             if store == self.body_ui.fabric_key {
                 self.body_ui.fabrics = rows;
+                self.wear_looks_retry(true);
             }
         }
         let Some(rx) = &self.body_ui.wear_job else { return };
@@ -711,6 +714,8 @@ impl crate::studio::Studio<'_> {
                 });
             }
             let body = self.world.session.as_ref().map_or(Value::Null, |s| s.character.body.clone());
+            let look_errors: BTreeMap<String, String> =
+                body["wearables"].as_array().into_iter().flatten().filter_map(|w| w["asset"].as_str()).filter_map(|a| Some((a.to_string(), self.world.wear_look_error(a)?))).collect();
             let ui_state = &mut self.world.body_ui;
             let mut pair_commit = None;
             let mut compound_commit = None;
@@ -801,6 +806,9 @@ impl crate::studio::Studio<'_> {
             }
             for (asset, hide) in &worn {
                 ui.label(label(asset));
+                if let Some(e) = look_errors.get(asset) {
+                    ui.colored_label(ui.visuals().error_fg_color, trf("body.wear_look_failed", &[("error", e)]));
+                }
                 let cards = ui_state.store_wear.iter().find(|w| w.reference == *asset).is_some_and(|w| w.transparent);
                 let category = ui_state.store_wear.iter().find(|w| w.reference == *asset).map_or_else(|| "other".to_string(), |w| w.category.clone());
                 ui.horizontal_wrapped(|ui| {

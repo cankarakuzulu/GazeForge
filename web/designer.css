@@ -92,6 +92,7 @@ input[type=range] { accent-color: var(--accent); }
 .gf-body-head { margin-top: 10px; font-weight: 600; color: var(--muted); text-transform: uppercase; font-size: 11px; letter-spacing: 0.4px; }
 .gf-body-note { color: var(--muted); }
 .gf-wear-item { padding: 3px 0; }
+.gf-wear-error { color: #c62828; font-weight: 600; font-size: 12px; overflow-wrap: anywhere; }
 .gf-wear-more > summary { cursor: pointer; color: var(--muted); font-size: 12px; margin: 2px 0; }
 .gf-wear-more > .gf-wear-controls { padding: 2px 0 4px 12px; }
 .gf-wear-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -159,6 +160,7 @@ kbd { font: 12px ui-monospace, monospace; border: 1px solid var(--line); border-
 .recover.hidden { display: none; }
 .gf-stitch-status[data-pass="no"] { color: #c62828; font-weight: 600; }
 .gf-stitch-status[data-pass="stale"] { color: var(--warn); }
+.gf-stitch-status[data-look-errors] { margin-top: 6px; overflow-wrap: anywhere; }
 .gridlayer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .gridlayer .gl { position: absolute; transform: translate(-50%, -50%); font: 600 10px/1 ui-monospace, Consolas, monospace; color: #c8fff4; background: rgba(10, 20, 24, 0.7);
   padding: 1px 3px; border-radius: 3px; white-space: nowrap; }

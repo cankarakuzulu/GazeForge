@@ -421,7 +421,7 @@ function mount(root, api) {
         await loadFabrics(store);
         drafts.delete(asset);
         formOpen.delete(asset);
-        setMaterial(asset, (x) => { x.fabric = { asset: r.fabric }; return x; }, tr('body.wear_fabric_line', { name: wearName(asset), fabric: r.name }));
+        setMaterial(asset, (x) => { x.fabric = { ...(x.fabric || {}), asset: r.fabric }; return x; }, tr('body.wear_fabric_line', { name: wearName(asset), fabric: r.name }));
         if (api.toast) api.toast(tr('fabric.made', { name: r.name, mm: r.thread_mm }));
       } catch (e) {
         go.disabled = false;
@@ -451,7 +451,7 @@ function mount(root, api) {
     fabric.value = m.fabric ? m.fabric.asset : '';
     fabric.addEventListener('change', () => {
       const label = fabric.options[fabric.selectedIndex].text;
-      setMaterial(w.asset, (x) => { if (!fabric.value) delete x.fabric; else x.fabric = { asset: fabric.value }; return x; }, fabric.value ? tr('body.wear_fabric_line', { name, fabric: label }) : tr('body.wear_fabric_off_line', { name }));
+      setMaterial(w.asset, (x) => { if (!fabric.value) delete x.fabric; else x.fabric = { ...(x.fabric || {}), asset: fabric.value }; return x; }, fabric.value ? tr('body.wear_fabric_line', { name, fabric: label }) : tr('body.wear_fabric_off_line', { name }));
     });
     const mode = el('select', { 'data-wear-fabric-mode': w.asset, title: tr('body.wear_fabric_mode_tip') });
     mode.replaceChildren(...['replace', 'multiply'].map((k) => el('option', { value: k, text: tr(`body.wear_fabric_mode.${k}`) })));
@@ -488,6 +488,20 @@ function mount(root, api) {
     box.open = lookOpen.has(w.asset) || formOpen.has(w.asset);
     box.addEventListener('toggle', () => { if (box.open) lookOpen.add(w.asset); else lookOpen.delete(w.asset); });
     return box;
+  }
+
+  function lookError(asset, box) {
+    const e = api.wearLooks ? api.wearLooks.error(asset) : null;
+    const div = box || el('div', { class: 'gf-wear-error', role: 'alert', 'data-wear-look-error': asset });
+    div.textContent = e ? tr('body.wear_look_failed', { error: e }) : '';
+    div.hidden = !e;
+    return div;
+  }
+
+  if (api.wearLooks) {
+    api.wearLooks.onChange((asset) => {
+      for (const d of wearList.querySelectorAll('[data-wear-look-error]')) if (d.dataset.wearLookError === asset) lookError(asset, d);
+    });
   }
 
   function syncWear(body) {
@@ -633,6 +647,7 @@ function mount(root, api) {
       more.addEventListener('toggle', () => { if (more.open) moreOpen.add(w.asset); else moreOpen.delete(w.asset); });
       return el('div', { class: 'gf-wear-item', 'data-wear': w.asset }, [
         el('div', { class: 'gf-wear-name', text: wearName(w.asset), title: wearName(w.asset) }),
+        lookError(w.asset),
         el('div', { class: 'gf-wear-controls' }, [el('label', {}, [hide, el('span', { text: tr('body.wear_hide') })]), ...(cards ? [el('label', {}, [cap, el('span', { text: tr('body.wear_cap') })]), el('label', {}, [strands, el('span', { text: tr('body.wear_strands') })])] : []), remove]),
         look,
         more,
