@@ -53,6 +53,7 @@ pub struct SkinUi {
     pub revision: u64,
     pub dirty: Option<Dirty>,
     pub body_dirty: bool,
+    body_seen: Option<u64>,
     pub hover: Option<[f64; 3]>,
     pub last_error: Option<String>,
 }
@@ -82,6 +83,7 @@ impl Default for SkinUi {
             revision: 0,
             dirty: None,
             body_dirty: false,
+            body_seen: None,
             hover: None,
             last_error: None,
         }
@@ -213,8 +215,12 @@ impl World {
                     return;
                 }
                 let size = work.size;
+                let revision = work.body.as_ref().map(|b| b.revision);
+                if revision != self.skin.body_seen {
+                    self.skin.body_seen = revision;
+                    self.skin.body_dirty = true;
+                }
                 self.skin.work = Some(work);
-                self.skin.body_dirty = true;
                 self.skin.mark(Some(Dirty::full(size)));
                 self.skin.status = tr("skin.ready").into();
                 self.skin.last_error = None;

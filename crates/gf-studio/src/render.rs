@@ -466,6 +466,9 @@ impl Renderer {
             skin.body_dirty = false;
             return;
         }
+        if skin.work.as_ref().is_some_and(|w| w.body.is_none()) {
+            self.body_skin = None;
+        }
         if !std::mem::take(&mut skin.body_dirty) {
             return;
         }

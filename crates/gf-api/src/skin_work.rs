@@ -81,7 +81,10 @@ pub struct BodyPreview {
     look: Option<SkinLook>,
     pub albedo: Vec<u8>,
     pub report: Value,
+    pub revision: u64,
 }
+
+static BODY_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn layer_key(l: &SkinLayer) -> String {
     format!("{}/{}/{}/{}", l.kind, l.style, l.seed, l.is_procedural())
@@ -258,7 +261,7 @@ impl SkinWork {
             let (_, neutral) = store.load_body(reference)?;
             let view = crate::skin_body::HeadView { map: &self.map, albedo: &self.base.albedo, orm: &self.base.orm, positions: &self.positions, triangles: &self.triangles, kept: &self.kept };
             let work = crate::skin_body::BodyWork::new(&neutral, self.size, &view)?;
-            self.body = Some(BodyPreview { pack: reference.to_string(), work, look: None, albedo: Vec::new(), report: Value::Null });
+            self.body = Some(BodyPreview { pack: reference.to_string(), work, look: None, albedo: Vec::new(), report: Value::Null, revision: 0 });
         }
         let body = self.body.as_mut().expect("set above");
         if body.look.as_ref() == self.look.as_ref() {
@@ -268,6 +271,7 @@ impl SkinWork {
         let made = body.work.paint(&look, &self.base.albedo, &self.base.orm)?;
         body.albedo = crate::skin_body::flip_rows(&made.textures.albedo, made.textures.size);
         body.report = made.report;
+        body.revision = BODY_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         body.look = Some(look);
         Ok(true)
     }
