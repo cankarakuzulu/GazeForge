@@ -226,8 +226,34 @@ a mask per layer (four per RGBA texture) whose value orders where the layer reac
 and grows it from 0 to 1. A layer baked at an amount equals the same layer drawn live at that amount (measured: no 8-bit
 difference). [`clients/godot-addon`](clients/godot-addon/addons/gazeforge_skin/README.md) is a Godot 4 addon that turns
 such materials into shader materials whose uniforms are the layers' parameters, so a game sets `blood` or `mud_wet` by
-name. Limits: layers change colour and roughness, not relief; masks are procedural (no painting or stamps yet); the body
-of `--body` gets no skin material.
+name. Limits: layers change colour and roughness, not relief; masks are procedural (no painting or stamps yet); layers
+are drawn on the head only.
+**The body's skin.** With `skin` in the spec and a body (the spec's own or `--body`), `export-glb` gives every `Body_LODn`
+and `Genitals_LODn` one more material, `body_skin`: albedo, normal and ORM maps at the skin's `size` on the body's own
+UVs (one texture set for every level of detail; the genitals sit in their own corner of the same atlas). The body is
+painted from the same look as the head - tone, mottling, freckles (on the shoulders, upper chest and arms, thinning
+toward the neck), moles, pores where the texel is fine enough, age spots - evaluated on the neutral body in millimetres,
+with body regions of its own: palms and soles lighter, knuckles, elbows and knees a little darker and redder, the genitals
+a little darker (the regions come from the body's joint helpers; `skin.body` with `regions: true` writes a picture of
+them). The head's lips, under-eyes, stubble and T-zone have no body counterpart. Then the body is fitted to the head: the
+head's albedo (before layers) within 5 mm of the neck seam and the body's within 5 mm of its neck ring are compared as
+mean CIELAB colours, the body's colour is multiplied by one fitted gain and, per sixteenth of the ring, by a local gain
+that fades out over 60 mm below the seam; its roughness is shifted to the head's mean roughness in the same bands. The
+fit reads the head's final albedo, so a head whose albedo comes from photos is matched the same way. The export's
+sidecar reports both sides' means and the CIEDE2000 difference before and after under `skin.body.seam`. Measured on a
+body with three looks (fair-young, medium-warm with genitals, deep-young, 2048 textures), with an independent check
+that reads the glb's own meshes and textures (the seam is where `Head_LOD0`'s boundary meets `Body_LOD0`, samples
+area-weighted within 5 mm on each side): the difference across the seam is 0.021, 0.012 and 0.013 (CIEDE2000; worst
+sixteenth of the ring 0.17 to 0.30) and the roughness means are equal; a head albedo projected from photos and the
+look's own body differ by 12.8 at the seam, the fitted body by 0.010. Making the body textures takes 5 to 9 s. Godot
+4.7.2 imports every body and genital mesh with its albedo, normal and roughness textures bound. Without `skin` the head
+and the body share one plain material, as before.
+`skin.body` writes the body textures (`body.albedo.png`, `body.normal.png`, `body.orm.png`) for a body pack and a look,
+fitted to the look's own head or to any head albedo on the game base's UVs (`head_albedo`, with `head_orm` to match the
+roughness too), for example the albedo `skin.project` made from photos; its report is the export's. Limits: no body
+hair; layers and painted marks stay on the head; at 2048 a body texel is about 1 mm, so the body's pores are too fine to
+draw and its normal map carries only gentle relief, creases on the palms and wrinkles at the joints; the fit matches the
+mean colour along the seam, not each texel, so a head albedo with a sharp detail at the seam (a photo's shadow) keeps it.
 `designer.sliders` returns the catalog's eye rig as `eyerig` and gives a new character `follow: makehuman-helper/1`;
 `designer.settle` (and `export-glb` with `--eyes`) then report each eye's placement under `eyes`.
 
@@ -910,7 +936,11 @@ page draws the head with the albedo `skin.preview` returns (the studio's own pre
 at 1024 pixels) in the lit render modes; the server keeps the last skin's work, so an edit repaints only what changed
 (measured: adding a layer or changing an amount came back within 0.6 s; creating a skin, its landmark check and first
 preview together, took 4 s).
-The preview has no normal or roughness map, and the body gets no skin.
+With a body in the character, `skin.preview` (given `body`, the body pack) also returns the body's albedo, fitted to the
+head at the seam as in the export, and both clients draw the stitched body with it when "Show the skin" is on (the
+studio, and the page in the lit render modes). The body is repainted when the look changes, not for layer edits
+(measured: a first preview with the body took 9.7 s, 4.7 s without it; repainting the body took 2.7 s at 1024).
+The preview has no normal or roughness map.
 
 ### Grid and addresses
 

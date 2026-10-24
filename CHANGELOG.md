@@ -8,6 +8,16 @@ open, with its last measurement, rather than left out.
 
 ### Added
 
+- **A textured body.** With a skin in the spec, `export-glb` gives every body level of detail and the genitals a
+  `body_skin` material (albedo, normal, ORM) on the body's own UVs, painted from the same look as the head with body
+  regions of its own (palms and soles lighter; knuckles, elbows and knees darker and redder). Its colour is fitted to
+  the head's albedo at the neck seam (mean CIELAB within 5 mm on each side; one gain and a gain per sixteenth of the
+  ring that fades out below the seam) and its roughness to the head's, so a head from photos is matched the same way.
+  Measured with an independent check on the exported glb, three looks: CIEDE2000 across the seam 0.021, 0.012 and
+  0.013 (photo-projected head against an unfitted body 12.8, fitted 0.010); Godot 4.7.2 imports every body mesh with
+  its three textures bound (`clients/godot-addon/tests/body_skin_test.gd`). `skin.body` writes the body textures for
+  any head albedo; `skin.preview` takes `body` and returns the body's albedo, and both clients draw the stitched body
+  with it when "Show the skin" is on. Not yet: body hair, layers on the body.
 - **A Skin panel in the browser.** Create a skin from the base's landmark table and a look, change the look and export
   size, add layers and presets, and edit a layer (live or baked, pattern, amount, second state, colour, seed, order,
   remove, clear its painted marks), each change an undo step; the head shows the skin in the lit render modes. The
