@@ -588,14 +588,18 @@ gazeforge fabric make --store DIR --kind denim --colour 0.03,0.06,0.16 [--colour
 - **In the clients**, each worn item in the Body shape, clothes and hair panel has a Colour and fabric section: tint,
   fabric (from the store), fabric mode, repeats per metre and roughness, and Make a fabric… (a small form with the
   fabric parameters that makes one, puts it in the store and lays it on the item). Every change is an undo step;
-  making a fabric writes to the store, which undo does not take back. Both clients draw the item with
-  `wearable.texture`, the export's bake at a preview size (1024).
+  making a fabric writes to the store, which undo does not take back; choosing another fabric keeps the mode and
+  repeats. Both clients draw the item with `wearable.texture`, the export's bake at a preview size (1024), from the
+  designer's store (where the panel makes and lists fabrics); a look that cannot be made, such as a fabric that is not
+  in the store, is named on the item's row and under the stitch status, and is tried again when the character changes.
+- **Hair**: a hair item's tint or fabric also colours its far-level scalp paint and the strands traced from its cards
+  (the `--strands` file and the stitch preview's ribbons).
 
 Measured on a character wearing MakeHuman's casual suit (denim, replace), shoes (tint and roughness) and fedora (felt,
 multiply, tint): the clients' textures are the export's (0 levels apart at 2048; 2.2 levels on average at the 1024
-preview), and a Blender render of the glb shows the same weave, seams and fading as the clients; a 10 mm stripe
-measures 10.8 mm on the suit and 10.4 mm on the hat as fitted to that character; the three overrides added about 2.8 s
-(bake and PNG encoding) and 15 MB (mostly the fabric normal maps) to a 13.6 s, 21 MB export. Limits: one density per
+preview), and a Blender render of the glb shows the same weave, seams and fading as the clients; the 10 mm repeat of
+5 mm stripes (a dark and a light band) measures 10.8 mm on the suit and 10.4 mm on the hat as fitted to that
+character; the three overrides added about 2.8 s (bake and PNG encoding) and 15 MB (mostly the fabric normal maps) to a 13.6 s, 21 MB export. Limits: one density per
 UV island (a stretched layout stretches the fabric with it, about 1.2 times on these garments); the fabric's grain
 follows each island's UV axes; fine weaves (1 mm threads) are not resolved on a body-sized garment at 2048 and show
 as their mean colour.

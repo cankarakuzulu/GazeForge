@@ -40,10 +40,15 @@ open, with its last measurement, rather than left out.
   at up to `--wear-texture-max` (2048), one texture for all levels of detail. Both clients now draw worn items with their
   textures in the lit modes (they drew one flat colour each), hair cards cut out by their alpha, through the new
   `wearable.texture` (the export's own bake at a preview size), and both Body shape, clothes and hair panels set an
-  item's tint, fabric, fabric mode, repeats per metre and roughness and make a fabric, each change an undo step.
+  item's tint, fabric, fabric mode, repeats per metre and roughness and make a fabric, each change an undo step
+  (choosing another fabric keeps the mode and repeats). A hair item's override also colours its far-level scalp paint
+  and its traced strands (the `--strands` file and the stitch preview's ribbons). A look that cannot be made (a fabric
+  not in the store) is named on the item's row and under the stitch status and is tried again when the character
+  changes; the clients make, list and draw fabrics from the designer's store.
   Measured: the client's texture equals the export's at 2048 (0 levels apart) and is within 2.2 levels on average at
-  the 1024 preview; a 10 mm stripe measures 10.8 mm on a fitted suit and 10.4 mm on a hat (the fabric is sized on the
-  modelled garment, so it stretches with the fit); three overrides add about 2.8 s and 15 MB to a 13.6 s, 21 MB export.
+  the 1024 preview; the 10 mm repeat of 5 mm stripes (a dark and a light band) measures 10.8 mm on a fitted suit and
+  10.4 mm on a hat (the fabric is sized on the modelled garment, so it stretches with the fit); three overrides add
+  about 2.8 s and 15 MB to a 13.6 s, 21 MB export.
 
 - **A Skin panel in the browser.** Create a skin from the base's landmark table and a look, change the look and export
   size, add layers and presets, and edit a layer (live or baked, pattern, amount, second state, colour, seed, order,
