@@ -73,6 +73,7 @@ pub struct SkinWork {
     pub roughness: Vec<u8>,
     kept: Vec<u32>,
     pub body: Option<BodyPreview>,
+    pub body_failed: Option<(String, String)>,
 }
 
 pub struct BodyPreview {
@@ -130,6 +131,7 @@ impl SkinWork {
             roughness: vec![0; size * size],
             kept: mesh.kept.clone(),
             body: None,
+            body_failed: None,
             map,
         };
         work.sync(store, skin)?;
@@ -253,6 +255,20 @@ impl SkinWork {
         if only.is_none() { Some(Dirty::full(self.size)) } else { dirty }
     }
 
+    pub fn sync_body_kept(&mut self, store: &Store, pack: Option<&str>) -> bool {
+        match self.sync_body(store, pack) {
+            Ok(repainted) => {
+                self.body_failed = None;
+                repainted
+            }
+            Err(e) => {
+                self.body = None;
+                self.body_failed = pack.map(|p| (p.to_string(), e));
+                false
+            }
+        }
+    }
+
     pub fn sync_body(&mut self, store: &Store, pack: Option<&str>) -> Result<bool, String> {
         let Some(reference) = pack else {
             return Ok(self.body.take().is_some());
@@ -348,9 +364,13 @@ pub fn preview(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     .map_err(ApiError::invalid)?;
     let mut work = work;
     let body_ref = input.get("body").and_then(Value::as_str);
-    let repainted = work.sync_body(&store, body_ref).map_err(ApiError::invalid)?;
-    let body = work.body.as_ref().map(|b| json!({"pack": b.pack, "size": work.size, "albedo_rgba_u8_b64": crate::designer::base64(&b.albedo), "repainted": repainted,
-                                                 "delta_e2000": b.report["seam"]["delta_e2000_after"], "seconds": b.report["seconds"]}));
+    let repainted = work.sync_body_kept(&store, body_ref);
+    let body = match (&work.body, &work.body_failed) {
+        (Some(b), _) => Some(json!({"pack": b.pack, "size": work.size, "albedo_rgba_u8_b64": crate::designer::base64(&b.albedo), "repainted": repainted,
+                                    "delta_e2000": b.report["seam"]["delta_e2000_after"], "seconds": b.report["seconds"]})),
+        (None, Some((pack, error))) => Some(json!({"pack": pack, "error": error})),
+        _ => None,
+    };
     let out = json!({"size": work.size, "vertices": work.positions.len(), "albedo_rgba_u8_b64": crate::designer::base64(&work.albedo),
                      "problems": spec.problems(), "rebuilt": rebuilt, "seconds": started.elapsed().as_secs_f64(), "body": body});
     *slot = Some((key, work));

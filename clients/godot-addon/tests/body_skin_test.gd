@@ -44,6 +44,8 @@ func _initialize() -> void:
 			report["meshes"][name] = row
 			if name.begins_with("Body_LOD") or name.begins_with("Genitals_LOD"):
 				bodies += 1
+				if str(row["material"]) != "body_skin":
+					problems.append("%s: material %s, not body_skin" % [name, row["material"]])
 				for key in ["albedo_texture", "normal_texture", "roughness_texture"]:
 					if row.get(key) == null:
 						problems.append("%s: no %s bound (material %s)" % [name, key, row["material"]])

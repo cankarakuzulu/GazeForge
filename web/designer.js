@@ -1542,10 +1542,10 @@ async function refreshSkin() {
     const r = await api("skin.preview", body ? { store, game: D.base.game, skin, body } : { store, game: D.base.game, skin });
     if (r.vertices !== D.n) throw new Error(tr("skin.base_mismatch", { head: D.n, skin: r.vertices }));
     V.setSkin(r.size, r.size, new Uint8Array(bytesOf(r.albedo_rgba_u8_b64)));
-    if (r.body) V.setBodySkin(r.body.size, r.body.size, new Uint8Array(bytesOf(r.body.albedo_rgba_u8_b64)));
+    if (r.body?.albedo_rgba_u8_b64) V.setBodySkin(r.body.size, r.body.size, new Uint8Array(bytesOf(r.body.albedo_rgba_u8_b64)));
     else V.setBodySkin(0, 0, null);
     D.skinHave = key;
-    D.skinStatus = { state: "ready", problems: r.problems || [] };
+    D.skinStatus = { state: "ready", problems: [...(r.problems || []), ...(r.body?.error ? [tr("skin.body_failed", { error: r.body.error })] : [])] };
   } catch (e) {
     D.skinHave = undefined;
     D.skinStatus = { state: "error", error: e.message || String(e) };

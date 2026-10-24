@@ -786,6 +786,7 @@
  "skin.authored": "{strokes} strokes, {stamps} stamps",
  "skin.bad_spec": "The character's skin could not be read: {error}",
  "skin.base_mismatch": "The skin's base has {skin} vertices, the head {head}; reload the character",
+ "skin.body_failed": "Skin ready on the head; the body's skin failed: {error}",
  "skin.brush.erase": "Erase",
  "skin.brush.hardness": "Hardness",
  "skin.brush.radius": "Radius (mm)",

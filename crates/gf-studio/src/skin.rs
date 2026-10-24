@@ -192,7 +192,7 @@ impl World {
                         SkinWork::new(&store, &spec, PREVIEW_SIZE, &dense.positions, &mesh)?
                     }
                 };
-                work.sync_body(&store, body.as_deref())?;
+                work.sync_body_kept(&store, body.as_deref());
                 Ok(work)
             })();
             let _ = tx.send(out);
@@ -220,9 +220,12 @@ impl World {
                     self.skin.body_seen = revision;
                     self.skin.body_dirty = true;
                 }
+                self.skin.status = match &work.body_failed {
+                    Some((_, e)) => trf("skin.body_failed", &[("error", e)]),
+                    None => tr("skin.ready").into(),
+                };
                 self.skin.work = Some(work);
                 self.skin.mark(Some(Dirty::full(size)));
-                self.skin.status = tr("skin.ready").into();
                 self.skin.last_error = None;
             }
             Err(e) => {
@@ -243,7 +246,7 @@ impl World {
         if !self.skin.ready() || self.skin.last_error.is_some() {
             return;
         }
-        let have = self.skin.work.as_ref().and_then(|w| w.body.as_ref()).map(|b| b.pack.clone());
+        let have = self.skin.work.as_ref().and_then(|w| w.body.as_ref().map(|b| b.pack.clone()).or_else(|| w.body_failed.as_ref().map(|(p, _)| p.clone())));
         if have != self.skin_body_pack() {
             self.skin_rebuild();
         }
