@@ -116,6 +116,14 @@ impl Figure {
     }
 
     pub fn closest(&self, p: Point, reach: f64) -> Option<Near> {
+        self.closest_where(p, reach, &|t| !self.left_out(t))
+    }
+
+    pub fn is_head(&self, t: usize) -> bool {
+        self.triangles[t].iter().all(|&v| (v as usize) < self.head_vertices)
+    }
+
+    pub fn closest_where(&self, p: Point, reach: f64, keep: &dyn Fn(usize) -> bool) -> Option<Near> {
         let c = cell(p);
         let rings = (reach / CELL_M).ceil() as i64 + 1;
         let mut best: Option<(f64, usize, Point, [f64; 3])> = None;
@@ -127,7 +135,7 @@ impl Figure {
                             continue;
                         }
                         for &t in self.grid.get(&(c.0 + dx, c.1 + dy, c.2 + dz)).into_iter().flatten() {
-                            if self.left_out(t as usize) {
+                            if !keep(t as usize) {
                                 continue;
                             }
                             let [a, b, cc] = self.triangles[t as usize].map(|v| self.points[v as usize]);
@@ -186,8 +194,16 @@ impl Figure {
     }
 
     pub fn first_hit_from_outside(&self, origin: Point, dir: Point, ease: f64, max_len: f64) -> Option<Point> {
+        self.first_hit_where(origin, dir, ease, max_len, &|t| !self.left_out(t))
+    }
+
+    pub fn first_hit_on_body(&self, origin: Point, dir: Point, ease: f64, max_len: f64) -> Option<Point> {
+        self.first_hit_where(origin, dir, ease, max_len, &|t| !self.left_out(t) && !self.is_head(t))
+    }
+
+    fn first_hit_where(&self, origin: Point, dir: Point, ease: f64, max_len: f64, keep: &dyn Fn(usize) -> bool) -> Option<Point> {
         let at = |t: f64| add(origin, scale(dir, t));
-        let signed = |t: f64| self.closest(at(t), 0.1).map_or(0.1, |n| n.signed);
+        let signed = |t: f64| self.closest_where(at(t), 0.1, keep).map_or(0.1, |n| n.signed);
         let (mut t, mut before) = (0.0f64, 0.0f64);
         for _ in 0..4000 {
             let s = signed(t);

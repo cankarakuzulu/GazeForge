@@ -220,6 +220,25 @@ fn crossed_straps_run_over_each_shoulder_to_the_other_hip_outside_the_body() {
 }
 
 #[test]
+fn a_strap_finds_the_shoulder_under_a_head_wider_than_the_shoulder_line() {
+    use super::strap::{Route, Strap, make};
+    let body = torso();
+    let ball = sphere(0.13, 24);
+    let h = ball.points.len();
+    let mut points: Vec<Point> = ball.points.iter().map(|p| [p[0], p[1], 1.72 + p[2]]).collect();
+    points.extend_from_slice(&body.points);
+    let mut tris = ball.triangles.clone();
+    tris.extend(body.triangles.iter().map(|t| t.map(|v| v + h as u32)));
+    let mut f = Figure::new(points, tris, h);
+    f.joints = body.joints.clone();
+    let (cloth, report) = make(&f, &Strap { route: Route::Both, width: 0.03, hip: 1.0, ease: 0.005, spacing: 0.008 }).unwrap();
+    for (piece, side) in cloth.pieces.iter().zip([1.0, -1.0]) {
+        let top = piece.positions.iter().cloned().fold([0.0, 0.0, f64::MIN], |a: Point, p| if p[2] > a[2] { p } else { a });
+        assert!(top[0] * side > 0.04 && top[2] < 1.55, "{}: the top {top:?} is on the head, not the shoulder: {report}", piece.name);
+    }
+}
+
+#[test]
 fn a_belt_goes_round_the_waist_at_its_height() {
     use super::strap::{Route, Strap, make};
     let f = torso();
