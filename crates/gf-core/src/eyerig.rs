@@ -609,7 +609,7 @@ mod tests {
         let (cl, cr) = ([0.03, -0.10, 1.50], [-0.03, -0.10, 1.50]);
         let reg = Registration { shift_m: [0.0; 3], skin_vertices: 0, skin_p50_mm: 0.0, skin_p95_mm: 0.0, macro_mode: None, macro_files_applied: 0, macro_files_missing: Vec::new() };
         let rig = EyeRigManifest { format: FORMAT.into(), catalog: "c".into(), source: String::new(), axes: String::new(), registration: reg,
-                                   helpers: Sides { left: ring(cl), right: ring(cr) }, targets: BTreeMap::new(), missing: Vec::new() };
+                                   helpers: Sides { left: ring(cl), right: ring(cr) }, targets: BTreeMap::new(), missing: Vec::new(), seat: None };
         let still = helper_spheres(&rig, None).unwrap();
         let mean = |r: &[Point]| scale(r.iter().fold([0.0; 3], |a, p| add(a, *p)), 1.0 / r.len() as f64);
         let m = mean(&ring(cl));
