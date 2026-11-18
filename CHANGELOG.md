@@ -37,7 +37,6 @@ open, with its last measurement, rather than left out.
   250 to 32, a strand pair 14,544 and 12,528 at LOD0. A spec without face parts exports the same glb bytes as before.
   Open: the child's lower teeth still reach into the tissue; the eyelash cards dip up to 6 mm under the closed lid at
   full blink; the joint-driven face animations were not measured on the parts (their weights are the head's own).
-
 - **Eyes seated in the lids, and lids kept off the eyeballs whichever way the skin faces.** A new eye rig format
   (`gazeforge.eyerig/3`) carries a per-side seat, the eye model's offset from MakeHuman's helper eyeball fitted on the
   base so the central lid rim, seen from the front, stands 0.6 mm off a 12 mm eye (the helper sits 3.6 to 5.5 mm too

@@ -192,7 +192,9 @@ side: eyeSquint + cheekSquint, cheekSquint + mouthSmile, eyeSquint + mouthSmile,
 `none`, or a list of `NAME+NAME[+NAME]`): the shapes are cleared alone, summed on the neutral and the sum cleared, and an
 equal share of that correction is folded into each shape (the largest where several groups correct a vertex, up to four
 rounds), so each shape and the group stay out of the eyes; the report lists each group's vertices inside before and
-after. Other combinations are not cleared. Both clients show *Seat in the lids* and *Lid clearance* in the Eyes panel when
+after. Other combinations are not cleared, and neither are the weights between 0 and 1: an engine blends a shape
+linearly from the neutral to its cleared full weight, and a lid that sweeps over the cornea's bulge (a blink) can cut
+through it on the way. Both clients show *Seat in the lids* and *Lid clearance* in the Eyes panel when
 the character's rig is seated, with undo. Specs that keep both defaults write neither field.
 `character validate` and `project.load` check that a following character's rig is in the store and belongs to its
 catalog. Limits: the eyelid clearance of the placements lifts skin only within its clearance band (0.3 to 0.6 mm by
@@ -723,7 +725,12 @@ when a store kept the generic `facial_hair` or `other` for it before these categ
   skin, a strand item whole hairs at a time with each root at most 0.5 mm under the skin. Eyelashes stay on the lid
   vertices they are bound to. An item bound to MakeHuman's helper geometry (the system eyelashes are pinned to the
   helper lash strips) is first bound again to the nearest head cage triangle, on the head shaped like the body, so it
-  follows this character's own lids, a rebuilt eye region and the face shapes.
+  follows this character's own lids, a rebuilt eye region and the face shapes. With a seated eye rig the eyelashes also
+  ride the lid skin's own clearing (each lash vertex moves as the nearest outer-skin vertices moved when the lids were
+  pushed off the eyes, the eyes' interior left out, so the part of a card tucked into the lid follows the lid margin),
+  and a vertex still inside an eye goes out along the eye's radius: halfway between the eye and the skin where a lid
+  covers it on that ray (closed or lowered lids), else to half the lid clearance. In every exported state; the export
+  reports it per lash item as `on_lids`.
 - **Coloured from the character.** An eyebrow's or eyelash's `material.tint` is its colour: it replaces the texture's
   colour and keeps its alpha (the system cards are near black, so a multiply would do nothing). Without a tint the
   colour is the character's hair: the groom's colour, else the worn hair cards' (their alpha-weighted mean), else the

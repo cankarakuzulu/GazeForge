@@ -318,9 +318,18 @@ pub fn collide_dense(positions: &[[f64; 3]], triangles: &[[u32; 3]], eyes: &[Eye
     collide_dense_forced(positions, triangles, eyes, settings, &[])
 }
 
-pub fn push_out(eyes: &[Eye], p: [f64; 3], dense: Option<usize>, front_deg: f64, clearance: f64) -> Option<[f64; 3]> {
-    let mut best: Option<(f64, [f64; 3])> = None;
-    for eye in eyes {
+#[derive(Clone, Copy, Debug)]
+pub struct Push {
+    pub eye: usize,
+    pub dir: [f64; 3],
+    pub surface: f64,
+    pub reach: f64,
+    pub distance: f64,
+}
+
+pub fn push_ray(eyes: &[Eye], p: [f64; 3], dense: Option<usize>, front_deg: f64, clearance: f64) -> Option<Push> {
+    let mut best: Option<Push> = None;
+    for (i, eye) in eyes.iter().enumerate() {
         if eye.rule(dense) == Rule::Skip {
             continue;
         }
@@ -333,12 +342,17 @@ pub fn push_out(eyes: &[Eye], p: [f64; 3], dense: Option<usize>, front_deg: f64,
         if eye.polar_deg(dir) > front_deg {
             continue;
         }
-        let reach = eye.surface(dir).unwrap_or(eye.radius).max(eye.radius) + clearance;
-        if reach > d && best.is_none_or(|b| reach - d > b.0) {
-            best = Some((reach - d, [0, 1, 2].map(|k| eye.centre[k] + dir[k] * reach)));
+        let surface = eye.surface(dir).unwrap_or(eye.radius).max(eye.radius);
+        let reach = surface + clearance;
+        if reach > d && best.is_none_or(|b| reach - d > b.reach - b.distance) {
+            best = Some(Push { eye: i, dir, surface, reach, distance: d });
         }
     }
-    best.map(|b| b.1)
+    best
+}
+
+pub fn push_out(eyes: &[Eye], p: [f64; 3], dense: Option<usize>, front_deg: f64, clearance: f64) -> Option<[f64; 3]> {
+    push_ray(eyes, p, dense, front_deg, clearance).map(|b| [0, 1, 2].map(|k| eyes[b.eye].centre[k] + b.dir[k] * b.reach))
 }
 
 pub fn collide_dense_forced(

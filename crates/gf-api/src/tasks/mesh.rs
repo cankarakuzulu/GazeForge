@@ -1256,6 +1256,8 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
     let placement = placer_with(opts, version, moved_eyes.clone())?;
     let (_, dense) = store.load_pack(&spec.base.pack)?;
     let lid_clear_started = std::time::Instant::now();
+    let lash_seated = spec.body.as_ref().is_some_and(|b| !b.wearables.is_empty()) && moved_eyes.as_ref().and_then(|eyes| ch::lid_settings(&spec, eyes)).is_some();
+    let uncleared = lash_seated.then(|| positions.clone());
     let neutral_clear = moved_eyes.as_ref().and_then(|eyes| ch::clear_lids(&spec, &mut positions, &dense.triangles, eyes));
     let mut lid_clear_seconds = lid_clear_started.elapsed().as_secs_f64();
     let catalog = store.load_catalog(&spec.base.catalog)?;
@@ -1513,6 +1515,17 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
     lid_seconds += timed.elapsed().as_secs_f64();
     let mut morph_clear: Vec<Value> = Vec::new();
     let neutral_dense = collided.unwrap_or_else(|| positions.clone());
+    let lid_skin_started = std::time::Instant::now();
+    let lid_skin = match (&uncleared, &moved_eyes, &body) {
+        (Some(u), Some(eyes), Some(_)) => Some(super::face::LidSkin::new(u, eyes, super::face::LASH_SKIN_REACH_M)),
+        _ => None,
+    };
+    let neutral_skin_moves = match (&lid_skin, &uncleared) {
+        (Some(s), Some(u)) => s.moves(u, None, &neutral_dense),
+        _ => Vec::new(),
+    };
+    let mut state_skin_moves: Vec<Vec<(u32, Point)>> = Vec::new();
+    let mut lid_skin_seconds = lid_skin_started.elapsed().as_secs_f64();
     let uvs0 = neutral.triangle_uvs.clone().unwrap_or_else(|| base.triangle_uvs.clone());
     let mut morph_games = Vec::new();
     let mut slips = Vec::new();
@@ -1570,9 +1583,14 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
         };
         lid_clear_seconds += cleared_at.elapsed().as_secs_f64();
         let timed = std::time::Instant::now();
-        let (_, placed, lid_report) = place_clear(placement.as_ref(), lid_run.as_ref(), &moved, &dmesh, &base, &lid_refs);
+        let (collided_state, placed, lid_report) = place_clear(placement.as_ref(), lid_run.as_ref(), &moved, &dmesh, &base, &lid_refs);
         lid_tries += lid_report["tried"].as_array().map_or(0, Vec::len);
         lid_seconds += timed.elapsed().as_secs_f64();
+        if let (Some(s), Some(u)) = (&lid_skin, &uncleared) {
+            let timed = std::time::Instant::now();
+            state_skin_moves.push(s.moves(u, Some(&load(id)?), collided_state.as_ref().unwrap_or(&moved)));
+            lid_skin_seconds += timed.elapsed().as_secs_f64();
+        }
         morph_lids.push(lid_report);
         if extended {
             slips.push(match (&neutral.triangle_uvs, &placed.triangle_uvs) {
@@ -1949,6 +1967,15 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
             return Err("body.wearables need the spec's own body (a makehuman-mode body in the spec), not --body".into());
         }
         let frame = super::wearable::BaseFrame::new(pack, controls, pack_manifest, &positions);
+        let (head_s, head_pivot) = (controls.head_scale, pack.pivot());
+        let lash_eyes: Option<(Vec<lids::Eye>, lids::CollideSettings)> = lid_skin.as_ref().and(moved_eyes.as_ref()).and_then(|eyes| {
+            let settings = ch::lid_settings(&spec, eyes)?;
+            let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            let scaled = eyes.iter().map(|e| if head_s == 1.0 { e.clone() } else { e.transformed(head_s, identity, [0, 1, 2].map(|k| head_pivot[k] * (1.0 - head_s))) }).collect();
+            Some((scaled, lids::CollideSettings { clearance: settings.clearance * super::face::LASH_CLEARANCE_SHARE, ..settings }))
+        });
+        let mut lash_weights: Vec<Option<super::face::SkinWeights>> = Vec::new();
+        let mut lash_rest_rides: Vec<Option<Vec<Point>>> = Vec::new();
         let wear_max = count(opts, "wear-texture-max", crate::fabric::EXPORT_MAX)?;
         if !(64..=8192).contains(&wear_max) {
             return Err(format!("--wear-texture-max {wear_max} is not from 64 to 8192"));
@@ -1984,6 +2011,21 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                 rebound = super::face::rebind_to_head(&mut item.binding, &frame, head_faces.as_deref().unwrap_or_default()).map_err(|e| format!("wearable {}: {e}", w.asset))?.unwrap_or(Value::Null);
             }
             let mut garment = super::wearable::place(&item, &frame, pack, controls).map_err(|e| format!("wearable {}: {e}", w.asset))?;
+            let mut lid_row = Value::Null;
+            let mut weights = None;
+            let mut rest_ride = None;
+            if let (Some(super::face::Part::Lashes), Some((_, settings)), Some(skin)) = (part, &lash_eyes, &lid_skin) {
+                let started = std::time::Instant::now();
+                let unscaled: Vec<Point> = garment.iter().map(|p| [0, 1, 2].map(|k| head_pivot[k] + (p[k] - head_pivot[k]) / head_s)).collect();
+                let w = skin.weights(&unscaled, super::face::LASH_SKIN_REACH_M);
+                rest_ride = Some(super::face::ride(&w, &neutral_skin_moves, head_s));
+                lid_row = json!({"lid_skin_vertices": skin.ids.len(), "lid_skin_moved": neutral_skin_moves.len(), "unbound": w.iter().filter(|x| x.is_empty()).count(),
+                                 "clearance_mm": settings.clearance * 1000.0, "seconds": started.elapsed().as_secs_f64() + lid_skin_seconds,
+                                 "method": "with a seated eye rig the lashes ride the lid skin's own clearing: each lash vertex is tied to the nearest outer-skin vertices of the uncleared head (up to 16 within 5 mm, by inverse square distance; the eyes' interior, which the clearing never moves, is left out) and moves as they moved from the uncleared head to the exported one (lid clearing, pair folding, lids-auto collide), so the whole card, the part tucked into the lid included, follows the lid margin; then a vertex inside an eye (within 90 degrees of its gaze) where the eye shows, no skin of the exported head within 3 mm outside the eye on the eye's radius through it, is pushed out along that radius to the eye's surface plus half the lid clearance; one a lid covers (closed or lowered lids) is left where it is, hidden, rather than drawn up against the lid's skin (covered_inside counts them); per shape the same, on that shape's exported head"});
+                weights = Some(w);
+            }
+            lash_weights.push(weights);
+            lash_rest_rides.push(rest_ride);
             let mut face_row = Value::Null;
             match part {
                 Some(p) => {
@@ -2042,6 +2084,9 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                 if !rebound.is_null() {
                     row["bound_to_head"] = rebound;
                 }
+                if !lid_row.is_null() {
+                    row["on_lids"] = lid_row;
+                }
             }
             pending.push((item, garment, slot, row));
         }
@@ -2081,7 +2126,12 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                 let surface = super::wearable::Surface::new(points, &tris);
                 let mut dressed = std::mem::take(&mut pending);
                 let face_skin0 = super::face::Skin::new(&game, &level.triangles);
-                for ((item, garment, _, row), face) in dressed.iter_mut().zip(&faces) {
+                for (((item, garment, _, row), face), rest_ride) in dressed.iter_mut().zip(&faces).zip(&lash_rest_rides) {
+                    if let (Some(rode), Some((eyes, settings))) = (rest_ride, &lash_eyes) {
+                        let (at, fit) = super::face::on_lids(garment, rode, eyes, settings, Some(&face_skin0));
+                        *garment = at;
+                        row["on_lids"]["neutral"] = json!(fit);
+                    }
                     let tris = super::wearable::triangles_of(&item.faces);
                     let out = super::wearable::faces_out(garment, &tris, &surface);
                     row["faces_out"] = json!(out);
@@ -2157,6 +2207,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                     let mut out: Vec<Option<Vec<Vec<Point>>>> = faces.iter().map(|f| f.as_ref().map(|_| Vec::with_capacity(ids.len()))).collect();
                     let jaws: Vec<Vec<bool>> = worn.iter().zip(&faces).map(|(w, f)| f.as_ref().map_or_else(Vec::new, |(p, ..)| super::face::on_jaw(*p, &w.0.binding))).collect();
                     let rootless: Vec<Option<gf_core::wearable::Binding>> = worn.iter().zip(&faces).map(|(w, f)| f.as_ref().filter(|(p, ..)| p.hair()).map(|_| super::face::rootless(&w.0.binding))).collect();
+                    let mut lash_fits: Vec<Vec<(usize, super::face::LidFit)>> = vec![Vec::new(); worn.len()];
                     for (k, id) in ids.iter().enumerate() {
                         let moved = if hair_any { Some(frame.with_target(pack, controls, &positions, &load(id)?)) } else { None };
                         let skin_k = super::face::Skin::new(&morph_games[k], &levels[0].triangles);
@@ -2166,6 +2217,12 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                             let mut d: Vec<Point> = match (&moved, &rootless[w], &jaw_poses) {
                                 (Some(mf), Some(bare), _) if p.hair() => {
                                     let mut at = mf.evaluate(&worn[w].0.binding)?;
+                                    if let (Some((eyes, settings)), Some(moves), Some(Some(weights))) = (&lash_eyes, state_skin_moves.get(k), lash_weights.get(w)) {
+                                        let rode = super::face::ride(weights, moves, head_s);
+                                        let (cleared, fit) = super::face::on_lids(&at, &rode, eyes, settings, Some(&skin_k));
+                                        at = cleared;
+                                        lash_fits[w].push((k, fit));
+                                    }
                                     if *p == super::face::Part::Brows {
                                         let roots = mf.evaluate(bare)?;
                                         super::face::place_brows(&mut at, &super::wearable::triangles_of(&worn[w].0.faces), &roots, &skin_k);
@@ -2179,7 +2236,14 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                             list.push(d);
                         }
                     }
-                    for ((w, face), shapes) in worn.iter_mut().zip(&faces).zip(&out) {
+                    for (((w, face), shapes), fits) in worn.iter_mut().zip(&faces).zip(&out).zip(&lash_fits) {
+                        if !fits.is_empty() {
+                            let worst = fits.iter().max_by(|a, b| a.1.deepest_mm.total_cmp(&b.1.deepest_mm));
+                            w.4["on_lids"]["morph_states"] = json!({"states": fits.len(), "rode": fits.iter().filter(|f| f.1.rode > 0).count(), "pushed": fits.iter().filter(|f| f.1.pushed > 0).count(),
+                                                                    "ride_max_mm": fits.iter().map(|f| f.1.ride_max_mm).fold(0.0, f64::max), "push_max_mm": fits.iter().map(|f| f.1.push_max_mm).fold(0.0, f64::max),
+                                                                    "covered_inside_max": fits.iter().map(|f| f.1.covered_inside).max(), "covered_deepest_mm": fits.iter().map(|f| f.1.covered_deepest_mm).fold(0.0, f64::max),
+                                                                    "deepest": worst.map(|(k, f)| json!({"morph": names[*k], "inside": f.inside, "deepest_mm": f.deepest_mm}))});
+                        }
                         let (Some((p, ..)), Some(shapes)) = (face, shapes) else { continue };
                         let moves: Vec<(String, f64)> = names.iter().zip(shapes).map(|(n, d)| (n.clone(), d.iter().map(|x| (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt()).fold(0.0, f64::max) * 1000.0)).filter(|(_, mm)| *mm > 0.01).collect();
                         w.4["shapes"] = json!({"morphs": names.len(), "moving": moves.len(), "floor_mm": super::face::SHAPE_FLOOR_M * 1000.0, "largest": moves.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|(n, mm)| json!({"morph": n, "max_mm": mm})),
