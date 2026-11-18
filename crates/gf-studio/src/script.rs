@@ -926,6 +926,7 @@ impl Offscreen {
                     "hair" => w.body_wear_hair(text("asset").ok_or("body hair needs asset")?, text("mode").ok_or("body hair needs mode (tuck or hide)")?)?,
                     "opening" => w.body_wear_opening(text("asset").ok_or("body opening needs asset")?, num("metres").ok_or("body opening needs metres (0 to 0.2)")?)?,
                     "coarse" => w.body_wear_coarse(text("asset").ok_or("body coarse needs asset")?, num("value"))?,
+                    "inflate" => w.body_wear_inflate(text("asset").ok_or("body inflate needs asset")?, num("mm").ok_or("body inflate needs mm (-20 to 40)")?)?,
                     "cap" => w.body_wear_cap(text("asset").ok_or("body cap needs asset")?, step.get("on").and_then(Value::as_bool).unwrap_or(true)),
                     "strands" => w.body_wear_strands(text("asset").ok_or("body strands needs asset")?, step.get("on").and_then(Value::as_bool).unwrap_or(true)),
                     "groom" => w.body_groom(step.get("on").and_then(Value::as_bool).unwrap_or(true)),
@@ -991,7 +992,7 @@ impl Offscreen {
                         false
                     }
                     "summary" => false,
-                    other => return Err(format!("body do is set, genitals, wear, unwear, hide, physics, layer, hair, opening, coarse, cap, strands, groom, groom_style, groom_set, reset, material, fabric_make, garment_make, categorize or summary, got {other}")),
+                    other => return Err(format!("body do is set, genitals, wear, unwear, hide, physics, layer, hair, opening, coarse, inflate, cap, strands, groom, groom_style, groom_set, reset, material, fabric_make, garment_make, categorize or summary, got {other}")),
                 };
                 if changed {
                     w.wait(|w| w.idle(), num("seconds").unwrap_or(300.0))?;

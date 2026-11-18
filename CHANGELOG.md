@@ -21,7 +21,14 @@ open, with its last measurement, rather than left out.
   held every eye target's gradient under the L1 threshold (sparsity then defaults to 0.002); on nine reference pairs it lowered the
   final landmark error from 6.9-12.3 px to 4.9-9.4 px with 36-63 targets instead of 7-24, and passed the fold check as
   often (3 of 9). It is off by default until its faces are judged.
-
+- **Inflate a worn item (`body.wearables[].inflate_mm`).** A worn item can now be larger or smaller than the body it
+  is bound to: -20 to 40 mm, absent or 0 as before. The item moves along the skin's outward normal at each vertex's
+  nearest skin vertex, averaged over its vertices within twice the amount (at least 15 mm), before the push-out and the
+  layering, so a brim or a strap keeps its thickness and a helmet moves out as a whole. Applied in `export-glb` (every
+  level of detail; eyebrows and eyelashes in every face shape), the stitch preview both clients draw, and
+  `wearable fit --inflate`; teeth and the tongue take none. Cloth pins, spring-bone roots, strand roots and the
+  far-level scalp paint are found on the uninflated distance. An Inflate (mm) box in both clients' worn-item rows, with
+  undo; `body.sliders` reports the range.
 - **Straps and belts made on the character (`wearable make --kind strap`).** A bag strap over the left or right
   shoulder to the other hip, two crossed over the chest (`--route both`, the second a layer above the first), or a belt
   round the waist (`--route belt`); `--width-mm` and `--hip` (where a shoulder strap meets the far hip). Pulled taut

@@ -204,6 +204,7 @@ const TEXT: &[(&str, &str)] = &[
     ("hide-under", "on: list the body vertices the garment covers (a line along each body normal meets it within 15 cm), so hide_body can leave them out"),
     ("double-sided", "on: the wearable renders both faces of each triangle (hair cards, thin sheets); off (default): back faces are culled"),
     ("compare-hidden", "a MakeHuman .mhclo whose hidden list to compare with, on the body vertices"),
+    ("inflate", "millimetres each garment grows away from the body (negative: toward it), -20 to 40, like a worn item's inflate_mm: one value for every file or one per file, comma-separated (default 0)"),
     ("out-mhclo", "also write the binding to this file in MakeHuman's format"),
     ("diffuse", "path of the garment's colour texture (.png)"),
     ("bone", "the bone a rigid item rides (a bone of the rig, e.g. hand_r, head, spine_03)"),

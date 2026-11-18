@@ -81,6 +81,7 @@ fn panel_label(before: &Value, after: &Value) -> String {
         "wearables" => Some("body.wearables"),
         "opening_m" => Some("body.wear_opening"),
         "coarse_power" => Some("body.wear_coarse"),
+        "inflate_mm" => Some("body.wear_inflate"),
         "scalp_cap" => Some("body.wear_cap"),
         "strands" => Some("body.wear_strands"),
         _ => None,

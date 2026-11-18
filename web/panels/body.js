@@ -60,6 +60,7 @@ function mount(root, api) {
   let compounds = [];
   let genitals = [];
   let physics = [];
+  let inflateRange = { lo: -20, hi: 40 };
   let storeWear = [];
   let categories = [];
   let fabrics = [];
@@ -730,6 +731,24 @@ function mount(root, api) {
         })), tr('body.wear_coarse_line', { name: wearName(w.asset), value: p }));
       });
       const cards = !!(storeWear.find((x) => x.wearable === w.asset) || {}).transparent;
+      const facePart = (storeWear.find((x) => x.wearable === w.asset) || {}).face_part;
+      const mouth = facePart === 'teeth' || facePart === 'tongue';
+      const inflateNow = typeof w.inflate_mm === 'number' ? w.inflate_mm : 0;
+      const inflate = el('input', { type: 'number', min: String(inflateRange.lo), max: String(inflateRange.hi), step: '0.5', class: 'gf-wear-layer', 'data-wear-inflate': w.asset, title: tr('body.wear_inflate_tip') });
+      inflate.value = String(inflateNow);
+      inflate.addEventListener('change', () => {
+        const mm = Math.round(Number(inflate.value) * 10) / 10;
+        const b = api.body.get();
+        if (!b || !Number.isFinite(mm) || mm < inflateRange.lo || mm > inflateRange.hi) { inflate.value = String(inflateNow); return; }
+        if (mm === inflateNow) return;
+        apply(withWear(b, (list) => list.map((x) => {
+          if (x.asset !== w.asset) return x;
+          const next = { ...x };
+          if (mm === 0) delete next.inflate_mm;
+          else next.inflate_mm = mm;
+          return next;
+        })), tr('body.wear_inflate_line', { name: wearName(w.asset), mm }));
+      });
       const cap = el('input', { type: 'checkbox', 'data-wear-cap': w.asset, title: tr('body.wear_cap_tip') });
       cap.checked = w.scalp_cap !== false;
       cap.addEventListener('change', () => {
@@ -792,7 +811,7 @@ function mount(root, api) {
       return el('div', { class: 'gf-wear-item', 'data-wear': w.asset }, [
         el('div', { class: 'gf-wear-name', text: wearName(w.asset), title: wearName(w.asset) }),
         lookError(w.asset),
-        el('div', { class: 'gf-wear-controls' }, [el('label', {}, [hide, el('span', { text: tr('body.wear_hide') })]), ...(cards ? [el('label', {}, [cap, el('span', { text: tr('body.wear_cap') })]), el('label', {}, [strands, el('span', { text: tr('body.wear_strands') })])] : []), remove]),
+        el('div', { class: 'gf-wear-controls' }, [el('label', {}, [hide, el('span', { text: tr('body.wear_hide') })]), ...(cards ? [el('label', {}, [cap, el('span', { text: tr('body.wear_cap') })]), el('label', {}, [strands, el('span', { text: tr('body.wear_strands') })])] : []), ...(mouth ? [] : [el('label', { title: tr('body.wear_inflate_tip') }, [el('span', { text: tr('body.wear_inflate') }), inflate])]), remove]),
         look,
         more,
       ]);
@@ -895,6 +914,7 @@ function mount(root, api) {
         compounds = (r.compounds || []).filter((c) => !(c.missing && c.missing.length)).map((c) => c.name);
         genitals = r.genitals || [];
         physics = r.physics || [];
+        if (r.inflate_mm) inflateRange = r.inflate_mm;
         groomSchema = r.groom || null;
         if (character.store !== wearKey) {
           const listed = await api.call('wearable.list', { store: character.store });
