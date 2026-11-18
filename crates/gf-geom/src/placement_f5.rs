@@ -433,7 +433,7 @@ pub struct LiftStats {
     pub largest_lift_mm: f64,
 }
 
-fn eye_need(eye: &Eye, p: [f64; 3], normal: [f64; 3], floor: f64, settings: &F5Settings) -> Option<([f64; 3], f64)> {
+fn eye_need(eye: &Eye, p: [f64; 3], normal: [f64; 3], rule: crate::lids::Rule, floor: f64, settings: &F5Settings) -> Option<([f64; 3], f64)> {
     let offset = sub(p, eye.centre);
     let d = length(offset);
     if d < 1e-12 {
@@ -444,7 +444,11 @@ fn eye_need(eye: &Eye, p: [f64; 3], normal: [f64; 3], floor: f64, settings: &F5S
     let depth = surface - d;
     let taper = 1.0 - smoothstep(depth, settings.eye_depth);
     let front = 1.0 - smoothstep(eye.polar_deg(dir), [settings.eye_front_deg - 10.0, settings.eye_front_deg]);
-    let facing = smoothstep(dot(normal, dir), [0.0, 0.2]);
+    let facing = match rule {
+        crate::lids::Rule::Facing => smoothstep(dot(normal, dir), [0.0, 0.2]),
+        crate::lids::Rule::Any => 1.0,
+        crate::lids::Rule::Skip => return None,
+    };
     let need = (surface + floor.min(settings.eye_clearance) - d).max(0.0) * taper * front * facing;
     (need > 0.0).then_some((dir, need))
 }
@@ -474,7 +478,8 @@ fn lift_vertices(game: &mut [[f64; 3]], subset: &[[f64; 3]], mesh: &Decimated, f
                     Some(surface) => length(sub(s, eye.centre)) - surface,
                     None => settings.eye_clearance,
                 };
-                if let Some((dir, need)) = eye_need(eye, game[g], normal, floor, settings) {
+                let rule = eye.rule(mesh.kept.get(g).map(|&d| d as usize));
+                if let Some((dir, need)) = eye_need(eye, game[g], normal, rule, floor, settings) {
                     for k in 0..3 {
                         lift[k] += 1.05 * need * dir[k];
                     }

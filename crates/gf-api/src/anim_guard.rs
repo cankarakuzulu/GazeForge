@@ -66,7 +66,7 @@ impl Lod {
         }
         let pts: Vec<P> = self.lid_index.iter().map(|&i| p[i]).collect();
         let nrm: Vec<P> = self.lid_index.iter().map(|&i| n[i]).collect();
-        let lc = lids::lid_check(&pts, &nrm, eyes, front, 0.0);
+        let lc = lids::lid_check(&pts, &nrm, lids::Ids::Unknown, eyes, front, 0.0);
         let mut bad: Vec<u32> = lc.inside_vertices.iter().map(|&k| self.lid_index[k] as u32).collect();
         let mut facing = self.const_facing;
         for t in &self.active {

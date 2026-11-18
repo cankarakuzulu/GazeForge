@@ -89,7 +89,7 @@ pub const F5_KEYS: &[&str] = &[
     "f5-eye-clearance",
 ];
 pub const F6_KEYS: &[&str] = &["f6-sliver-deg", "f6-sliver-rounds", "f6-sliver-relax", "f6-sliver-seam", "f6-sliver-eye"];
-pub const COLLIDE_KEYS: &[&str] = &["dense", "positions", "eyes", "out", "clearance", "front-deg", "smooth"];
+pub const COLLIDE_KEYS: &[&str] = &["dense", "positions", "eyes", "out", "clearance", "front-deg", "smooth", "store", "rig"];
 
 pub type Options = HashMap<String, String>;
 
@@ -542,13 +542,31 @@ pub fn collide_lids(opts: &Options) -> Result<Value, String> {
         smooth_iterations: count(opts, "smooth", 4)?,
     };
     let out = Path::new(need(opts, "out")?);
-    let eyes = gf_io::load_eyes(Path::new(need(opts, "eyes")?))?;
+    let mut eyes = gf_io::load_eyes(Path::new(need(opts, "eyes")?))?;
     let dense = Dense::load(Path::new(need(opts, "dense")?))?;
     let positions = dense.positions_from(need(opts, "positions")?)?;
+    let masked = match (opts.get("store"), opts.get("rig")) {
+        (None, None) => false,
+        (Some(root), Some(reference)) => {
+            let store = gf_io::store::Store::open(Path::new(root))?;
+            let rig = store.load_eyerig(reference)?;
+            let inside = store.load_eye_interior(&rig)?.ok_or_else(|| format!("eye rig {reference} has no seat and no interior (format {}): store seat-eyerig makes one", rig.format))?;
+            if inside.left.len() != positions.len() {
+                return Err(format!("the rig's interior is for {} dense vertices, the positions have {}", inside.left.len(), positions.len()));
+            }
+            eyes = eyes.into_iter().map(|e| {
+                let side = if e.centre[0] >= 0.0 { inside.left.clone() } else { inside.right.clone() };
+                e.with_interior(Some(side))
+            }).collect();
+            true
+        }
+        _ => return Err("--store and --rig go together".into()),
+    };
     let (moved, stats) = lids::collide_dense(&positions, &dense.triangles, &eyes, &settings);
-    let (before, _) = lids::penetration_area(&positions, &dense.triangles, &eyes, settings.front_deg, 2);
-    let (after, _) = lids::penetration_area(&moved, &dense.triangles, &eyes, settings.front_deg, 2);
+    let (before, _) = lids::penetration_area(&positions, &dense.triangles, lids::Ids::Dense, &eyes, settings.front_deg, 2);
+    let (after, _) = lids::penetration_area(&moved, &dense.triangles, lids::Ids::Dense, &eyes, settings.front_deg, 2);
     dense::write_points(out, &moved)?;
     Ok(json!({"ok": true, "command": "collide-lids", "out": out.display().to_string(), "settings": settings, "stats": stats,
-              "inside_mm2_before": before * 1e6, "inside_mm2_after": after * 1e6}))
+              "inside_mm2_before": before * 1e6, "inside_mm2_after": after * 1e6,
+              "rule": if masked { "the rig's interior (socket and inner lids) is skipped; every other vertex in front of an eye is tested whatever way it faces" } else { "a vertex is tested when its normal points away from the eye centre" }}))
 }

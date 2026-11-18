@@ -6,7 +6,7 @@ use gf_core::catalog::{
     BlobStore, CATALOG_FORMAT, CatalogEntry, CatalogManifest, GAME_FORMAT, GameLod, GameManifest, HeadOnlySettings, PACK_FORMAT,
     PackManifest, SparseTarget,
 };
-use gf_core::eyerig::{EyeRigManifest, FORMAT as EYERIG_FORMAT, Registration, Sides};
+use gf_core::eyerig::{EyeRigManifest, FORMAT as EYERIG_FORMAT, FORMAT_V2 as EYERIG_FORMAT_V2, Registration, SeatOptions, Sides};
 use gf_core::hash;
 use gf_geom::decimate::{Decimated, Stats};
 use ndarray::{Array1, Array2};
@@ -360,7 +360,7 @@ impl Store {
         Ok(manifest)
     }
 
-    pub fn import_eyerig(&self, makehuman: &Path, catalog: &str, macro_definition: Option<&gf_core::macros::MacroDefinition>) -> Result<(String, EyeRigManifest), String> {
+    pub fn import_eyerig(&self, makehuman: &Path, catalog: &str, macro_definition: Option<&gf_core::macros::MacroDefinition>, seat: &SeatOptions) -> Result<(String, EyeRigManifest), String> {
         let catalog_manifest = self.load_catalog(catalog)?;
         let (pack_manifest, dense) = self.load_pack(&catalog_manifest.pack)?;
         let ([left, right, body], mut vertices) = read_helpers(&makehuman.join("3dobjs").join("base.obj"))?;
@@ -417,25 +417,55 @@ impl Store {
                 targets.insert(id.clone(), Sides { left: l, right: r });
             }
         }
+        let helpers = Sides { left: base(&left), right: base(&right) };
+        let seat = gf_core::eyerig::fit_seat(&dense.positions, &dense.triangles, &helpers, crate::character::MODEL_GAZE, seat, &mut |b| self.put(b))?;
         let manifest = EyeRigManifest {
             format: EYERIG_FORMAT.into(),
             catalog: catalog.to_string(),
             source: format!("MakeHuman base.obj groups {} and {} (CC0) at the pack's macro_base, moved by each catalog target's MakeHuman file", HELPER_GROUPS[0], HELPER_GROUPS[1]),
             axes: "metres, MakeHuman (x, -z, y) times 0.1, helpers translated by registration.shift_m into the dense base's frame".into(),
             registration: Registration { shift_m: shift, skin_vertices, skin_p50_mm, skin_p95_mm, macro_mode, macro_files_applied, macro_files_missing },
-            helpers: Sides { left: base(&left), right: base(&right) },
+            helpers,
             targets,
             missing,
+            seat: Some(seat),
         };
+        Ok((self.put_manifest("eyerigs", &manifest)?, manifest))
+    }
+
+    pub fn seat_eyerig(&self, reference: &str, seat: &SeatOptions) -> Result<(String, EyeRigManifest), String> {
+        let rig = self.load_eyerig(reference)?;
+        let catalog = self.load_catalog(&rig.catalog)?;
+        let (_, dense) = self.load_pack(&catalog.pack)?;
+        let seat = gf_core::eyerig::fit_seat(&dense.positions, &dense.triangles, &rig.helpers, crate::character::MODEL_GAZE, seat, &mut |b| self.put(b))?;
+        let manifest = EyeRigManifest { format: EYERIG_FORMAT.into(), seat: Some(seat), ..rig };
         Ok((self.put_manifest("eyerigs", &manifest)?, manifest))
     }
 
     pub fn load_eyerig(&self, reference: &str) -> Result<EyeRigManifest, String> {
         let raw: Value = self.get_manifest("eyerigs", reference)?;
-        if raw["format"] != EYERIG_FORMAT {
-            return Err(format!("eye rig {reference} has format {}, this build reads {EYERIG_FORMAT}: import the rig again (store import-eyerig)", raw["format"]));
+        if raw["format"] != EYERIG_FORMAT && raw["format"] != EYERIG_FORMAT_V2 {
+            return Err(format!("eye rig {reference} has format {}, this build reads {EYERIG_FORMAT} and {EYERIG_FORMAT_V2}: import the rig again (store import-eyerig)", raw["format"]));
         }
-        serde_json::from_value(raw).map_err(|e| format!("eye rig {reference}: {e}"))
+        let rig: EyeRigManifest = serde_json::from_value(raw).map_err(|e| format!("eye rig {reference}: {e}"))?;
+        match (rig.format == EYERIG_FORMAT, rig.seat.is_some()) {
+            (true, false) => Err(format!("eye rig {reference} has format {EYERIG_FORMAT} but no seat")),
+            (false, true) => Err(format!("eye rig {reference} has format {EYERIG_FORMAT_V2} and a seat, which that format does not have")),
+            _ => Ok(rig),
+        }
+    }
+
+    pub fn load_eye_interior(&self, rig: &EyeRigManifest) -> Result<Option<Sides<std::sync::Arc<Vec<bool>>>>, String> {
+        let Some(seat) = &rig.seat else { return Ok(None) };
+        let side = |s: &gf_core::eyerig::SeatSide| -> Result<std::sync::Arc<Vec<bool>>, String> {
+            let mask = gf_core::eyerig::decode_interior(&self.get_ref(&s.interior.blob)?, seat.vertices)?;
+            let count = mask.iter().filter(|&&m| m).count();
+            if count != s.interior.count {
+                return Err(format!("the eye interior blob {} holds {count} vertices, the rig says {}", s.interior.blob, s.interior.count));
+            }
+            Ok(std::sync::Arc::new(mask))
+        };
+        Ok(Some(Sides { left: side(&seat.left)?, right: side(&seat.right)? }))
     }
 
     pub fn find_eyerig(&self, catalog: &str) -> Result<Option<String>, String> {
@@ -445,13 +475,18 @@ impl Store {
             let path = entry.map_err(io(&dir))?.path();
             let Some(hex) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json")) else { continue };
             let reference = hash::reference(hex);
-            if self.load_eyerig(&reference).is_ok_and(|m| m.catalog == catalog) {
-                found.push(reference);
+            if let Ok(m) = self.load_eyerig(&reference).map(|m| (m.catalog, m.format))
+                && m.0 == catalog
+            {
+                found.push((m.1 == EYERIG_FORMAT, reference));
             }
         }
+        let seated = found.iter().any(|f| f.0);
+        let mut found: Vec<String> = found.into_iter().filter(|f| f.0 == seated).map(|f| f.1).collect();
         found.sort();
         if found.len() > 1 {
-            return Err(format!("the store holds {} eye rigs for catalog {catalog} ({}); name one", found.len(), found.join(", ")));
+            let which = if seated { EYERIG_FORMAT } else { EYERIG_FORMAT_V2 };
+            return Err(format!("the store holds {} eye rigs of format {which} for catalog {catalog} ({}); name one", found.len(), found.join(", ")));
         }
         Ok(found.pop())
     }
@@ -555,4 +590,77 @@ pub fn sparse_from_npz(bytes: &[u8]) -> Result<SparseTarget, String> {
         return Err(format!("deltas are {:?}, expected N x 3", deltas.shape()));
     }
     Ok(SparseTarget { indices: indices.to_vec(), deltas: deltas.rows().into_iter().map(|r| [r[0], r[1], r[2]]).collect() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rig(format: &str, seat: Option<gf_core::eyerig::Seat>, catalog: &str, source: &str) -> EyeRigManifest {
+        EyeRigManifest {
+            format: format.into(),
+            catalog: catalog.into(),
+            source: source.into(),
+            axes: "test".into(),
+            registration: Registration { shift_m: [0.0; 3], skin_vertices: 0, skin_p50_mm: 0.0, skin_p95_mm: 0.0, macro_mode: None, macro_files_applied: 0, macro_files_missing: Vec::new() },
+            helpers: Sides { left: vec![[0.03, -0.1, 1.5]], right: vec![[-0.03, -0.1, 1.5]] },
+            targets: BTreeMap::new(),
+            missing: Vec::new(),
+            seat,
+        }
+    }
+
+    fn seat(store: &Store, vertices: usize, left: &[u32], right: &[u32]) -> gf_core::eyerig::Seat {
+        let side = |ids: &[u32]| {
+            let bytes: Vec<u8> = ids.iter().flat_map(|i| i.to_le_bytes()).collect();
+            gf_core::eyerig::SeatSide {
+                offset_mm: [0.0, 0.0, 8.0],
+                rim: vec![[0.0; 3]],
+                rim_vertices: 1,
+                opening_px: 1,
+                gap_mm: gf_core::eyerig::GapStats { median: 0.6, p10: 0.6, p90: 0.6 },
+                interior: gf_core::eyerig::InteriorRef { blob: hash::reference(&store.put(&bytes).unwrap()), count: ids.len() },
+            }
+        };
+        gf_core::eyerig::Seat {
+            method: gf_core::eyerig::SEAT_FITTED.into(),
+            radius_mm: 12.0,
+            gap_mm: 0.6,
+            rim_settings: Default::default(),
+            interior_method: gf_core::eyerig::INTERIOR_METHOD.into(),
+            interior_encoding: gf_core::eyerig::INTERIOR_ENCODING.into(),
+            interior_settings: Default::default(),
+            vertices,
+            definition: String::new(),
+            left: side(left),
+            right: side(right),
+        }
+    }
+
+    #[test]
+    fn a_seated_rig_is_the_catalogs_rig_beside_an_old_one_and_two_seated_ones_need_naming() {
+        let dir = std::env::temp_dir().join(format!("gf-eyerig-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let catalog = format!("sha256:{}", "a".repeat(64));
+        let old = store.put_manifest("eyerigs", &rig(EYERIG_FORMAT_V2, None, &catalog, "old")).unwrap();
+        assert_eq!(store.find_eyerig(&catalog).unwrap(), Some(old.clone()));
+        assert!(store.load_eye_interior(&store.load_eyerig(&old).unwrap()).unwrap().is_none());
+        let s = seat(&store, 6, &[1, 2], &[4]);
+        let new = store.put_manifest("eyerigs", &rig(EYERIG_FORMAT, Some(s.clone()), &catalog, "new")).unwrap();
+        assert_eq!(store.find_eyerig(&catalog).unwrap(), Some(new.clone()), "the seated rig wins over the old format");
+        let inside = store.load_eye_interior(&store.load_eyerig(&new).unwrap()).unwrap().unwrap();
+        assert_eq!(*inside.left, vec![false, true, true, false, false, false]);
+        assert_eq!(*inside.right, vec![false, false, false, false, true, false]);
+        store.put_manifest("eyerigs", &rig(EYERIG_FORMAT, Some(s.clone()), &catalog, "another")).unwrap();
+        assert!(store.find_eyerig(&catalog).unwrap_err().contains("name one"));
+        let bad = store.put_manifest("eyerigs", &rig(EYERIG_FORMAT, None, &catalog, "unseated")).unwrap();
+        assert!(store.load_eyerig(&bad).unwrap_err().contains("no seat"));
+        let odd = store.put_manifest("eyerigs", &rig(EYERIG_FORMAT_V2, Some(s.clone()), &catalog, "odd")).unwrap();
+        assert!(store.load_eyerig(&odd).is_err());
+        let wrong = gf_core::eyerig::Seat { left: gf_core::eyerig::SeatSide { interior: gf_core::eyerig::InteriorRef { count: 3, ..s.left.interior.clone() }, ..s.left.clone() }, ..s };
+        let miscounted = store.put_manifest("eyerigs", &rig(EYERIG_FORMAT, Some(wrong), &catalog, "miscounted")).unwrap();
+        assert!(store.load_eye_interior(&store.load_eyerig(&miscounted).unwrap()).unwrap_err().contains("holds 2"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -343,7 +343,7 @@ impl Session {
 
 fn eye_key(eyeballs: Option<&EyeballSpec>, eyes_file: Option<&str>) -> String {
     match eyeballs.and_then(|e| e.model.as_ref().map(|m| (e, m))) {
-        Some((e, m)) => format!("model|{}|{}|{}", e.rig.as_deref().unwrap_or_default(), m.id, m.radius_mm),
+        Some((e, m)) => format!("model|{}|{}|{}|{}", e.rig.as_deref().unwrap_or_default(), m.id, m.radius_mm, e.seat),
         None => format!("file|{}", eyes_file.unwrap_or_default()),
     }
 }
@@ -704,7 +704,7 @@ mod tests {
         let (_, bases) = eye_meshes(&eyes);
         let a = 0.2_f64;
         let settled = Similarity { scale: 1.1, rotation: [[a.cos(), -a.sin(), 0.0], [a.sin(), a.cos(), 0.0], [0.0, 0.0, 1.0]], translation: [0.001, 0.002, -0.003] };
-        let mut spec = EyeballSpec { follow: er::FOLLOW_HELPER.into(), rig: Some(format!("sha256:{}", "0".repeat(64))), model: None, left: Default::default(), right: Default::default() };
+        let mut spec = EyeballSpec::new(er::FOLLOW_HELPER, Some(format!("sha256:{}", "0".repeat(64))), None);
         spec.left.offset_mm = [1.0, 0.0, 0.0];
         let same = eye_display(&bases[0], Some(&settled), Some(&spec), Some(&spec));
         let c = bases[0].centre;

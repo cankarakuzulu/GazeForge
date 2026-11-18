@@ -163,8 +163,8 @@ impl F3 {
     fn placed(&self, positions: &[[f64; 3]], dense: &DenseMesh, base: &Decimated, game: Vec<[f64; 3]>, triangle_uvs: Vec<[Uv; 3]>, stats: F3Stats) -> Placed {
         let lids = (!self.eyes.is_empty()).then(|| {
             let front = self.settings.clear.front_deg;
-            let (dense_area, dense_depth) = lids::penetration_area(positions, dense.triangles, &self.eyes, front, 2);
-            let (game_area, game_depth) = lids::penetration_area(&game, &base.triangles, &self.eyes, front, 6);
+            let (dense_area, dense_depth) = lids::penetration_area(positions, dense.triangles, lids::Ids::Dense, &self.eyes, front, 2);
+            let (game_area, game_depth) = lids::penetration_area(&game, &base.triangles, lids::Ids::Of(&base.kept), &self.eyes, front, 6);
             json!({"dense_inside_mm2": dense_area * 1e6, "dense_deepest_mm": dense_depth * 1000.0,
                    "game_inside_mm2": game_area * 1e6, "game_deepest_mm": game_depth * 1000.0})
         });
@@ -205,8 +205,8 @@ impl F5 {
     fn placed(&self, positions: &[[f64; 3]], dense: &DenseMesh, base: &Decimated, game: Vec<[f64; 3]>, triangle_uvs: Vec<[Uv; 3]>, stats: F5Stats) -> Placed {
         let lids = (!self.eyes.is_empty()).then(|| {
             let front = self.settings.eye_front_deg;
-            let (dense_area, dense_depth) = lids::penetration_area(positions, dense.triangles, &self.eyes, front, 2);
-            let (game_area, game_depth) = lids::penetration_area(&game, &base.triangles, &self.eyes, front, 6);
+            let (dense_area, dense_depth) = lids::penetration_area(positions, dense.triangles, lids::Ids::Dense, &self.eyes, front, 2);
+            let (game_area, game_depth) = lids::penetration_area(&game, &base.triangles, lids::Ids::Of(&base.kept), &self.eyes, front, 6);
             json!({"dense_inside_mm2": dense_area * 1e6, "dense_deepest_mm": dense_depth * 1000.0,
                    "game_inside_mm2": game_area * 1e6, "game_deepest_mm": game_depth * 1000.0})
         });
@@ -246,8 +246,8 @@ impl F6 {
     fn placed(&self, positions: &[[f64; 3]], dense: &DenseMesh, base: &Decimated, game: Vec<[f64; 3]>, triangle_uvs: Vec<[Uv; 3]>, stats: F5Stats) -> Placed {
         let lids = (!self.eyes.is_empty()).then(|| {
             let front = self.settings.f5.eye_front_deg;
-            let (dense_area, dense_depth) = lids::penetration_area(positions, dense.triangles, &self.eyes, front, 2);
-            let (game_area, game_depth) = lids::penetration_area(&game, &base.triangles, &self.eyes, front, 6);
+            let (dense_area, dense_depth) = lids::penetration_area(positions, dense.triangles, lids::Ids::Dense, &self.eyes, front, 2);
+            let (game_area, game_depth) = lids::penetration_area(&game, &base.triangles, lids::Ids::Of(&base.kept), &self.eyes, front, 6);
             json!({"dense_inside_mm2": dense_area * 1e6, "dense_deepest_mm": dense_depth * 1000.0,
                    "game_inside_mm2": game_area * 1e6, "game_deepest_mm": game_depth * 1000.0})
         });

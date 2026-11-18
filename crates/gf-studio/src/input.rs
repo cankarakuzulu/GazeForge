@@ -33,7 +33,7 @@ fn set_eye_field(a: &mut EyeAdjust, f: usize, x: f64) {
 }
 
 fn no_eyeballs() -> EyeballSpec {
-    EyeballSpec { follow: er::FOLLOW_NONE.into(), rig: None, model: None, left: EyeAdjust::default(), right: EyeAdjust::default() }
+    EyeballSpec::new(er::FOLLOW_NONE, None, None)
 }
 
 pub trait ShapeInput {
@@ -198,6 +198,24 @@ impl SliderPanel {
                 let with = |x: f64| vec![Edit::Eyes(Some(EyeballSpec { model: Some(er::EyeModelChoice { id: m.id.clone(), radius_mm: x }), ..live.clone() }))];
                 let spec = RowSpec { label: tr("eyes.radius"), shown: None, value: m.radius_mm, start: start_r, range: 5.0..=20.0, ends: None, hover: format!("{}\n{}", tr("studio.eyes.radius_title"), tr("studio.shape.reset_one")) };
                 slider_row(ui, spec, with, with(start_r), out);
+                if shape.eyerig_seats.get(rig).copied().unwrap_or(false) {
+                    let mut seat = live.seat;
+                    if ui.checkbox(&mut seat, tr("eyes.seat")).on_hover_text(tr("eyes.seat_title")).changed() {
+                        out.push(ShapeEvent::Preview(vec![Edit::Eyes(Some(EyeballSpec { seat, ..live.clone() }))]));
+                        out.push(ShapeEvent::Commit(if seat { tr("eyes.undo_seat") } else { tr("eyes.undo_no_seat") }.into()));
+                    }
+                    let gap = |x: f64| vec![Edit::Eyes(Some(EyeballSpec { lid_clearance_mm: x, ..live.clone() }))];
+                    let spec = RowSpec {
+                        label: tr("eyes.lid_clearance"),
+                        shown: None,
+                        value: live.lid_clearance_mm,
+                        start: start.lid_clearance_mm,
+                        range: er::LID_CLEARANCE_RANGE_MM[0]..=er::LID_CLEARANCE_RANGE_MM[1],
+                        ends: None,
+                        hover: format!("{}\n{}", tr("eyes.lid_clearance_title"), tr("studio.shape.reset_one")),
+                    };
+                    slider_row(ui, spec, gap, gap(start.lid_clearance_mm), out);
+                }
             }
             ui.separator();
         }

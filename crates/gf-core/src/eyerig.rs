@@ -7,7 +7,15 @@ use gf_geom::lids::Eye;
 use crate::fit::{self, Point, Similarity, add, dot, norm, scale, sub};
 use crate::head::HeadOnly;
 
-pub const FORMAT: &str = "gazeforge.eyerig/2";
+pub const FORMAT: &str = "gazeforge.eyerig/3";
+pub const FORMAT_V2: &str = "gazeforge.eyerig/2";
+pub const SEAT_FITTED: &str = "front-rim/1";
+pub const SEAT_GIVEN: &str = "given/1";
+pub const INTERIOR_METHOD: &str = "socket-flood/1";
+pub const INTERIOR_ENCODING: &str = "u32le-ascending";
+pub const SEAT_GAP_MM: f64 = 0.6;
+pub const LID_CLEARANCE_MM: f64 = 0.3;
+pub const LID_CLEARANCE_RANGE_MM: [f64; 2] = [0.0, 2.0];
 pub const FOLLOW_HELPER: &str = "makehuman-helper/1";
 pub const FOLLOW_NONE: &str = "none";
 pub const OFFSET_MM_RANGE: f64 = 15.0;
@@ -44,6 +52,175 @@ pub struct EyeRigManifest {
     pub helpers: Sides<Vec<Point>>,
     pub targets: BTreeMap<String, Sides<Option<Vec<Point>>>>,
     pub missing: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<Seat>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GapStats {
+    pub median: f64,
+    pub p10: f64,
+    pub p90: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InteriorRef {
+    pub blob: String,
+    pub count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeatSide {
+    pub offset_mm: Point,
+    pub rim: Vec<Point>,
+    pub rim_vertices: usize,
+    pub opening_px: usize,
+    pub gap_mm: GapStats,
+    pub interior: InteriorRef,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Seat {
+    pub method: String,
+    pub radius_mm: f64,
+    pub gap_mm: f64,
+    pub rim_settings: gf_geom::eye_seat::RimSettings,
+    pub interior_method: String,
+    pub interior_encoding: String,
+    pub interior_settings: gf_geom::eye_seat::InteriorSettings,
+    pub vertices: usize,
+    pub definition: String,
+    pub left: SeatSide,
+    pub right: SeatSide,
+}
+
+pub fn helper_centre(helper: &[Point]) -> Point {
+    let n = helper.len().max(1) as f64;
+    [0, 1, 2].map(|k| helper.iter().map(|p| p[k]).sum::<f64>() / n)
+}
+
+pub fn helper_radius(helper: &[Point]) -> f64 {
+    let c = helper_centre(helper);
+    helper.iter().map(|p| norm(sub(*p, c))).sum::<f64>() / helper.len().max(1) as f64
+}
+
+fn to_frame(frame: &EyeFrame, v: Point) -> Point {
+    [dot(v, frame.out), dot(v, frame.up), dot(v, frame.forward)]
+}
+
+fn from_frame(frame: &EyeFrame, mm: Point) -> Point {
+    [0, 1, 2].map(|k| (mm[0] * frame.out[k] + mm[1] * frame.up[k] + mm[2] * frame.forward[k]) / 1000.0)
+}
+
+impl Seat {
+    pub fn side(&self, left: bool) -> &SeatSide {
+        if left { &self.left } else { &self.right }
+    }
+
+    pub fn offset_mm(&self, rig: &EyeRigManifest, left: bool, gaze: Point, radius_mm: f64) -> Point {
+        let side = self.side(left);
+        if (radius_mm - self.radius_mm).abs() < 1e-9 {
+            return side.offset_mm;
+        }
+        let helper = helper_centre(if left { &rig.helpers.left } else { &rig.helpers.right });
+        let frame = eye_frame(helper, gaze);
+        let start = add(helper, from_frame(&frame, side.offset_mm));
+        let gap = self.gap_mm / 1000.0;
+        let at = |r_mm: f64| to_frame(&frame, scale(sub(gf_geom::eye_seat::fit_centre(&side.rim, start, r_mm / 1000.0, gap), helper), 1000.0));
+        let (here, there) = (at(self.radius_mm), at(radius_mm));
+        [0, 1, 2].map(|k| side.offset_mm[k] + there[k] - here[k])
+    }
+}
+
+pub struct SeatOptions {
+    pub radius_mm: f64,
+    pub gap_mm: f64,
+    pub rim: gf_geom::eye_seat::RimSettings,
+    pub interior: gf_geom::eye_seat::InteriorSettings,
+    pub given: Option<Sides<Point>>,
+}
+
+impl Default for SeatOptions {
+    fn default() -> SeatOptions {
+        SeatOptions { radius_mm: MODEL_RADIUS_MM, gap_mm: SEAT_GAP_MM, rim: Default::default(), interior: Default::default(), given: None }
+    }
+}
+
+pub fn fit_seat(
+    positions: &[Point],
+    triangles: &[[u32; 3]],
+    helpers: &Sides<Vec<Point>>,
+    gaze: Point,
+    options: &SeatOptions,
+    put: &mut dyn FnMut(&[u8]) -> Result<String, String>,
+) -> Result<Seat, String> {
+    use gf_geom::eye_seat as es;
+    let (r, gap) = (options.radius_mm / 1000.0, options.gap_mm / 1000.0);
+    if !(MODEL_RADIUS_RANGE_MM[0]..=MODEL_RADIUS_RANGE_MM[1]).contains(&options.radius_mm) || !(0.0..=3.0).contains(&options.gap_mm) {
+        return Err(format!("seat radius {} mm must be within [{}, {}] and the gap {} mm within [0, 3]", options.radius_mm, MODEL_RADIUS_RANGE_MM[0], MODEL_RADIUS_RANGE_MM[1], options.gap_mm));
+    }
+    let centres = [helper_centre(&helpers.left), helper_centre(&helpers.right)];
+    let reach = options.interior.reach_mm / 1000.0;
+    let near: Vec<bool> = positions.iter().map(|&p| centres.iter().any(|&c| norm(sub(p, c)) < reach + 0.002)).collect();
+    let adjacency = es::Adjacency::new(positions.len(), triangles, |v| near[v as usize]);
+    let normals = gf_geom::placement::angle_weighted_normals(positions, triangles);
+    let mut sides = Vec::new();
+    for (k, helper) in [&helpers.left, &helpers.right].into_iter().enumerate() {
+        let name = if k == 0 { "left" } else { "right" };
+        let c0 = centres[k];
+        let frame = eye_frame(c0, gaze);
+        let rim = es::front_rim(positions, c0, gaze, &options.rim).map_err(|e| format!("{name} eye: {e}"))?;
+        let central: Vec<Point> = rim.central.iter().map(|&i| positions[i as usize]).collect();
+        let start = add(c0, scale(frame.forward, helper_radius(helper) - r));
+        let centre = match &options.given {
+            Some(g) => add(c0, from_frame(&frame, if k == 0 { g.left } else { g.right })),
+            None => es::fit_centre(&central, start, r, gap),
+        };
+        let gaps: Vec<f64> = central.iter().map(|p| (norm(sub(*p, centre)) - r) * 1000.0).collect();
+        let inside = es::interior(positions, &normals, &adjacency, c0, gaze, &options.interior).map_err(|e| format!("{name} eye: {e}"))?;
+        let bytes: Vec<u8> = inside.iter().flat_map(|i| i.to_le_bytes()).collect();
+        let blob = crate::hash::reference(&put(&bytes)?);
+        let round = |x: f64| (x * 1e4).round() / 1e4;
+        sides.push(SeatSide {
+            offset_mm: to_frame(&frame, scale(sub(centre, c0), 1000.0)).map(round),
+            rim: central,
+            rim_vertices: rim.rim.len(),
+            opening_px: rim.opening_px,
+            gap_mm: GapStats { median: es::percentile(&gaps, 0.5), p10: es::percentile(&gaps, 0.1), p90: es::percentile(&gaps, 0.9) },
+            interior: InteriorRef { blob, count: inside.len() },
+        });
+    }
+    let right = sides.pop().expect("two sides");
+    let left = sides.pop().expect("two sides");
+    Ok(Seat {
+        method: if options.given.is_some() { SEAT_GIVEN.into() } else { SEAT_FITTED.into() },
+        radius_mm: options.radius_mm,
+        gap_mm: options.gap_mm,
+        rim_settings: options.rim.clone(),
+        interior_method: INTERIOR_METHOD.into(),
+        interior_encoding: INTERIOR_ENCODING.into(),
+        interior_settings: options.interior.clone(),
+        vertices: positions.len(),
+        definition: "offset_mm: the eye model's centre from the helper eyeball's centre in the eye frame (out from the midline, up, forward along the gaze), for a model of radius_mm; front-rim/1 fits it so the lid rim's central part (within rim_settings.central_mm of the eye's vertical line), seen from the front, lies at radius + gap_mm (Gauss-Newton), given/1 takes it as given; rim: those central rim points on the base; other radii refit from them. interior: the dense vertices of the eye socket and the inner lids (the lining), flooded from the socket's back over vertices whose normal faces the helper centre (dot(normal, unit(p - centre)) <= facing) within reach_mm; the lid tests skip them and test every other vertex in front of the eye whatever its normal".into(),
+        left,
+        right,
+    })
+}
+
+pub fn decode_interior(bytes: &[u8], vertices: usize) -> Result<Vec<bool>, String> {
+    if !bytes.len().is_multiple_of(4) {
+        return Err(format!("an eye interior blob of {} bytes is not a list of u32", bytes.len()));
+    }
+    let mut mask = vec![false; vertices];
+    for chunk in bytes.chunks_exact(4) {
+        let i = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as usize;
+        *mask.get_mut(i).ok_or_else(|| format!("an eye interior index {i} is outside the {vertices} dense vertices"))? = true;
+    }
+    Ok(mask)
 }
 
 fn one() -> f64 {
@@ -111,6 +288,22 @@ pub struct EyeModelChoice {
     pub radius_mm: f64,
 }
 
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(b: &bool) -> bool {
+    *b
+}
+
+fn lid_clearance() -> f64 {
+    LID_CLEARANCE_MM
+}
+
+fn is_lid_clearance(x: &f64) -> bool {
+    *x == LID_CLEARANCE_MM
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EyeballSpec {
@@ -123,12 +316,20 @@ pub struct EyeballSpec {
     pub left: EyeAdjust,
     #[serde(default)]
     pub right: EyeAdjust,
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub seat: bool,
+    #[serde(default = "lid_clearance", skip_serializing_if = "is_lid_clearance")]
+    pub lid_clearance_mm: f64,
 }
 
 impl EyeballSpec {
+    pub fn new(follow: &str, rig: Option<String>, model: Option<EyeModelChoice>) -> EyeballSpec {
+        EyeballSpec { follow: follow.into(), rig, model, left: EyeAdjust::default(), right: EyeAdjust::default(), seat: true, lid_clearance_mm: LID_CLEARANCE_MM }
+    }
+
     pub fn canonical(&self) -> EyeballSpec {
         let model = self.model.as_ref().map(|m| EyeModelChoice { id: m.id.clone(), radius_mm: round_to(m.radius_mm, 1e-4) });
-        EyeballSpec { left: self.left.canonical(), right: self.right.canonical(), model, ..self.clone() }
+        EyeballSpec { left: self.left.canonical(), right: self.right.canonical(), model, lid_clearance_mm: round_to(self.lid_clearance_mm, 1e-4), ..self.clone() }
     }
 
     pub fn follows(&self) -> bool {
@@ -155,6 +356,9 @@ impl EyeballSpec {
             if self.rig.is_none() {
                 out.push("eyeballs.model needs eyeballs.rig: the catalog's eye rig places the model's eyes on the base".into());
             }
+        }
+        if !(self.lid_clearance_mm.is_finite() && (LID_CLEARANCE_RANGE_MM[0]..=LID_CLEARANCE_RANGE_MM[1]).contains(&self.lid_clearance_mm)) {
+            out.push(format!("eyeballs.lid_clearance_mm {} is outside [{}, {}]", self.lid_clearance_mm, LID_CLEARANCE_RANGE_MM[0], LID_CLEARANCE_RANGE_MM[1]));
         }
         out.extend(self.left.problems("left"));
         out.extend(self.right.problems("right"));
@@ -420,10 +624,84 @@ mod tests {
 
     #[test]
     fn out_of_range_adjustments_and_a_missing_rig_are_refused() {
-        let spec = EyeballSpec { follow: FOLLOW_HELPER.into(), rig: None, model: None, left: EyeAdjust { scale: 2.0, ..EyeAdjust::default() }, right: EyeAdjust::default() };
+        let spec = EyeballSpec { left: EyeAdjust { scale: 2.0, ..EyeAdjust::default() }, ..EyeballSpec::new(FOLLOW_HELPER, None, None) };
         let p = spec.problems();
         assert_eq!(p.len(), 2, "{p:?}");
-        let ok = EyeballSpec { follow: FOLLOW_NONE.into(), rig: None, model: None, left: EyeAdjust::default(), right: EyeAdjust::default() };
+        let ok = EyeballSpec::new(FOLLOW_NONE, None, None);
         assert!(ok.problems().is_empty());
+        let far = EyeballSpec { lid_clearance_mm: 2.5, ..ok.clone() };
+        assert_eq!(far.problems().len(), 1);
+    }
+
+    #[test]
+    fn the_seat_and_clearance_fields_stay_out_of_a_spec_that_keeps_their_defaults() {
+        let plain: EyeballSpec = serde_json::from_str(r#"{"follow": "none"}"#).unwrap();
+        assert!(plain.seat && plain.lid_clearance_mm == LID_CLEARANCE_MM);
+        assert_eq!(serde_json::to_string(&plain).unwrap(), r#"{"follow":"none","left":{"offset_mm":[0.0,0.0,0.0],"rotation_deg":[0.0,0.0,0.0],"scale":1.0},"right":{"offset_mm":[0.0,0.0,0.0],"rotation_deg":[0.0,0.0,0.0],"scale":1.0}}"#);
+        let off = EyeballSpec { seat: false, lid_clearance_mm: 0.5, ..plain };
+        let text = serde_json::to_string(&off).unwrap();
+        assert!(text.contains(r#""seat":false"#) && text.contains(r#""lid_clearance_mm":0.5"#), "{text}");
+    }
+
+    fn seated_rig(rim_radius: f64, forward: f64) -> EyeRigManifest {
+        let ring = |c: Point| (0..24).map(|i| {
+            let a = i as f64 * std::f64::consts::TAU / 24.0;
+            add(c, [0.0157 * a.cos(), 0.0, 0.0157 * a.sin()])
+        }).collect::<Vec<_>>();
+        let (cl, cr) = ([0.03, -0.10, 1.5], [-0.03, -0.10, 1.5]);
+        let side = |c: Point| {
+            let centre = add(c, [0.0, -forward / 1000.0, 0.0]);
+            let h = ((0.0126f64).powi(2) - rim_radius * rim_radius).sqrt();
+            let rim = (0..36).map(|i| {
+                let a = i as f64 * std::f64::consts::TAU / 36.0;
+                add(centre, [rim_radius * a.cos(), -h, rim_radius * a.sin()])
+            }).collect::<Vec<_>>();
+            SeatSide { offset_mm: [0.0, 0.0, forward], rim, rim_vertices: 36, opening_px: 1000, gap_mm: GapStats { median: 0.6, p10: 0.6, p90: 0.6 },
+                       interior: InteriorRef { blob: format!("sha256:{}", "0".repeat(64)), count: 0 } }
+        };
+        EyeRigManifest {
+            format: FORMAT.into(),
+            catalog: format!("sha256:{}", "1".repeat(64)),
+            source: "test".into(),
+            axes: "test".into(),
+            registration: Registration { shift_m: [0.0; 3], skin_vertices: 0, skin_p50_mm: 0.0, skin_p95_mm: 0.0, macro_mode: None, macro_files_applied: 0, macro_files_missing: Vec::new() },
+            helpers: Sides { left: ring(cl), right: ring(cr) },
+            targets: BTreeMap::new(),
+            missing: Vec::new(),
+            seat: Some(Seat {
+                method: SEAT_FITTED.into(),
+                radius_mm: 12.0,
+                gap_mm: 0.6,
+                rim_settings: Default::default(),
+                interior_method: INTERIOR_METHOD.into(),
+                interior_encoding: INTERIOR_ENCODING.into(),
+                interior_settings: Default::default(),
+                vertices: 0,
+                definition: String::new(),
+                left: side(cl),
+                right: side(cr),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_seat_for_another_radius_is_refitted_to_the_same_rim() {
+        let rig = seated_rig(0.008, 8.0);
+        let seat = rig.seat.as_ref().unwrap();
+        assert_eq!(seat.offset_mm(&rig, true, [0.0, -1.0, 0.0], 12.0), [0.0, 0.0, 8.0]);
+        let h = |r: f64| ((r + 0.0006f64).powi(2) - 0.008f64.powi(2)).sqrt();
+        for left in [true, false] {
+            let bigger = seat.offset_mm(&rig, left, [0.0, -1.0, 0.0], 14.0);
+            let expect = 8.0 - (h(0.014) - h(0.012)) * 1000.0;
+            assert!((bigger[2] - expect).abs() < 1e-6 && bigger[0].abs() < 1e-6 && bigger[1].abs() < 1e-6, "{left}: {bigger:?} vs forward {expect}");
+        }
+    }
+
+    #[test]
+    fn an_interior_blob_decodes_to_its_vertices_and_refuses_one_past_the_end() {
+        let bytes: Vec<u8> = [2u32, 5].iter().flat_map(|i| i.to_le_bytes()).collect();
+        assert_eq!(decode_interior(&bytes, 6).unwrap(), vec![false, false, true, false, false, true]);
+        assert!(decode_interior(&bytes, 5).is_err());
+        assert!(decode_interior(&bytes[..7], 6).is_err());
     }
 }

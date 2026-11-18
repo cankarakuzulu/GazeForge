@@ -85,7 +85,12 @@ Push a character's eyelid skin out of its eyeballs at dense resolution:
 
 ```
 gazeforge collide-lids --dense DIR --positions base|shape:NAME|FILE.npy --eyes EYES.json --out FILE.npy [--clearance 0]
+                       [--store DIR --rig sha256:...]
 ```
+
+Without a rig only skin whose normal points away from an eye is pushed. With a seated eye rig (below) the rig's socket
+and inner lids are left alone and every other vertex in front of an eye is pushed, whichever way it faces, so the walls
+of a deep upper-lid fold are caught too.
 
 An option a command does not read is refused, and numbers and input positions must be finite. Run `gazeforge` without
 arguments for the full option list of the argv commands; `gazeforge commands` lists the registry commands (below).
@@ -101,17 +106,39 @@ gazeforge store import-pack --store DIR --dense DIR [--macro-base SLIDERS_JSON|@
 gazeforge store import-catalog --store DIR --targets DIR --pack sha256:...
 gazeforge store import-game --store DIR --base DIR --pack sha256:...
 gazeforge store import-eyerig --store DIR --catalog sha256:... --makehuman MAKEHUMAN_DATA_DIR [--macro MACRO_JSON]
+                              [--seat-gap-mm 0.6] [--seat-radius-mm 12] [--seat-central-mm 7]
+gazeforge store seat-eyerig --store DIR --rig sha256:...|--catalog sha256:... [--seat-gap-mm 0.6]
+                            [--seat-left-mm OUT,UP,FORWARD --seat-right-mm OUT,UP,FORWARD]
 ```
 
 `import-catalog` reads `catalog.json` and its sparse targets (`.npz` with `indices` u32 and `deltas` f32 x 3, on the
 dense order) as baked. `import-game` also imports `lod_<N>` subdirectories. `import-eyerig` builds a catalog's eye rig
-(`gazeforge.eyerig/2`) from a MakeHuman data directory (CC0 assets): the helper eyeballs of `3dobjs/base.obj`
+(`gazeforge.eyerig/3`, seated as below) from a MakeHuman data directory (CC0 assets): the helper eyeballs of `3dobjs/base.obj`
 (`helper-l-eye`, `helper-r-eye`, 72 vertices each) and, for every catalog target, how its MakeHuman file
 (`targets/<id>.target.gz`) moves them; a target whose file is missing is listed under `missing`. The helpers are stored
 where they sit on the dense base: MakeHuman's base is put in the pack's `macro_base` state (`--macro`, the macro
 definition, is required for a pack with one) and its skin is registered to the dense base by translation; the rig
 records the shift and the registration error (`registration`), and the import refuses a registration whose median skin
-distance exceeds 2 mm. An eye rig of an older format is refused with a request to import it again. `--macro-base` records the pack's own macro
+distance exceeds 2 mm. An eye rig of an older format is refused with a request to import it again.
+**Seated eye rigs (`gazeforge.eyerig/3`).** MakeHuman's helper eyeball sits a few millimetres deeper than the base's
+lids want a 12 mm eye (on the base we ship, its lid rims stood 7 to 9 mm in front of a 12 mm eye centred on the helper,
+where MakeHuman's own lids rest about 1 mm off its own helper), so an eye on the helper looks sunk and half closed.
+`import-eyerig` now also seats the eyes, and `seat-eyerig` seats an existing rig (any format) into a new one: each eye
+model's centre is moved from the helper's (the `seat`, out / up / forward in mm in the eye's frame) until the central
+part of its lid rim, seen from the front, stands `--seat-gap-mm` (0.6) off a model of `--seat-radius-mm` (12): the rim is
+the edge of the deep lid opening in a 0.25 mm front depth map, its central part the rim within `--seat-central-mm` (7)
+of the eye's vertical line, fitted by Gauss-Newton; a model of another radius is refitted to the same rim. The seat can
+also be given (`--seat-left-mm` with `--seat-right-mm`), for a base whose lids were already shaped around a seat. The
+rig also records the eye's **interior**: the socket and the inner lids (the lining the eyeball sits in, behind the lids),
+flooded from the back of the socket over vertices whose normal faces the helper's centre (within 0.2 of facing away,
+25 mm out at most; a flood that reaches the limit is refused), stored as a blob of dense indices per side. The lid tests
+skip the interior and test every other vertex in front of an eye whatever way it faces: on our base a seated eye has
+some 8,000 lining vertices inside it per side (behind the lids, by design) and the old rule's only guard against them
+was their normal, which is also what let the walls of an upper-lid fold escape. Seat and fitting settings, the rim
+points and the central gap (median, 10th and 90th percentile) are recorded in the rig. A store keeps its older rigs;
+the store's rig for a catalog is its seated one when it has one (two seated rigs for one catalog must be named), and
+characters keep the rig they name. `eyerig/2` rigs are still read: no seat, no interior, the old placement and lid rule.
+`--macro-base` records the pack's own macro
 slider values and `--pin-top` the height up to which head-only macros are pinned to the neck seam; both are needed for
 characters with macros.
 
@@ -154,6 +181,21 @@ follow, about the eye's centre and in its own frame (offset along out from the m
 yaw outward, and roll turning the eye's up toward its out side, in degrees; a uniform scale), so they ride on the socket
 and mirror between the sides; they are limited to 15 mm, 45 degrees and [0.5, 1.5], checked and applied after the
 spec's rounding. A spec without the field places and exports exactly as before. The residual does not move the eyes.
+With a seated eye rig the eye models sit where the rig seated them (`"seat": false` puts them back on the helper's centre;
+the adjustments ride on top either way), and every place that builds the character (the designer's settle, `rig.face`
+and each state `export-glb` writes, the neutral and every morph at weight 1) first pushes its outer skin out of the
+eyes to `"lid_clearance_mm"` (0.3 by default, 0 to 2) along each eye's radius, the interior left alone and the push
+spread over the neighbours, before the placement; the placements' own eyelid lift then tests game vertices the same way
+(through the game base's dense indices). Morphs that an engine adds together can reach into an eye that neither reaches
+alone (two cheek-raising shapes, for one), so `export-glb` also clears common groups, `--eye-pairs default` (on each
+side: eyeSquint + cheekSquint, cheekSquint + mouthSmile, eyeSquint + mouthSmile, all three of them, eyeLookIn + eyeLookUp;
+`none`, or a list of `NAME+NAME[+NAME]`): the shapes are cleared alone, summed on the neutral and the sum cleared, and an
+equal share of that correction is folded into each shape (the largest where several groups correct a vertex, up to four
+rounds), so each shape and the group stay out of the eyes; the report lists each group's vertices inside before and
+after. Other combinations are not cleared, and neither are the weights between 0 and 1: an engine blends a shape
+linearly from the neutral to its cleared full weight, and a lid that sweeps over the cornea's bulge (a blink) can cut
+through it on the way. Both clients show *Seat in the lids* and *Lid clearance* in the Eyes panel when
+the character's rig is seated, with undo. Specs that keep both defaults write neither field.
 `character validate` and `project.load` check that a following character's rig is in the store and belongs to its
 catalog. Limits: the eyelid clearance of the placements lifts skin only within its clearance band (0.3 to 0.6 mm by
 default), so where a target puts the skin deeper into an eye (static or moved) the skin stays inside it unless the
@@ -684,7 +726,12 @@ when a store kept the generic `facial_hair` or `other` for it before these categ
   skin, a strand item whole hairs at a time with each root at most 0.5 mm under the skin. Eyelashes stay on the lid
   vertices they are bound to. An item bound to MakeHuman's helper geometry (the system eyelashes are pinned to the
   helper lash strips) is first bound again to the nearest head cage triangle, on the head shaped like the body, so it
-  follows this character's own lids, a rebuilt eye region and the face shapes.
+  follows this character's own lids, a rebuilt eye region and the face shapes. With a seated eye rig the eyelashes also
+  ride the lid skin's own clearing (each lash vertex moves as the nearest outer-skin vertices moved when the lids were
+  pushed off the eyes, the eyes' interior left out, so the part of a card tucked into the lid follows the lid margin),
+  and a vertex still inside an eye goes out along the eye's radius: halfway between the eye and the skin where a lid
+  covers it on that ray (closed or lowered lids), else to half the lid clearance. In every exported state; the export
+  reports it per lash item as `on_lids`.
 - **Coloured from the character.** An eyebrow's or eyelash's `material.tint` is its colour: it replaces the texture's
   colour and keeps its alpha (the system cards are near black, so a multiply would do nothing). Without a tint the
   colour is the character's hair: the groom's colour, else the worn hair cards' (their alpha-weighted mean), else the
@@ -1183,8 +1230,9 @@ store's largest base that is not a topology result.
 `character()` and `definition()`. The Pins panel (`web/panels/pins.js`) is built on it.
 
 `api.eyes` gives `get()` and `set(eyeballs)` (the character's `eyeballs`, see Characters; `set` settles), `rig()` (the
-catalog's eye rig), `placed()` (the last settle's eye report) and `hasEyes()`. The Eyes panel (`web/panels/eyes.js`) is
-built on it: an eye model picker (the inventory by family, or the eyes file) with its radius, follow the sockets, link
+catalog's eye rig), `seated(rig)` (whether that rig carries a seat), `placed()` (the last settle's eye report) and `hasEyes()`. The Eyes panel (`web/panels/eyes.js`) is
+built on it: an eye model picker (the inventory by family, or the eyes file) with its radius, with a seated rig the seat
+toggle and the lid clearance, follow the sockets, link
 left and right (default), and per eye the out, up and forward offsets, pitch, yaw, roll and scale relative to the
 socket; each change joins undo and redo. The page draws the eye model's eyes (or the eyes file's meshes) and places them
 from each settle's eye report, so an eye moves when the settle lands (no live preview between settles in the browser; the

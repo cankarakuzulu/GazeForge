@@ -718,6 +718,15 @@ pub static REGISTRY: &[CommandDef] = &[
         run: api::import_eyerig,
     },
     CommandDef {
+        name: "store.seat_eyerig",
+        kind: Kind::Job,
+        summary: "Seat an eye rig's eye models in the lids of its catalog's base (argv `store seat-eyerig`): fit each model's offset from the helper eyeball so the lid rim's central part stands seat_gap_mm off it, and find the socket and inner lids the lid tests skip; stores a new rig.",
+        limits: "Fields are the argv options with _ for -; the result is the argv command's JSON. Loads the catalog's pack (seconds).",
+        input: api::seat_eyerig_input,
+        output: api::argv_output,
+        run: api::seat_eyerig,
+    },
+    CommandDef {
         name: "base.build",
         kind: Kind::Job,
         summary: "Build a game base from a dense base: decimate to a target vertex count with angle limits, carry shapes, and optional nested levels of detail (argv `build-base`).",
@@ -1121,7 +1130,7 @@ fn store_list(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     let eyerigs: Vec<Value> = match store.root.join("eyerigs").is_dir() {
         true => manifests::<Value>(&store, "eyerigs")?
             .into_iter()
-            .map(|(r, m)| json!({"eyerig": r, "catalog": m["catalog"], "format": m["format"], "usable": m["format"] == gf_core::eyerig::FORMAT, "imported": imported(&store, "eyerigs", &r)}))
+            .map(|(r, m)| json!({"eyerig": r, "catalog": m["catalog"], "format": m["format"], "usable": m["format"] == gf_core::eyerig::FORMAT || m["format"] == gf_core::eyerig::FORMAT_V2, "imported": imported(&store, "eyerigs", &r)}))
             .collect(),
         false => Vec::new(),
     };

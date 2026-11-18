@@ -141,6 +141,42 @@ impl<'a> Skin<'a> {
     pub fn signed(&self, p: Point, reach: f64) -> Option<f64> {
         self.closest(p, reach).map(|h| dot(sub(p, h.point), self.normal(h.triangle)))
     }
+
+    pub fn ray_hit(&self, origin: Point, dir: Point, t0: f64, t1: f64) -> Option<f64> {
+        let a = add(origin, dir.map(|x| x * t0));
+        let b = add(origin, dir.map(|x| x * t1));
+        let lo = [0, 1, 2].map(|k| (a[k].min(b[k]) / self.cell).floor() as i64);
+        let hi = [0, 1, 2].map(|k| (a[k].max(b[k]) / self.cell).floor() as i64);
+        let mut best: Option<f64> = None;
+        let mut seen = std::collections::HashSet::new();
+        for x in lo[0]..=hi[0] {
+            for y in lo[1]..=hi[1] {
+                for z in lo[2]..=hi[2] {
+                    for &t in self.grid.get(&(x, y, z)).into_iter().flatten() {
+                        if !seen.insert(t) {
+                            continue;
+                        }
+                        let [p, q, r] = self.triangles[t as usize].map(|v| self.points[v as usize]);
+                        let (e1, e2) = (sub(q, p), sub(r, p));
+                        let pv = cross(dir, e2);
+                        let det = dot(e1, pv);
+                        if det.abs() < 1e-18 {
+                            continue;
+                        }
+                        let s = sub(origin, p);
+                        let u = dot(s, pv) / det;
+                        let qv = cross(s, e1);
+                        let v = dot(dir, qv) / det;
+                        let hit = dot(e2, qv) / det;
+                        if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && hit >= t0 && hit <= t1 && best.is_none_or(|h| hit < h) {
+                            best = Some(hit);
+                        }
+                    }
+                }
+            }
+        }
+        best
+    }
 }
 
 pub fn rootless(binding: &Binding) -> Binding {
@@ -549,6 +585,153 @@ pub fn rigid_delta(pose: &gf_core::face_rig::JointPose, pivot: Point, p: Point) 
     sub(pose.moved(pivot, p), p)
 }
 
+pub const LID_MOVE_FLOOR_M: f64 = 1e-9;
+pub const LASH_SKIN_REACH_M: f64 = 0.005;
+pub const LASH_SKIN_NEAREST: usize = 16;
+const LASH_SKIN_SOFT_M: f64 = 0.00025;
+pub const LASH_CLEARANCE_SHARE: f64 = 0.5;
+
+pub type SkinWeights = Vec<Vec<(u32, f64)>>;
+
+pub struct LidSkin {
+    pub ids: Vec<u32>,
+    pub points: Vec<Point>,
+    slot: HashMap<u32, usize>,
+}
+
+impl LidSkin {
+    pub fn new(uncleared: &[Point], eyes: &[gf_geom::lids::Eye], reach: f64) -> LidSkin {
+        let mut ids = Vec::new();
+        let mut points = Vec::new();
+        for (d, p) in uncleared.iter().enumerate() {
+            let near = eyes.iter().any(|e| {
+                let o = sub(*p, e.centre);
+                dot(o, o).sqrt() < 1.3 * e.radius + reach
+            });
+            if near && eyes.iter().all(|e| e.rule(Some(d)) != gf_geom::lids::Rule::Skip) {
+                ids.push(d as u32);
+                points.push(*p);
+            }
+        }
+        let slot = ids.iter().enumerate().map(|(s, &d)| (d, s)).collect();
+        LidSkin { ids, points, slot }
+    }
+
+    pub fn moves(&self, start: &[Point], target: Option<&gf_core::catalog::SparseTarget>, end: &[Point]) -> Vec<(u32, Point)> {
+        let mut expected: Vec<Point> = self.ids.iter().map(|&d| start[d as usize]).collect();
+        if let Some(t) = target {
+            for (&i, d) in t.indices.iter().zip(&t.deltas) {
+                if let Some(&s) = self.slot.get(&i) {
+                    expected[s] = [0, 1, 2].map(|k| expected[s][k] + 1.0 * d[k] as f64);
+                }
+            }
+        }
+        self.ids
+            .iter()
+            .zip(&expected)
+            .filter_map(|(&d, e)| {
+                let m = sub(end[d as usize], *e);
+                (dot(m, m) > LID_MOVE_FLOOR_M * LID_MOVE_FLOOR_M).then_some((d, m))
+            })
+            .collect()
+    }
+
+    pub fn weights(&self, points: &[Point], reach: f64) -> SkinWeights {
+        points
+            .iter()
+            .map(|p| {
+                let mut near: Vec<(f64, u32)> = self
+                    .points
+                    .iter()
+                    .zip(&self.ids)
+                    .filter_map(|(q, &d)| {
+                        let o = sub(*q, *p);
+                        let r = dot(o, o).sqrt();
+                        (r < reach).then_some((r, d))
+                    })
+                    .collect();
+                near.sort_by(|a, b| a.0.total_cmp(&b.0));
+                near.truncate(LASH_SKIN_NEAREST);
+                let w: Vec<(u32, f64)> = near.iter().map(|&(r, d)| (d, 1.0 / (r + LASH_SKIN_SOFT_M).powi(2))).collect();
+                let total: f64 = w.iter().map(|x| x.1).sum();
+                w.into_iter().map(|(d, x)| (d, x / total)).collect()
+            })
+            .collect()
+    }
+}
+
+pub fn ride(weights: &[Vec<(u32, f64)>], moves: &[(u32, Point)], scale: f64) -> Vec<Point> {
+    weights
+        .iter()
+        .map(|w| {
+            let mut out = [0.0; 3];
+            for &(d, x) in w {
+                if let Ok(i) = moves.binary_search_by_key(&d, |m| m.0) {
+                    for (k, o) in out.iter_mut().enumerate() {
+                        *o += x * moves[i].1[k] * scale;
+                    }
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct LidFit {
+    pub rode: usize,
+    pub ride_max_mm: f64,
+    pub pushed: usize,
+    pub inside: usize,
+    pub deepest_mm: f64,
+    pub push_max_mm: f64,
+    pub covered_inside: usize,
+    pub covered_deepest_mm: f64,
+    pub covered_near: usize,
+}
+
+const COVER_FROM_M: f64 = 0.00005;
+pub const COVER_REACH_M: f64 = 0.003;
+
+pub fn clear_eyes(points: &mut [Point], eyes: &[gf_geom::lids::Eye], settings: &gf_geom::lids::CollideSettings, skin: Option<&Skin>, fit: &mut LidFit) {
+    for p in points.iter_mut() {
+        let Some(push) = gf_geom::lids::push_ray(eyes, *p, None, settings.front_deg, settings.clearance) else { continue };
+        let centre = eyes[push.eye].centre;
+        let inside = push.distance < push.surface;
+        if skin.and_then(|s| s.ray_hit(centre, push.dir, push.surface - COVER_FROM_M, push.surface + COVER_REACH_M)).is_some() {
+            if inside {
+                fit.covered_inside += 1;
+                fit.covered_deepest_mm = fit.covered_deepest_mm.max((push.surface - push.distance) * 1000.0);
+            } else {
+                fit.covered_near += 1;
+            }
+            continue;
+        }
+        let moved = push.reach - push.distance;
+        fit.pushed += 1;
+        fit.push_max_mm = fit.push_max_mm.max(moved * 1000.0);
+        if inside {
+            fit.inside += 1;
+            fit.deepest_mm = fit.deepest_mm.max((push.surface - push.distance) * 1000.0);
+        }
+        *p = [0, 1, 2].map(|k| centre[k] + push.dir[k] * push.reach);
+    }
+}
+
+pub fn on_lids(rest: &[Point], ride: &[Point], eyes: &[gf_geom::lids::Eye], settings: &gf_geom::lids::CollideSettings, skin: Option<&Skin>) -> (Vec<Point>, LidFit) {
+    let mut fit = LidFit::default();
+    let mut at: Vec<Point> = rest.iter().zip(ride).map(|(p, r)| add(*p, *r)).collect();
+    for r in ride {
+        let m = dot(*r, *r).sqrt();
+        if m > LID_MOVE_FLOOR_M {
+            fit.rode += 1;
+            fit.ride_max_mm = fit.ride_max_mm.max(m * 1000.0);
+        }
+    }
+    clear_eyes(&mut at, eyes, settings, skin, &mut fit);
+    (at, fit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -716,5 +899,85 @@ mod tests {
         let mut d = vec![[0.00001, 0.0, 0.0], [0.0, 0.0001, 0.0]];
         floor(&mut d);
         assert_eq!(d, vec![[0.0; 3], [0.0, 0.0001, 0.0]]);
+    }
+
+    #[test]
+    fn lashes_ride_the_lid_skins_clearing_and_only_what_is_still_inside_the_eye_is_pushed_out() {
+        let mesh = gf_geom::eyeball::EyeballShape::default().mesh().unwrap().placed([0.0; 3], [0.0, -1.0, 0.0]).unwrap();
+        let mut mask = vec![false; 26];
+        mask[25] = true;
+        let eye = gf_geom::lids::eye_from_mesh([0.0; 3], 0.012, [0.0, -1.0, 0.0], &mesh).unwrap().with_interior(Some(std::sync::Arc::new(mask)));
+        let lash_settings = gf_geom::lids::CollideSettings { clearance: 0.0003 * LASH_CLEARANCE_SHARE, front_deg: 90.0, smooth_iterations: 0 };
+        let polar = 40f64.to_radians();
+        let radial = [0.0, -polar.cos(), -polar.sin()];
+        let tangent = [0.0, polar.sin(), -polar.cos()];
+        let surface = eye.surface(radial).unwrap().max(eye.radius);
+        let outside = |p: Point, c: f64| {
+            let r = dot(p, p).sqrt();
+            r >= eye.surface(p.map(|x| x / r)).unwrap().max(eye.radius) + c - 1e-9
+        };
+        let at = |depth: f64, x: f64, t: f64| add(add(radial.map(|k| k * (surface + depth)), [x, 0.0, 0.0]), tangent.map(|k| k * t));
+        let mut uncleared: Vec<Point> = Vec::new();
+        for i in -2..=2 {
+            for j in -2..=2 {
+                uncleared.push(at(-0.001, 0.001 * i as f64, 0.001 * j as f64));
+            }
+        }
+        uncleared.push(at(-0.003, 0.0, 0.0));
+        let shift = radial.map(|k| k * 0.0013);
+        let end: Vec<Point> = uncleared.iter().enumerate().map(|(d, &p)| if d < 25 { add(p, shift) } else { p }).collect();
+        let skin = LidSkin::new(&uncleared, std::slice::from_ref(&eye), LASH_SKIN_REACH_M);
+        assert_eq!(skin.ids, (0..25).collect::<Vec<u32>>(), "the interior lining is not lid skin");
+        let moves = skin.moves(&uncleared, None, &end);
+        assert_eq!(moves.len(), 25);
+
+        let root = at(-0.0008, 0.0, 0.0);
+        let lash = vec![root, add(root, [0.0, -0.001, -0.001]), add(root, [0.0, -0.002, -0.003]), at(-0.0025, 0.0005, 0.0)];
+        let weights = skin.weights(&lash, LASH_SKIN_REACH_M);
+        let rode = ride(&weights, &moves, 1.0);
+        for r in &rode {
+            assert!((0..3).all(|k| (r[k] - shift[k]).abs() < 1e-12), "every lash vertex rides the lid skin's own move, the lining's stillness does not dilute it: {r:?}");
+        }
+        let doubled = ride(&weights, &moves, 2.0);
+        assert!((0..3).all(|k| (doubled[0][k] - 2.0 * shift[k]).abs() < 1e-12), "the ride takes the head scale");
+
+        let (out, fit) = on_lids(&lash, &rode, std::slice::from_ref(&eye), &lash_settings, None);
+        assert!(out.iter().all(|&p| outside(p, lash_settings.clearance)), "{out:?}");
+        for k in 0..3 {
+            let want = add(lash[k], shift);
+            assert!((0..3).all(|a| (out[k][a] - want[a]).abs() < 1e-12), "the card rides whole where the ride clears it: {k}");
+        }
+        assert_eq!((fit.rode, fit.pushed, fit.inside), (4, 1, 1), "only the vertex still inside after the ride is pushed: {fit:?}");
+
+        let (pushed_only, _) = on_lids(&lash, &[[0.0; 3]; 4], std::slice::from_ref(&eye), &lash_settings, None);
+        let edge = |p: &[Point]| dot(sub(p[1], p[0]), sub(p[1], p[0])).sqrt();
+        assert!((edge(&pushed_only) - edge(&lash)).abs() > 1e-4, "without the ride the push bends the card at its root");
+        let (none, fit) = on_lids(&lash, &rode, &[], &lash_settings, None);
+        assert_eq!((none[0], fit.pushed), (add(lash[0], rode[0]), 0));
+
+        let deep = add(lash[3], rode[3]);
+        let dir = deep.map(|x| x / dot(deep, deep).sqrt());
+        let s3 = eye.surface(dir).unwrap().max(eye.radius);
+        let u = cross(dir, [1.0, 0.0, 0.0]);
+        let u = u.map(|x| x / dot(u, u).sqrt());
+        let v = cross(dir, u);
+        let centre = dir.map(|x| x * (s3 + 0.0001));
+        let corner = |a: f64, b: f64| add(centre, add(u.map(|x| x * a), v.map(|x| x * b)));
+        let lid_points = vec![corner(-0.003, -0.003), corner(0.003, -0.003), corner(0.003, 0.003), corner(-0.003, 0.003)];
+        let lid_triangles = vec![[0, 1, 2], [0, 2, 3]];
+        let closed = Skin::new(&lid_points, &lid_triangles);
+        let (under, fit) = on_lids(&lash, &rode, std::slice::from_ref(&eye), &lash_settings, Some(&closed));
+        assert_eq!(under[3], deep, "a vertex a lid covers stays hidden where it is instead of being drawn up against the lid's skin");
+        assert_eq!((fit.covered_inside, fit.inside, fit.pushed), (1, 0, 0));
+        let skimming = [dir.map(|x| x * (s3 + 0.00002))];
+        let (kept, fit) = on_lids(&skimming, &[[0.0; 3]], std::slice::from_ref(&eye), &lash_settings, Some(&closed));
+        assert_eq!((kept[0], fit.covered_near, fit.pushed), (skimming[0], 1, 0), "a vertex already out of the eye and under the lid is left there");
+        let (open, _) = on_lids(&skimming, &[[0.0; 3]], std::slice::from_ref(&eye), &lash_settings, None);
+        assert!((dot(open[0], open[0]).sqrt() - (s3 + lash_settings.clearance)).abs() < 1e-9, "with no lid over it, it goes to the clearance");
+
+        let target = gf_core::catalog::SparseTarget { indices: vec![3, 25], deltas: vec![[0.001, 0.0, 0.0], [1.0, 1.0, 1.0]] };
+        let mut shaped = uncleared.clone();
+        shaped[3][0] += 1.0 * 0.001f32 as f64;
+        assert!(skin.moves(&uncleared, Some(&target), &shaped).is_empty(), "a target alone is not a lid move");
     }
 }

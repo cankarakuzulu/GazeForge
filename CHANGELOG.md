@@ -51,7 +51,30 @@ open, with its last measurement, rather than left out.
   250 to 32, a strand pair 14,544 and 12,528 at LOD0. A spec without face parts exports the same glb bytes as before.
   Open: the child's lower teeth still reach into the tissue; the eyelash cards dip up to 6 mm under the closed lid at
   full blink; the joint-driven face animations were not measured on the parts (their weights are the head's own).
-
+- **Eyes seated in the lids, and lids kept off the eyeballs whichever way the skin faces.** A new eye rig format
+  (`gazeforge.eyerig/3`) carries a per-side seat, the eye model's offset from MakeHuman's helper eyeball fitted on the
+  base so the central lid rim, seen from the front, stands 0.6 mm off a 12 mm eye (the helper sits 3.6 to 5.5 mm too
+  deep for the base we ship, so eyes on it looked sunk and half closed), and the eye's interior: the socket and inner
+  lids, flooded from the back of the socket, stored as dense indices. `store import-eyerig` seats a new rig;
+  `store seat-eyerig` (and the *Seat the eyes in the lids* task) seats an existing one, fitted or with a given seat.
+  With a seated rig the model eyes sit in their seat wherever they are built (`"seat": false` in a spec's `eyeballs`
+  puts them back), and the settle, `rig.face` and every state of `export-glb` push the outer skin out of the eyes to
+  `eyeballs.lid_clearance_mm` (0.3) first. Every lid test (the dense collide, the export's check and `--lids auto`,
+  the placements' eyelid lift and the penetration report) skips the interior and tests everything else in front of an
+  eye whatever way it faces; before, only skin facing away from the eye was tested, so the walls of an upper-lid fold
+  escaped, and an aged character showed the eyeball's white above her lid while `--lids auto` reported a pass.
+  Both clients show *Seat in the lids* and *Lid clearance* in the Eyes panel for a seated rig, with undo;
+  `collide-lids` takes `--store` and `--rig`; `eyes.generate` seats its eyes (`seat`). Rigs of format 2 are still
+  read and behave as before (no seat, the old rule), and a spec that keeps the defaults writes neither new field.
+  Measured on four characters exported on the rebuilt base with a seated rig and `--lids auto`, by checks that do not
+  share the lid code (their own socket mask, the glb read back): no outer skin inside an eye, in the dense shape or in
+  the game mesh's finest level; the central lid rim 0.48 to 1.32 mm off the eyes (median per eye; one of them sat
+  8.5 and 8.8 mm deep on the old rig); the eyeball seen through the skin in any of the 52 morph states from five
+  directions at most 0.14 mm² (an earlier export of the aged character showed up to 53 mm², and 57 mm² of eyeball
+  through a closed lid); closed lids leave at most 0.17 mm². Clearing all 52 states costs 5 to 10 s, and the
+  `--lids auto` search now starts above the lid clearance: the aged character's export took 265 to 411 s (on a machine
+  shared with other jobs) against the 735 s measured before, and 211 s without `--lids`. A spec on a format 2 rig
+  exports the same glb bytes as before.
 - **A textured body.** With a skin in the spec, `export-glb` gives every body level of detail and the genitals a
   `body_skin` material (albedo, normal, ORM) on the body's own UVs, painted from the same look as the head with body
   regions of its own (palms and soles lighter; knuckles, elbows and knees darker and redder). Its colour is fitted to
