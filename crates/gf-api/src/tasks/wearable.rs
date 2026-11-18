@@ -627,7 +627,7 @@ pub fn import(opts: &Options) -> Result<Value, String> {
               "meaning": "each MakeHuman clothes binding with its mesh and material maps, content-addressed in the store; wear one with body.wearables: [{\"asset\": REF, \"hide_body\": true}] in a character spec"}))
 }
 
-pub const FIT_KEYS: &[&str] = &["store", "spec", "macro", "mhclo", "out", "hide", "push"];
+pub const FIT_KEYS: &[&str] = &["store", "spec", "macro", "mhclo", "out", "hide", "push", "inflate"];
 const INSIDE_TOLERANCE_M: f64 = 0.001;
 const COVER_REACH_M: f64 = 0.15;
 const COVER_BEHIND_M: f64 = 0.005;
@@ -830,6 +830,127 @@ pub fn keep_outside(garment: &mut [Point], kept: &[u32], triangles: &[[u32; 3]],
     }
     report["lifted"] = json!(lifted);
     report
+}
+
+pub const INFLATE_REACH_M: f64 = 0.3;
+pub const INFLATE_RADIUS_MIN_M: f64 = 0.015;
+pub const INFLATE_RADIUS_PER_M: f64 = 2.0;
+const INFLATE_FLOOR: f64 = 0.5;
+
+pub fn inflate_offsets(garment: &[Point], triangles: &[[u32; 3]], surface: &Surface, amount: f64) -> (Vec<Point>, usize, f64) {
+    let own = vertex_normals(garment, triangles);
+    let mut from_skin = 0usize;
+    let raw: Vec<Point> = garment
+        .iter()
+        .zip(&own)
+        .map(|(p, o)| match surface.nearest(*p, INFLATE_REACH_M) {
+            Some(j) => {
+                from_skin += 1;
+                surface.normals[j]
+            }
+            None => *o,
+        })
+        .collect();
+    let radius = (INFLATE_RADIUS_PER_M * amount.abs()).max(INFLATE_RADIUS_MIN_M);
+    let mut voxels: std::collections::BTreeMap<(i64, i64, i64), (Point, Point, f64)> = std::collections::BTreeMap::new();
+    for (p, d) in garment.iter().zip(&raw) {
+        let e = voxels.entry(key(*p, radius / 3.0)).or_insert(([0.0; 3], [0.0; 3], 0.0));
+        for k in 0..3 {
+            e.0[k] += p[k];
+            e.1[k] += d[k];
+        }
+        e.2 += 1.0;
+    }
+    let samples: Vec<(Point, Point, f64)> = voxels.into_values().map(|(s, d, c)| (s.map(|x| x / c), d, c)).collect();
+    let mut grid: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
+    for (i, s) in samples.iter().enumerate() {
+        grid.entry(key(s.0, radius)).or_default().push(i);
+    }
+    let r2 = radius * radius;
+    let offsets = garment
+        .iter()
+        .map(|&p| {
+            let c = key(p, radius);
+            let (mut sum, mut weight) = ([0.0f64; 3], 0.0f64);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        for &i in grid.get(&(c.0 + dx, c.1 + dy, c.2 + dz)).into_iter().flatten() {
+                            let (q, d, n) = samples[i];
+                            let e = dot(sub(p, q), sub(p, q));
+                            if e >= r2 {
+                                continue;
+                            }
+                            let w = (1.0 - e / r2).powi(2);
+                            for k in 0..3 {
+                                sum[k] += w * d[k];
+                            }
+                            weight += w * n;
+                        }
+                    }
+                }
+            }
+            let mean = sum.map(|x| x / weight.max(1e-30));
+            let len = dot(mean, mean).sqrt();
+            mean.map(|x| amount * x / len.max(INFLATE_FLOOR))
+        })
+        .collect();
+    (offsets, from_skin, radius)
+}
+
+pub fn flipped_faces(before: &[Point], after: &[Point], triangles: &[[u32; 3]]) -> usize {
+    let normal = |p: &[Point], t: &[u32; 3]| cross(sub(p[t[1] as usize], p[t[0] as usize]), sub(p[t[2] as usize], p[t[0] as usize]));
+    triangles
+        .iter()
+        .filter(|t| {
+            let (a, b) = (normal(before, t), normal(after, t));
+            dot(a, a) > 1e-24 && dot(a, b) < 0.0
+        })
+        .count()
+}
+
+pub fn inflate(garment: &mut [Point], triangles: &[[u32; 3]], surface: &Surface, amount: f64) -> (Vec<Point>, Value) {
+    let (offsets, from_skin, radius) = inflate_offsets(garment, triangles, surface, amount);
+    let before = garment.to_vec();
+    let away = |p: Point| surface.nearest(p, INFLATE_REACH_M).map(|j| surface.signed(p, j));
+    let start: Vec<Option<f64>> = before.iter().map(|&p| away(p)).collect();
+    for (p, o) in garment.iter_mut().zip(&offsets) {
+        for k in 0..3 {
+            p[k] += o[k];
+        }
+    }
+    let mut grown: Vec<f64> = garment.iter().zip(&start).filter_map(|(&p, s)| Some((away(p)? - (*s)?) * 1000.0)).collect();
+    grown.sort_by(f64::total_cmp);
+    let at = |q: f64| grown.get(((grown.len().max(1) - 1) as f64 * q).round() as usize).copied();
+    let moved: Vec<f64> = offsets.iter().map(|o| dot(*o, *o).sqrt() * 1000.0).collect();
+    let report = json!({"mm": amount * 1000.0, "radius_mm": radius * 1000.0, "vertices": garment.len(), "directions_from_skin": from_skin,
+                        "moved_mm": {"min": moved.iter().copied().reduce(f64::min), "max": moved.iter().copied().reduce(f64::max)},
+                        "skin_distance_change_mm": {"p05": at(0.05), "median": at(0.5), "p95": at(0.95), "mean": (!grown.is_empty()).then(|| grown.iter().sum::<f64>() / grown.len() as f64)},
+                        "flipped_faces": flipped_faces(&before, garment, triangles),
+                        "meaning": "every vertex moved by mm (positive away from the body, negative toward it) along the skin's outward normal at its nearest skin vertex (the item's own outward normal past 30 cm), averaged over the item's vertices within radius_mm (twice the amount, at least 15 mm) so the move varies smoothly in space: both sides of a brim, a strap or a fold move together and keep their thickness; skin_distance_change_mm is how far each vertex's distance from the skin changed (before any push-out or layering), flipped_faces the triangles whose facing the move reversed"});
+    (offsets, report)
+}
+
+pub fn inflate_worn(garment: &mut [Point], triangles: &[[u32; 3]], surface: &Surface, inflate_mm: f64, part: Option<super::face::Part>) -> (Vec<Point>, Value) {
+    if inflate_mm == 0.0 {
+        return (Vec::new(), Value::Null);
+    }
+    if part.is_some_and(super::face::Part::mouth) {
+        return (Vec::new(), json!({"mm": inflate_mm, "applied": false, "reason": "teeth and the tongue sit inside the mouth, placed by the head fit; away from the skin there points into the mouth"}));
+    }
+    inflate(garment, triangles, surface, inflate_mm / 1000.0)
+}
+
+pub fn add_offsets(positions: &mut [Point], offsets: &[Point], kept: Option<&[u32]>) {
+    if offsets.is_empty() {
+        return;
+    }
+    for (i, p) in positions.iter_mut().enumerate() {
+        let o = offsets[kept.map_or(i, |k| k[i] as usize)];
+        for k in 0..3 {
+            p[k] += o[k];
+        }
+    }
 }
 
 fn push_out_to(garment: &mut [Point], triangles: &[[u32; 3]], surface: &Surface, target: &[Option<f64>], skip_inner: bool) -> Value {
@@ -1519,7 +1640,9 @@ pub fn fit(opts: &Options) -> Result<Value, String> {
     let head_skin = super::face::Skin::new(&head, &base.triangles);
     let mut head_faces: Option<Vec<[u32; 3]>> = None;
     let mut head_fit: Option<crate::body::HeadFit> = None;
-    for file in need(opts, "mhclo")?.split(',') {
+    let files: Vec<&str> = need(opts, "mhclo")?.split(',').collect();
+    let inflates = fit_inflates(opts.get("inflate").map(String::as_str), files.len())?;
+    for (file, inflate_mm) in files.into_iter().zip(inflates) {
         let path = Path::new(file);
         let text = std::fs::read_to_string(path).map_err(|e| format!("{file}: {e}"))?;
         let mut binding = Binding::parse(&text).map_err(|e| format!("{file}: {e}"))?;
@@ -1550,6 +1673,8 @@ pub fn fit(opts: &Options) -> Result<Value, String> {
             }
             _ => {}
         }
+        let out_tris = wound_out(&triangles_of(&faces), faces_out(&positions, &triangles_of(&faces), &surf));
+        let (_, inflated) = inflate_worn(&mut positions, &out_tris, &surf, inflate_mm, part);
         let pushed = (push && part.is_none()).then(|| push_out(&mut positions, &triangles_of(&faces), &surf, CLEARANCE_M));
         let mut depths = Vec::new();
         let mut deepest = (0.0, [0.0; 3]);
@@ -1587,7 +1712,7 @@ pub fn fit(opts: &Options) -> Result<Value, String> {
             }
         }
         offset += positions.len();
-        rows.push(json!({"name": name, "file": file, "vertices": positions.len(), "faces": faces.len(), "hides_base_vertices": binding.hidden.len(), "pushed": pushed, "face_part": part.map(super::face::Part::name), "face": face_row,
+        rows.push(json!({"name": name, "file": file, "vertices": positions.len(), "faces": faces.len(), "hides_base_vertices": binding.hidden.len(), "pushed": pushed, "inflated": inflated, "face_part": part.map(super::face::Part::name), "face": face_row,
                          "inside_body": {"vertices": depths.len(), "facing_out": facing_out, "share": depths.len() as f64 / positions.len() as f64,
                                          "max_mm": depths.last().copied().unwrap_or(0.0), "p95_mm": depths.get((depths.len() as f64 * 0.95) as usize).copied().unwrap_or(0.0),
                                          "deepest_world": deepest.1}}));
@@ -1623,6 +1748,20 @@ pub fn fit(opts: &Options) -> Result<Value, String> {
                        "hide_meaning": "a body triangle is left out when all three corners are covered: every cage vertex a corner is refined from is in some garment's hidden list"},
               "garments": rows, "frame": "world: metres, z up, the character's root similarity applied",
               "inside_meaning": format!("garment vertices more than {} mm on the inner side of the nearest vertex of the stitched LOD0 character (head and body), along that vertex's normal", INSIDE_TOLERANCE_M * 1000.0)}))
+}
+
+fn fit_inflates(given: Option<&str>, files: usize) -> Result<Vec<f64>, String> {
+    let Some(text) = given else { return Ok(vec![0.0; files]) };
+    let (lo, hi) = (gf_core::body_shape::INFLATE_MIN_MM, gf_core::body_shape::INFLATE_MAX_MM);
+    let values: Vec<f64> = text
+        .split(',')
+        .map(|v| v.trim().parse::<f64>().ok().filter(|x| x.is_finite() && (lo..=hi).contains(x)).ok_or_else(|| format!("--inflate {v:?} is not millimetres from {lo} to {hi}")))
+        .collect::<Result<_, _>>()?;
+    match values.len() {
+        1 => Ok(vec![values[0]; files]),
+        n if n == files => Ok(values),
+        n => Err(format!("--inflate gives {n} values for {files} --mhclo files: give one for all or one per file")),
+    }
 }
 
 fn pack_unit(manifest: &Value) -> f64 {
@@ -2171,5 +2310,162 @@ mod tests {
         assert!((0..3).all(|k| (p[k] - q[k]).abs() < 1e-12));
         assert!((segment_distance([1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [2.0, 0.0, 0.0]) - 1.0).abs() < 1e-12);
         assert!((segment_distance([3.0, 0.0, 0.0], [0.0, 0.0, 0.0], [2.0, 0.0, 0.0]) - 1.0).abs() < 1e-12, "past the tail: to the end point");
+    }
+
+    const HEAD: Point = [0.0, 0.0, 1.6];
+    const AROUND: usize = 72;
+
+    fn lathe(profile: &[(f64, f64)], closed: bool) -> (Vec<Point>, Vec<[u32; 3]>) {
+        let mut points = Vec::new();
+        for k in 0..AROUND {
+            let a = std::f64::consts::TAU * k as f64 / AROUND as f64;
+            for &(r, z) in profile {
+                points.push([HEAD[0] + r * a.cos(), HEAD[1] + r * a.sin(), HEAD[2] + z]);
+            }
+        }
+        let m = profile.len();
+        let at = |k: usize, i: usize| ((k % AROUND) * m + i) as u32;
+        let mut tris = Vec::new();
+        for k in 0..AROUND {
+            for i in 0..if closed { m } else { m - 1 } {
+                let j = (i + 1) % m;
+                tris.push([at(k, i), at(k + 1, i), at(k + 1, j)]);
+                tris.push([at(k, i), at(k + 1, j), at(k, j)]);
+            }
+        }
+        (points, tris)
+    }
+
+    fn outward(points: &[Point], tris: &mut [[u32; 3]], inside: impl Fn(Point) -> Point) {
+        for t in tris.iter_mut() {
+            let [a, b, c] = t.map(|v| points[v as usize]);
+            let centre = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0, (a[2] + b[2] + c[2]) / 3.0];
+            if dot(cross(sub(b, a), sub(c, a)), sub(centre, inside(centre))) < 0.0 {
+                t.swap(1, 2);
+            }
+        }
+    }
+
+    fn ball(r: f64, from: f64, to: f64, steps: usize) -> (Vec<Point>, Vec<[u32; 3]>) {
+        let profile: Vec<(f64, f64)> = (0..=steps).map(|i| from + (to - from) * i as f64 / steps as f64).map(|phi| (r * phi.sin(), r * phi.cos())).collect();
+        let (points, mut tris) = lathe(&profile, false);
+        outward(&points, &mut tris, |_| HEAD);
+        (points, tris)
+    }
+
+    fn ring(r_in: f64, r_out: f64, z: f64, height: f64, steps: usize) -> (Vec<Point>, Vec<[u32; 3]>) {
+        let r = |i: usize| r_in + (r_out - r_in) * i as f64 / steps as f64;
+        let profile: Vec<(f64, f64)> = (0..=steps).map(|i| (r(i), z + height / 2.0)).chain((0..=steps).rev().map(|i| (r(i), z - height / 2.0))).collect();
+        let (points, mut tris) = lathe(&profile, true);
+        let mid = (r_in + r_out) / 2.0;
+        outward(&points, &mut tris, |p| {
+            let a = (p[1] - HEAD[1]).atan2(p[0] - HEAD[0]);
+            [HEAD[0] + mid * a.cos(), HEAD[1] + mid * a.sin(), HEAD[2] + z]
+        });
+        (points, tris)
+    }
+
+    fn joined(parts: &[(Vec<Point>, Vec<[u32; 3]>)]) -> (Vec<Point>, Vec<[u32; 3]>) {
+        let (mut points, mut tris) = (Vec::new(), Vec::new());
+        for (p, t) in parts {
+            let offset = points.len() as u32;
+            points.extend_from_slice(p);
+            tris.extend(t.iter().map(|x| x.map(|v| v + offset)));
+        }
+        (points, tris)
+    }
+
+    fn head() -> Surface {
+        let (points, tris) = ball(0.09, 0.03, std::f64::consts::PI - 0.03, 48);
+        Surface::new(points, &tris)
+    }
+
+    fn skin_distance(surface: &Surface, p: Point) -> f64 {
+        surface.signed(p, surface.nearest(p, 0.3).unwrap())
+    }
+
+    const BRIM_STEPS: usize = 8;
+
+    fn hat() -> ((Vec<Point>, Vec<[u32; 3]>), usize) {
+        let crown = ball(0.1, 0.03, std::f64::consts::FRAC_PI_2, 24);
+        let n = crown.0.len();
+        (joined(&[crown, ring(0.1, 0.15, 0.0, 0.003, BRIM_STEPS)]), n)
+    }
+
+    fn layer_gaps(points: &[Point], first: usize, steps: usize) -> Vec<f64> {
+        let m = 2 * (steps + 1);
+        (0..AROUND).flat_map(|k| (0..=steps).map(move |i| (first + k * m + i, first + k * m + m - 1 - i))).map(|(top, bottom)| points[top][2] - points[bottom][2]).collect()
+    }
+
+    #[test]
+    fn inflate_moves_a_hat_away_from_the_head_by_the_amount_and_a_negative_amount_pulls_it_in() {
+        let skin = head();
+        let ((hat, tris), crown) = hat();
+        for amount in [0.012, -0.008, 0.03] {
+            let mut moved = hat.clone();
+            let (offsets, report) = inflate(&mut moved, &tris, &skin, amount);
+            assert_eq!(offsets.len(), hat.len());
+            let change: Vec<f64> = (0..crown).map(|v| skin_distance(&skin, moved[v]) - skin_distance(&skin, hat[v])).collect();
+            let worst = change.iter().map(|d| (d - amount).abs()).fold(0.0, f64::max);
+            assert!(worst < 0.1 * amount.abs(), "{amount}: every crown vertex's distance from the head changes by the amount within 10 %, worst off by {worst}");
+            let mut sorted = change.clone();
+            sorted.sort_by(f64::total_cmp);
+            assert!((sorted[sorted.len() / 2] - amount).abs() < 0.02 * amount.abs(), "{amount}: median change {}", sorted[sorted.len() / 2]);
+            assert_eq!(report["flipped_faces"], 0, "{amount}: {report}");
+            assert_eq!(report["directions_from_skin"], hat.len());
+        }
+        let mut bare = hat.clone();
+        let (none, nothing) = inflate_worn(&mut bare, &tris, &skin, 0.0, None);
+        assert!(none.is_empty() && nothing.is_null() && bare == hat, "no inflate leaves the item as bound and reports nothing");
+        let (none, report) = inflate_worn(&mut bare, &tris, &skin, 5.0, Some(super::super::face::Part::Teeth));
+        assert!(none.is_empty() && bare == hat && report["applied"] == false, "teeth take no inflate: {report}");
+        let (some, report) = inflate_worn(&mut bare, &tris, &skin, 5.0, Some(super::super::face::Part::Brows));
+        assert!(!some.is_empty() && bare != hat && report["mm"].as_f64().is_some_and(|mm| (mm - 5.0).abs() < 1e-9), "an eyebrow lifts off the skin like any item: {report}");
+    }
+
+    #[test]
+    fn a_brim_and_a_strap_keep_their_thickness_and_no_face_flips_where_moving_along_their_own_normals_inverts_them() {
+        let skin = head();
+        let ((hat, hat_tris), crown) = hat();
+        let (strap, strap_tris) = ring(0.081, 0.083, -0.05, 0.01, 2);
+        for amount in [gf_core::body_shape::INFLATE_MIN_MM, -8.0, 12.0, gf_core::body_shape::INFLATE_MAX_MM].map(|mm| mm / 1000.0) {
+            for (item, tris, first, steps, along) in [(&hat, &hat_tris, crown, BRIM_STEPS, "brim"), (&strap, &strap_tris, 0, 2, "strap")] {
+                let mut moved = item.clone();
+                let (_, report) = inflate(&mut moved, tris, &skin, amount);
+                assert_eq!(report["flipped_faces"], 0, "{along} {amount}: {report}");
+                assert_eq!(flipped_faces(item, &moved, tris), 0);
+                let (before, after) = (layer_gaps(item, first, steps), layer_gaps(&moved, first, steps));
+                if along == "brim" {
+                    let worst = before.iter().zip(&after).map(|(b, a)| (a - b).abs()).fold(0.0, f64::max);
+                    assert!(worst < 0.01 * amount.abs(), "{along} {amount}: the brim's 3 mm thickness changed by up to {worst}, 1 % of the move or more");
+                }
+                let inner_outer = |p: &[Point]| (0..AROUND).map(|k| {
+                    let m = 2 * (steps + 1);
+                    let (i, o) = (p[first + k * m], p[first + k * m + steps]);
+                    ((o[0] - HEAD[0]).hypot(o[1] - HEAD[1])) - ((i[0] - HEAD[0]).hypot(i[1] - HEAD[1]))
+                }).fold(f64::INFINITY, f64::min);
+                assert!(inner_outer(&moved) > 0.0, "{along} {amount}: its outer side stays outside its inner side ({} m)", inner_outer(&moved));
+                if along == "strap" {
+                    assert!((inner_outer(&moved) - inner_outer(item)).abs() < 0.01 * amount.abs(), "{along} {amount}: the strap's 2 mm thickness became {}", inner_outer(&moved));
+                }
+                assert!(after.iter().all(|g| *g > 0.0), "{along} {amount}: its top stays above its bottom");
+            }
+        }
+        let own_normal = |item: &[Point], tris: &[[u32; 3]], amount: f64| -> Vec<Point> {
+            item.iter().zip(vertex_normals(item, tris)).map(|(p, n)| [p[0] + amount * n[0], p[1] + amount * n[1], p[2] + amount * n[2]]).collect()
+        };
+        assert!(flipped_faces(&hat, &own_normal(&hat, &hat_tris, -0.008), &hat_tris) > 0, "the instrument sees a brim moved along its own normals turn inside out");
+        assert!(flipped_faces(&strap, &own_normal(&strap, &strap_tris, -0.008), &strap_tris) > 0, "and a strap");
+        assert!(layer_gaps(&own_normal(&hat, &hat_tris, -0.008), crown, BRIM_STEPS).iter().any(|g| *g < 0.0), "its top goes below its bottom");
+    }
+
+    #[test]
+    fn fit_takes_one_inflate_for_all_files_or_one_each() {
+        assert_eq!(fit_inflates(None, 2).unwrap(), vec![0.0, 0.0]);
+        assert_eq!(fit_inflates(Some("12"), 3).unwrap(), vec![12.0; 3]);
+        assert_eq!(fit_inflates(Some("12, -4"), 2).unwrap(), vec![12.0, -4.0]);
+        assert!(fit_inflates(Some("12,4"), 3).is_err());
+        assert!(fit_inflates(Some("41"), 1).is_err());
+        assert!(fit_inflates(Some("wide"), 1).is_err());
     }
 }

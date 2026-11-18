@@ -669,6 +669,29 @@ head gets the hair's colour painted where it covers the scalp: `scalp_cap`), and
 browser) wears, hides, takes off, orders and sets the openings, coarse detail, far-level paint and physics of each item,
 with undo; the stitch preview draws them with their textures in the lit modes (hair cards cut out by their alpha).
 
+**Inflate: an item larger or smaller than the body it fits.** A binding makes an item follow its body exactly, so a
+wider head makes a helmet exactly that much wider and no more. `inflate_mm` on a worn item (-20 to 40, default 0) moves
+it away from the body (negative: toward it) before the push-out and the layering:
+
+```json
+"body": {"wearables": [{"asset": "sha256:...", "inflate_mm": 12}]}
+```
+
+- Each vertex moves along the skin's outward normal at its nearest skin vertex, averaged over the item's vertices
+  within twice the amount (at least 15 mm), so the move varies smoothly in space: the two sides of a brim, a strap or a
+  fold move together and keep their thickness, and a closed shell such as a helmet moves out as a whole. Moving each
+  vertex along the item's own normal instead would thicken a brim by twice the amount and turn it inside out at a
+  negative amount (the unit test counts the faces it flips).
+- It composes with the rest of the fitting: an opaque item pulled into the body is pushed back out of it like any
+  other, and the layering still pushes the items over it out over it. Eyebrows and eyelashes lift off the skin (or
+  sink into it) on every level of detail and in every face shape; teeth and the tongue take none. Cloth pins,
+  spring-bone roots, strand roots and the far-level scalp paint are found as if the item were not inflated.
+- `export-glb` reports each inflated item's move (`body.wearables.items[].inflated`: the amount, the smoothing radius,
+  how far each vertex's distance from the skin changed and the faces the move flipped). The stitch preview and
+  `wearable fit --inflate MM[,MM...]` apply it the same way, and both clients' worn-item rows have an Inflate (mm) box,
+  with undo. A spec without `inflate_mm` exports the same bytes as before.
+- MEASURED_PLACEHOLDER
+
 **Face parts: eyebrows, eyelashes, teeth and a tongue.** Four wearable categories (`eyebrows`, `eyelashes`, `teeth`,
 `tongue`) are worn as parts of the face rather than as clothes. MakeHuman's CC0 system assets carry all four (12 card
 eyebrows, 4 card eyelash sets, `teeth_base` and `tongue01`), and community packs add strand-built ones (for example

@@ -760,6 +760,27 @@ impl World {
         }))
     }
 
+    pub fn body_wear_inflate(&mut self, asset: &str, mm: f64) -> Result<bool, String> {
+        let (lo, hi) = (gf_core::body_shape::INFLATE_MIN_MM, gf_core::body_shape::INFLATE_MAX_MM);
+        if !(mm.is_finite() && (lo..=hi).contains(&mm)) {
+            return Err(format!("inflate {mm} mm is not from {lo} to {hi} mm"));
+        }
+        let mm = (mm * 10.0).round() / 10.0;
+        Ok(self.body_edit(|b| {
+            for w in b.get_mut("wearables").and_then(Value::as_array_mut).into_iter().flatten() {
+                if w["asset"] == asset
+                    && let Some(o) = w.as_object_mut()
+                {
+                    if mm == 0.0 {
+                        o.remove("inflate_mm");
+                    } else {
+                        o.insert("inflate_mm".into(), json!(mm));
+                    }
+                }
+            }
+        }))
+    }
+
     pub fn body_wear_cap(&mut self, asset: &str, on: bool) -> bool {
         self.body_edit(|b| {
             for w in b.get_mut("wearables").and_then(Value::as_array_mut).into_iter().flatten() {
@@ -988,6 +1009,8 @@ impl crate::studio::Studio<'_> {
             let mut opening_commit: Option<(String, f64)> = None;
             let coarse_of = |asset: &str| body["wearables"].as_array().into_iter().flatten().find(|w| w["asset"] == asset).and_then(|w| w["coarse_power"].as_f64());
             let mut coarse_commit: Option<(String, Option<f64>)> = None;
+            let inflate_of = |asset: &str| body["wearables"].as_array().into_iter().flatten().find(|w| w["asset"] == asset).and_then(|w| w["inflate_mm"].as_f64()).unwrap_or(0.0);
+            let mut inflate_commit: Option<(String, f64)> = None;
             let cap_of = |asset: &str| body["wearables"].as_array().into_iter().flatten().find(|w| w["asset"] == asset).and_then(|w| w["scalp_cap"].as_bool()).unwrap_or(true);
             let mut cap_commit: Option<(String, bool)> = None;
             let strands_of = |asset: &str| body["wearables"].as_array().into_iter().flatten().find(|w| w["asset"] == asset).and_then(|w| w["strands"].as_bool()).unwrap_or(false);
@@ -1044,6 +1067,21 @@ impl crate::studio::Studio<'_> {
                         let mut strands = strands_of(asset);
                         if ui.checkbox(&mut strands, tr("body.wear_strands")).on_hover_text(tr("body.wear_strands_tip")).changed() {
                             strands_commit = Some((asset.clone(), strands));
+                        }
+                    }
+                    let mouth = ui_state.store_wear.iter().find(|w| w.reference == *asset).and_then(|w| w.face_part.as_deref()).is_some_and(|p| p == "teeth" || p == "tongue");
+                    if !mouth {
+                        let key = format!("i:{asset}");
+                        let mut mm = ui_state.live.get(&key).copied().unwrap_or(inflate_of(asset));
+                        ui.label(tr("body.wear_inflate")).on_hover_text(tr("body.wear_inflate_tip"));
+                        let r = ui
+                            .add(egui::DragValue::new(&mut mm).range(gf_core::body_shape::INFLATE_MIN_MM..=gf_core::body_shape::INFLATE_MAX_MM).speed(0.1).max_decimals(1))
+                            .on_hover_text(tr("body.wear_inflate_tip"));
+                        if r.changed() {
+                            ui_state.live.insert(key.clone(), mm);
+                        }
+                        if (r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged() && !r.has_focus())) && ui_state.live.remove(&key).is_some() {
+                            inflate_commit = Some((asset.clone(), mm));
                         }
                     }
                     if ui.small_button(tr("body.wear_remove")).clicked() {
@@ -1561,6 +1599,11 @@ impl crate::studio::Studio<'_> {
             }
             if let Some((asset, power)) = coarse_commit
                 && let Err(e) = self.world.body_wear_coarse(&asset, power)
+            {
+                self.world.body_ui.edit_error = Some(e);
+            }
+            if let Some((asset, mm)) = inflate_commit
+                && let Err(e) = self.world.body_wear_inflate(&asset, mm)
             {
                 self.world.body_ui.edit_error = Some(e);
             }

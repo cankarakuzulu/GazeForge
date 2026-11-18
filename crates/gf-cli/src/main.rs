@@ -47,7 +47,7 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
   macro weights --macro MACRO_JSON --sliders JSON|@FILE [--targets TARGETS_ROOT] [--mode gf|mpfb] [--floor 0.01|none]
   macro labels --macro MACRO_JSON --slider NAME --values VALUES.npy --out TABLE.npy [--mode gf|mpfb]
   wearable check --base BASE_OBJ --mhclo A.mhclo,B.mhclo [--macro MACRO_JSON --targets TARGETS_ROOT --sliders JSON|@FILE]
-  wearable fit --store DIR --spec FILE [--macro MACRO_JSON] --mhclo A.mhclo,B.mhclo --out LOOKDEV.obj [--hide on|off]
+  wearable fit --store DIR --spec FILE [--macro MACRO_JSON] --mhclo A.mhclo,B.mhclo --out LOOKDEV.obj [--hide on|off] [--push on|off] [--inflate MM[,MM...]]
   wearable import --store DIR --mhclo A.mhclo,B.mhclo
   wearable attach --store DIR --spec FILE [--macro MACRO_JSON] --obj SOLID.obj --bone NAME [--rig game_engine] [--scale none|bone] [--name N] [--diffuse PNG] [--frame world|canonical]
   wearable bind --store DIR --spec FILE [--macro MACRO_JSON] --obj GARMENT.obj --base BASE_OBJ [--name N] [--diffuse PNG] [--frame world|canonical] [--double-sided on|off]

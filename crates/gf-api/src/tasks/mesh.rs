@@ -278,6 +278,10 @@ pub enum Ladder {
     Decimate,
 }
 
+fn inflated_m(row: &Value) -> f64 {
+    if row["inflated"]["applied"] == false { 0.0 } else { row["inflate_mm"].as_f64().unwrap_or(0.0) / 1000.0 }
+}
+
 fn wearable_ladder(item: &gf_io::wearable_store::Wearable, garment: &[Point], body_counts: &[usize], power: f64, mode: Ladder) -> Vec<GarmentLevel> {
     let (triangles, uvs) = garment_triangles(item, garment);
     let textured = item.faces.iter().all(|f| f.iter().all(|c| c.1.is_some())) && !item.uvs.is_empty();
@@ -1926,6 +1930,9 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
             let mut row = json!({"asset": w.asset, "name": item.manifest.name, "hide_body": w.hide_body, "physics": w.physics, "layer": w.layer, "opening_m": w.opening_m, "coarse_power": coarse_power, "scalp_cap": scalp_cap, "strands": w.strands, "hair": if w.hair == "hide" { "hide" } else { "tuck" },
                              "depth": super::wearable::layer_depth(&item.binding, w.layer), "vertices": garment.len(), "hides_base_vertices": item.binding.hidden.len(), "material": item.manifest.material.keys().collect::<Vec<_>>(),
                              "uv_density": item.uv_density(), "material_override": material_row});
+            if w.inflate_mm != 0.0 {
+                row["inflate_mm"] = json!(w.inflate_mm);
+            }
             if let Some(p) = part {
                 row["face_part"] = json!(p.name());
                 if p.hair() {
@@ -1946,6 +1953,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
         let mut rows = Vec::new();
         let mut failures = Vec::new();
         let mut face_shapes: Vec<Option<Vec<Vec<Point>>>> = Vec::new();
+        let mut inflations: Vec<Vec<Point>> = Vec::new();
         let mut face_rows_seconds = 0.0f64;
         let morph_total = if face2_correctives.is_some() { names.len() * 2 } else { names.len() };
         for (i, level) in levels.iter().enumerate() {
@@ -1982,13 +1990,20 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                     let tris = super::wearable::triangles_of(&item.faces);
                     let out = super::wearable::faces_out(garment, &tris, &surface);
                     row["faces_out"] = json!(out);
-                    row["pushed"] = if let Some((p, _, roots)) = face {
+                    if let Some((p, _, roots)) = face {
                         if *p == super::face::Part::Brows {
                             row["resurfaced"] = super::face::place_brows(garment, &tris, roots, &face_skin0);
                         }
                         if p.mouth() {
                             row["fit_inside"] = super::face::fit_inside(garment, &super::face::mouth_groups(*p, &item.binding), &face_skin0);
                         }
+                    }
+                    let (moved, inflated) = super::wearable::inflate_worn(garment, &super::wearable::wound_out(&tris, out), &surface, row["inflate_mm"].as_f64().unwrap_or(0.0), face.as_ref().map(|f| f.0));
+                    if !inflated.is_null() {
+                        row["inflated"] = inflated;
+                    }
+                    inflations.push(moved);
+                    row["pushed"] = if face.is_some() {
                         json!("no: a face part is placed on the skin, not pushed out of it")
                     } else if item.manifest.attach.is_some() {
                         json!("no: a rigid item rides its bone")
@@ -2067,6 +2082,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                                         let roots = mf.evaluate(bare)?;
                                         super::face::place_brows(&mut at, &super::wearable::triangles_of(&worn[w].0.faces), &roots, &skin_k);
                                     }
+                                    super::wearable::add_offsets(&mut at, &inflations[w], None);
                                     at.iter().zip(neutral_at).map(|(a, b)| [a[0] - b[0], a[1] - b[1], a[2] - b[2]]).collect()
                                 }
                                 (_, _, Some((poses, pivot))) if p.mouth() => neutral_at.iter().zip(&jaws[w]).map(|(q, &j)| if j { super::face::rigid_delta(&poses[k], *pivot, *q) } else { [0.0; 3] }).collect(),
@@ -2207,6 +2223,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                             positions = kept.iter().map(|&k| raw[k as usize]).collect();
                             let r: Vec<Point> = kept.iter().map(|&k| roots[k as usize]).collect();
                             let moved = super::face::place_brows(&mut positions, tris, &r, &skin_i);
+                            super::wearable::add_offsets(&mut positions, &inflations[w], Some(kept));
                             if !row["lod_resurfaced"].is_array() {
                                 row["lod_resurfaced"] = json!([]);
                             }
@@ -2272,7 +2289,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                         };
                         let samples = super::wearable::hair_samples(positions, &ladder[0].1, &ladder[0].2, (w, h, &rgba), super::wearable::CAP_SAMPLE_M);
                         let hair = super::wearable::Surface::new(samples, &[]);
-                        let mask = super::wearable::cap_mask(&cap_map, &game, &base.triangles, &scalp, &hair, super::wearable::CAP_REACH_M);
+                        let mask = super::wearable::cap_mask(&cap_map, &game, &base.triangles, &scalp, &hair, super::wearable::CAP_REACH_M + inflated_m(row).max(0.0));
                         cap_parts.push((item.manifest.name.clone(), mask, colour));
                     }
                 }
@@ -2291,13 +2308,13 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                             continue;
                         };
                         let area = super::strands::opaque_area(positions, &ladder[0].1, &ladder[0].2, &super::strands::Texture { width: w, height: h, rgba: &rgba });
-                        hairs.push((item.manifest.name.clone(), positions, &ladder[0], (w, h, rgba), area));
+                        hairs.push((item.manifest.name.clone(), positions, &ladder[0], (w, h, rgba), area, inflated_m(row)));
                     }
                     let total: f64 = hairs.iter().map(|x| x.4).sum();
-                    for (k, (name, positions, lod, (w, h, rgba), area)) in hairs.iter().enumerate() {
+                    for (k, (name, positions, lod, (w, h, rgba), area, lift)) in hairs.iter().enumerate() {
                         let count = if total > 0.0 { ((area / total) * st.count as f64).round().max(1.0) as usize } else { 0 };
                         let tex = super::strands::Texture { width: *w, height: *h, rgba };
-                        let (rank, roots) = super::strands::rank_on(&surface, positions, &lod.1);
+                        let (rank, roots) = super::strands::rank_on(&surface, positions, &lod.1, *lift);
                         let (strands, mut row) = super::strands::from_cards(positions, &lod.1, &lod.2, &tex, count, st.points, st.seed.wrapping_add(k as u64), &rank);
                         row["wearable"] = json!(name);
                         row["root_vertices"] = json!(roots);
@@ -2353,7 +2370,8 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                         }
                         opening_rows.push(Value::Null);
                         let tris = &ladder[0].1;
-                        let pin: Vec<f32> = positions.iter().map(|&p| surface.nearest(p, 0.1).map_or(0.0, |j| super::wearable::pin_weight(surface.signed(p, j)))).collect();
+                        let lift = inflated_m(row);
+                        let pin: Vec<f32> = positions.iter().map(|&p| surface.nearest(p, 0.1).map_or(0.0, |j| super::wearable::pin_weight(surface.signed(p, j) - lift))).collect();
                         let body = binding_influences(item, &br.by_obj, body_cap);
                         let dominant: Vec<usize> = body.iter().map(|b| b.iter().copied().max_by(|x, y| x.1.total_cmp(&y.1)).map_or(0, |x| x.0)).collect();
                         let (seed, anchor) = super::wearable::spring_seeds(positions, &pin, &dominant);
@@ -2415,7 +2433,8 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
                     let (kept, tris, uvs) = &ladder[i.min(ladder.len() - 1)];
                     let joint = item.manifest.attach.as_ref().and_then(|a| body_rig.as_ref().and_then(|br| br.rig.bones.iter().position(|b| b.name == a.bone)));
                     let pin: Option<Vec<f32>> = (row["physics"] == "cloth").then(|| {
-                        let on = |s: &super::wearable::Surface, p: Point| s.nearest(p, 0.1).map_or(0.0, |j| super::wearable::pin_weight(s.signed(p, j)));
+                        let lift = inflated_m(row);
+                        let on = |s: &super::wearable::Surface, p: Point| s.nearest(p, 0.1).map_or(0.0, |j| super::wearable::pin_weight(s.signed(p, j) - lift));
                         let under = clothes_under(w);
                         positions.iter().map(|&p| on(&surface, p).max(under.as_ref().map_or(0.0, |s| on(s, p)))).collect()
                     });

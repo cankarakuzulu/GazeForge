@@ -199,6 +199,7 @@ pub fn sliders_output() -> Value {
     shape(json!({"pairs": {"type": "array"}, "compounds": {"type": "array"}, "shared_with_head": {"type": "integer"},
                  "genitals": {"type": "array", "items": {"type": "string"}, "description": "the body.genitals kinds this body can wear (empty when its pack has no helper-genital patch or its targets no helpers)"},
                  "physics": {"type": "array", "items": {"type": "string"}, "description": "the body.wearables[].physics kinds besides none (cloth: pinned cloth an engine simulates; springbone: chains of joints, for hair, ropes and capes)"},
+                 "inflate_mm": {"type": "object", "description": "the range (lo, hi, in mm) of body.wearables[].inflate_mm: how far a worn item grows away from the body (negative: toward it) beyond where its binding puts it, so a hat or a coat can be sized past the body it fits; the item moves as a whole along the skin's outward normal, smoothed in space, so a brim or a strap keeps its thickness; absent or 0 leaves the item as bound. Teeth and the tongue take none"},
                  "groom": {"type": "object", "description": "body.groom: starter (the groom a client turns on), fields (each number setting's key, default, lo, hi and whether it is an integer), parts, ties (none, low, high: a ponytail), fringes (none, straight, curtain), directions and styles (named sets of settings and a tie a client can apply)"}}))
 }
 
@@ -240,6 +241,7 @@ pub fn sliders(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     let body: gf_io::body_store::BodyManifest = store.get_manifest("bodies", &targets.body).map_err(ApiError::not_found)?;
     let genitals: Vec<&str> = if body.files.contains_key("genital/quads.npy") && targets.helpers > 0 { bs::GENITALS.to_vec() } else { Vec::new() };
     Ok(json!({"pairs": pairs.into_values().collect::<Vec<_>>(), "compounds": compounds, "shared_with_head": shared, "genitals": genitals, "physics": bs::WEARABLE_PHYSICS,
+              "inflate_mm": {"lo": bs::INFLATE_MIN_MM, "hi": bs::INFLATE_MAX_MM},
               "groom": {"starter": gf_core::groom::starter(), "parts": gf_core::groom::PARTS, "ties": gf_core::groom::TIES, "fringes": gf_core::groom::FRINGES, "highlight_default": gf_core::groom::HIGHLIGHT_DEFAULT, "directions": gf_core::groom::DIRECTIONS, "styles": gf_core::groom::STYLES.iter().map(|st| json!({"name": st.name, "tie": st.tie, "direction": st.direction, "fringe": st.fringe, "settings": st.settings.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<serde_json::Map<String, Value>>()})).collect::<Vec<_>>(), "fields": gf_core::groom::FIELDS.iter().map(|f| json!({"key": f.key, "default": f.default, "lo": f.lo, "hi": f.hi, "integer": f.integer})).collect::<Vec<_>>()}}))
 }
 
@@ -842,6 +844,7 @@ pub fn stitch(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
                 let head_fit = if parts.iter().any(|p| p.is_some_and(crate::tasks::face::Part::mouth)) { Some(head_fit(&store, &spec, source.as_ref(), &pack, &controls, &dense).map_err(ApiError::invalid)?) } else { None };
                 let skin0 = parts.iter().any(Option::is_some).then(|| crate::tasks::face::Skin::new(&head, &base.triangles));
                 let mut head_faces: Option<Vec<[u32; 3]>> = None;
+                let mut inflations: Vec<Value> = Vec::new();
                 for ((w, mut item), part) in b.wearables.iter().zip(loaded).zip(&parts) {
                     if part.is_some_and(crate::tasks::face::Part::hair) && item.binding.bound.iter().flat_map(|b| b.vertices).any(|v| !frame.on_head(v)) {
                         if head_faces.is_none() {
@@ -866,11 +869,12 @@ pub fn stitch(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
                             }
                             crate::tasks::face::fit_inside(&mut p, &crate::tasks::face::mouth_groups(*m, &item.binding), skin0);
                         }
-                        (Some(_), _) => {}
-                        (None, _) if !item.manifest.transparent && item.manifest.attach.is_none() => {
-                            crate::tasks::wearable::push_out(&mut p, &crate::tasks::wearable::wound_out(&tris, out), &surface, crate::tasks::wearable::CLEARANCE_M);
-                        }
-                        (None, _) => {}
+                        _ => {}
+                    }
+                    let (_, inflated) = crate::tasks::wearable::inflate_worn(&mut p, &crate::tasks::wearable::wound_out(&tris, out), &surface, w.inflate_mm, *part);
+                    inflations.push(inflated);
+                    if part.is_none() && !item.manifest.transparent && item.manifest.attach.is_none() {
+                        crate::tasks::wearable::push_out(&mut p, &crate::tasks::wearable::wound_out(&tris, out), &surface, crate::tasks::wearable::CLEARANCE_M);
                     }
                     dressed.push((w, item, p, tris, out, *part));
                 }
@@ -901,7 +905,7 @@ pub fn stitch(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
                 hat_covers = dressed.iter().filter(|(_, item, .., part)| !item.manifest.transparent && part.is_none()).map(|(w, _, p, tris, _, _)| (p.clone(), tris.clone(), w.hair == "hide")).collect();
                 let mut meshes = Vec::new();
                 let strand_count = input.get("strands_preview").and_then(Value::as_u64).unwrap_or(STRANDS_PREVIEW) as usize;
-                for ((w, item, p, tris, _, part), cut) in dressed.iter().zip(&cuts) {
+                for (((w, item, p, tris, _, part), cut), inflated) in dressed.iter().zip(&cuts).zip(&inflations) {
                     if w.strands && item.manifest.transparent && item.manifest.attach.is_none() && part.is_none() {
                         let texture = crate::fabric::card_colour_texture(&store, &w.asset, item, w.material.as_ref(), crate::fabric::PREVIEW_MAX).ok().flatten();
                         if let Some((tw, th, rgba)) = texture {
@@ -909,7 +913,7 @@ pub fn stitch(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
                                 let (t, u) = crate::tasks::mesh::garment_triangles(item, p);
                                 t.into_iter().zip(u).filter(|(t, _)| !t.iter().all(|&v| cut[v as usize])).unzip()
                             };
-                            let (rank, _) = crate::tasks::strands::rank_on(&surface, p, &ctris);
+                            let (rank, _) = crate::tasks::strands::rank_on(&surface, p, &ctris, w.inflate_mm / 1000.0);
                             let tex = crate::tasks::strands::Texture { width: tw, height: th, rgba: &rgba };
                             let (strands, report) = crate::tasks::strands::from_cards(p, &ctris, &uvs, &tex, strand_count, STRAND_PREVIEW_POINTS, 1, &rank);
                             let centre = head.iter().fold([0.0; 3], |a, q| [a[0] + q[0], a[1] + q[1], a[2] + q[2]]).map(|x| x / head.len().max(1) as f64);
@@ -930,6 +934,9 @@ pub fn stitch(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
                     let mut row = json!({"asset": w.asset, "name": item.manifest.name, "hide_body": w.hide_body, "transparent": item.manifest.transparent,
                                        "positions": f32s(p), "normals": f32s(&n), "indices": b64(&idx), "vertices": p.len(), "triangles": tris.len(),
                                        "triangle_uvs": (ut == *tris).then(|| uv_f32s(&uvs))});
+                    if !inflated.is_null() {
+                        row["inflated"] = inflated.clone();
+                    }
                     if let Some(part) = part {
                         row["face_part"] = json!(part.name());
                         if part.hair() {

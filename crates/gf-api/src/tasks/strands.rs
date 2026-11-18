@@ -355,8 +355,8 @@ pub fn from_cards(positions: &[Point], triangles: &[[u32; 3]], uvs: &[[gf_geom::
     (strands, report)
 }
 
-pub fn rank_on(surface: &super::wearable::Surface, positions: &[Point], triangles: &[[u32; 3]]) -> (Vec<f64>, usize) {
-    let seed: Vec<bool> = positions.iter().map(|&p| surface.nearest(p, 0.1).is_some_and(|j| super::wearable::pin_weight(surface.signed(p, j)) >= super::wearable::PINNED)).collect();
+pub fn rank_on(surface: &super::wearable::Surface, positions: &[Point], triangles: &[[u32; 3]], lift: f64) -> (Vec<f64>, usize) {
+    let seed: Vec<bool> = positions.iter().map(|&p| surface.nearest(p, 0.1).is_some_and(|j| super::wearable::pin_weight(surface.signed(p, j) - lift) >= super::wearable::PINNED)).collect();
     let roots = seed.iter().filter(|&&s| s).count();
     (super::wearable::mesh_distances(positions, triangles, &seed).0, roots)
 }

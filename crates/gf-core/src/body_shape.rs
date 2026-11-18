@@ -87,6 +87,15 @@ pub struct WearableRef {
     pub hair: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<WearMaterial>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub inflate_mm: f64,
+}
+
+pub const INFLATE_MIN_MM: f64 = -20.0;
+pub const INFLATE_MAX_MM: f64 = 40.0;
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -196,7 +205,7 @@ impl BodySpec {
             body_scale: round(self.body_scale, 1e6),
             tangent: round(self.tangent, 1e4),
             genitals: if self.genitals == "none" { String::new() } else { self.genitals.clone() },
-            wearables: self.wearables.iter().map(|w| WearableRef { material: w.material.as_ref().and_then(WearMaterial::canonical), ..w.clone() }).collect(),
+            wearables: self.wearables.iter().map(|w| WearableRef { material: w.material.as_ref().and_then(WearMaterial::canonical), inflate_mm: round(w.inflate_mm, 1e2), ..w.clone() }).collect(),
             ..self.clone()
         }
     }
@@ -240,6 +249,9 @@ impl BodySpec {
             }
             if let Some(m) = &w.material {
                 out.extend(m.problems(&format!("body.wearables[{i}].material")));
+            }
+            if !(w.inflate_mm.is_finite() && (INFLATE_MIN_MM..=INFLATE_MAX_MM).contains(&w.inflate_mm)) {
+                out.push(format!("body.wearables[{i}].inflate_mm {} is not a distance from {INFLATE_MIN_MM} to {INFLATE_MAX_MM} mm", w.inflate_mm));
             }
             if self.wearables[..i].iter().any(|o| o.asset == w.asset) {
                 out.push(format!("body.wearables[{i}]: {} is worn twice", w.asset));
@@ -431,7 +443,7 @@ mod tests {
         }
         assert!(BodySpec { genitals: "none".into(), ..ok.clone() }.canonical().genitals.is_empty());
         assert!(BodySpec { genitals: "male".into(), ..ok.clone() }.problems().is_empty());
-        let worn = |asset: &str| WearableRef { asset: asset.into(), hide_body: true, physics: String::new(), layer: None, opening_m: OPENING_DEFAULT_M, coarse_power: None, scalp_cap: None, strands: false, hair: String::new(), material: None };
+        let worn = |asset: &str| WearableRef { asset: asset.into(), hide_body: true, physics: String::new(), layer: None, opening_m: OPENING_DEFAULT_M, coarse_power: None, scalp_cap: None, strands: false, hair: String::new(), material: None, inflate_mm: 0.0 };
         assert!(!serde_json::to_string(&worn(&r)).unwrap().contains("material"), "no material override is not written");
         let fabric = |mode: &str, scale: Option<f64>| Some(FabricRef { asset: r.clone(), scale, mode: mode.into() });
         let dyed = WearMaterial { tint: Some([0.5, 0.25, 1.0]), fabric: fabric("multiply", Some(12.5)), roughness: Some(0.6) };
@@ -484,6 +496,19 @@ mod tests {
         }
         assert!(!read.wearables[0].strands && !serde_json::to_string(&worn(&r)).unwrap().contains("strands"), "strands off is the default and not written");
         assert!(serde_json::to_string(&WearableRef { strands: true, ..worn(&r) }).unwrap().contains("\"strands\":true"));
+        assert_eq!(read.wearables[0].inflate_mm, 0.0, "no inflate_mm means the item as bound");
+        assert!(!serde_json::to_string(&worn(&r)).unwrap().contains("inflate"), "no inflate is not written, so an older spec keeps its bytes");
+        for good in [INFLATE_MIN_MM, -2.5, 12.0, INFLATE_MAX_MM] {
+            let worn_inflated = BodySpec { wearables: vec![WearableRef { inflate_mm: good, ..worn(&r) }], ..ok.clone() };
+            assert!(worn_inflated.problems().is_empty(), "{good}: {:?}", worn_inflated.problems());
+            let back: WearableRef = serde_json::from_str(&serde_json::to_string(&worn_inflated.wearables[0]).unwrap()).unwrap();
+            assert_eq!(back.inflate_mm, good);
+        }
+        for bad in [INFLATE_MIN_MM - 0.5, INFLATE_MAX_MM + 0.5, f64::NAN, f64::INFINITY] {
+            assert!(BodySpec { wearables: vec![WearableRef { inflate_mm: bad, ..worn(&r) }], ..ok.clone() }.problems().iter().any(|x| x.contains("inflate_mm")), "{bad}");
+        }
+        assert_eq!(BodySpec { wearables: vec![WearableRef { inflate_mm: 12.3456, ..worn(&r) }], ..ok.clone() }.canonical().wearables[0].inflate_mm, 12.35);
+        assert!(!serde_json::to_string(&BodySpec { wearables: vec![WearableRef { inflate_mm: -0.001, ..worn(&r) }], ..ok.clone() }.canonical()).unwrap().contains("inflate"), "rounded to nothing, it is not written");
     }
 
     #[test]
