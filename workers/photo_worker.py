@@ -6,6 +6,10 @@ Needs numpy, opencv-python and mediapipe (FaceLandmarker task API) and a face la
 Frames: dense frame is metres, x to the subject's left, -y forward, z up. Photo pixels are (column, row) from the top left.
 A profile is always processed upright: facing image right (a left profile is mirrored first and says so).
 Limits: cameras are orthographic; the silhouette assumes a plain background; renders are a software z-buffer.
+base: run (base_positions.npy, base_normals.npy), eyes (optional [{centre, radius, gaze}], metres): the base rendered straight
+on, each eye painted in as a sphere (sclera, a 5.9 mm iris, a 2 mm pupil, both centred on the front pole) where it is in front
+of the skin, so the landmarker reads open eyes; a landmark on an eye pixel is lifted to the nearest skin pixel within
+EYE_REACH_PX, and the irises (468-477) are left out. Without eyes the landmarker reads the empty sockets as closed lids.
 """
 import json
 import os
@@ -716,6 +720,58 @@ def shell(args):
     emit({"ok": True, **result})
 
 
+IRIS_RADIUS_M = 0.0059
+PUPIL_RADIUS_M = 0.0020
+EYE_REACH_PX = 16
+
+
+def paint_eyes(img, ids, depth, lo, hi, px, eyes, light):
+    h, w = ids.shape
+    x = lo[0] + (np.arange(w) + 0.5) * px
+    z = hi[2] - (np.arange(h) + 0.5) * px
+    X, Z = np.meshgrid(x, z)
+    shown = np.zeros((h, w), bool)
+    for e in eyes:
+        c, r = np.array(e["centre"], float), float(e["radius"])
+        d2 = (X - c[0]) ** 2 + (Z - c[2]) ** 2
+        inside = d2 < r * r
+        y = c[1] - np.sqrt(np.maximum(r * r - d2, 0.0))
+        front = inside & ((ids < 0) | (y < depth))
+        nrm = np.stack([X - c[0], y - c[1], Z - c[2]], -1) / r
+        lit = 0.35 + 0.65 * np.clip(nrm @ light, 0, 1)
+        rho = np.sqrt(d2)
+        colour = np.where((rho < PUPIL_RADIUS_M)[..., None], np.array([12, 12, 14]),
+                          np.where((rho < IRIS_RADIUS_M)[..., None], np.array([45, 75, 115]) * (0.75 + 0.25 * (rho / IRIS_RADIUS_M))[..., None],
+                                   np.array([228, 232, 238])))
+        img[front] = np.clip(colour * lit[..., None], 0, 255).astype(np.uint8)[front]
+        shown |= front
+    return shown
+
+
+def lift_off_eyes(ids, pts, shown):
+    out = {}
+    h, w = ids.shape
+    mesh = (ids >= 0) & ~shown
+    for i, q in enumerate(pts):
+        if 468 <= i < 478:
+            continue
+        u, v = int(round(q[0])), int(round(q[1]))
+        if not (0 <= u < w and 0 <= v < h):
+            continue
+        if not shown[v, u]:
+            found = lift(ids, [q], None).get("0")
+            if found is not None:
+                out[str(i)] = found
+            continue
+        r = EYE_REACH_PX
+        y0, y1, x0, x1 = max(v - r, 0), min(v + r + 1, h), max(u - r, 0), min(u + r + 1, w)
+        ys, xs = np.nonzero(mesh[y0:y1, x0:x1])
+        if len(ys):
+            k = int(np.argmin((ys + y0 - v) ** 2 + (xs + x0 - u) ** 2))
+            out[str(i)] = int(ids[ys[k] + y0, xs[k] + x0])
+    return out
+
+
 def base(args):
     run = args["run"]
     p = np.load(os.path.join(run, "base_positions.npy")).astype(float)
@@ -725,12 +781,16 @@ def base(args):
     shade = 0.25 + 0.75 * np.clip(n @ light, 0, 1)
     col = (shade[:, None] * np.array([150, 175, 205])).astype(np.uint8)
     keep = np.flatnonzero(n[:, 1] < 0.3)
-    img, ids, _ = front_render(p[keep], col[keep], 0.00025, 1)
+    px = 0.00025
+    img, ids, (lo, hi) = front_render(p[keep], col[keep], px, 1)
+    eyes = args.get("eyes") or []
+    depth = np.where(ids >= 0, p[keep][np.maximum(ids, 0), 1], np.inf)
+    shown = paint_eyes(img, ids, depth, lo, hi, px, eyes, light) if eyes else np.zeros(ids.shape, bool)
     det = landmarker(args["landmarker"])
     pts = detect(det, img)
     if pts is None:
         fail("no face found on the base render")
-    lm = lift(ids, pts, p[keep])
+    lm = lift_off_eyes(ids, pts, shown)
     vertices = {k: int(keep[v]) for k, v in lm.items()}
     ov = img.copy()
     for q in pts:
@@ -741,8 +801,9 @@ def base(args):
         put_text(ov, str(i), (int(pts[i, 0]) + 5, int(pts[i, 1]) - 4), 0.4)
     overlay = os.path.join(run, "overlay_base.png")
     cv2.imwrite(overlay, ov)
-    write_json(os.path.join(run, "base_landmarks.json"), {"vertices": vertices, "overlay": overlay})
-    emit({"ok": True, "landmarks": len(vertices), "overlay": overlay})
+    note = "irises 468-477 left out: they lie on the eyeball, not the head"
+    write_json(os.path.join(run, "base_landmarks.json"), {"vertices": vertices, "overlay": overlay, "eyes": eyes, "irises": note})
+    emit({"ok": True, "landmarks": len(vertices), "eyes": len(eyes), "eye_pixels": int(shown.sum()), "overlay": overlay})
 
 
 def raster(xy, z, w, h):

@@ -3,14 +3,20 @@ view and, for an extra view, the reference-photo gate's quality checks; one JSON
 
 usage: photo_views.py <views|sheet> <args.json>
 views: run, landmarker, photos [{name, path, role: front|profile|extra, side: right|left (profile)}], thresholds (optional
-       overrides of the gate's limits). Writes <run>/views.json and <run>/views/<name>_outline.npy (rows u, v, outward
-       normal u, v; pixels, the edge half a pixel outside the boundary pixels). An extra view is checked for quality only (one
-       face, face size, sharpness, clipping, eyes open, mouth closed, plain background); its pose is solved by the fit.
+       overrides of the gate's limits), level (default true). Writes <run>/views.json and <run>/views/<name>_outline.npy (rows
+       u, v, outward normal u, v; pixels, the edge half a pixel outside the boundary pixels). An extra view is checked for
+       quality only (one face, face size, sharpness, clipping, eyes open, mouth closed, plain background); its pose is solved
+       by the fit. With level, a front photo whose eye line (corner midpoints 33/133 to 362/263) tilts by 0.1 deg or more is
+       rotated about its centre until it is level (<name>_level.png, the background colour filling the corners), and every
+       later stage reads that image (the record's path; source_path keeps the original). A profile's in-plane pitch is only
+       measured (pitch.deg, the gate's silhouette curve fit), not levelled: that estimator read -4.5, -5.1 and -3.1 deg on one
+       profile turned by -3, 0 and +2 deg, and turning it 4 deg moved the profile keys onto the chest.
 sheet: run, fitted (dense positions .npy), quads (dense corner_vertices .npy), out (png), width (optional, per tile).
        Rows: one per view; photo, clay at the solved camera, photo and clay at 50 % with both outlines.
 Limits: the outline assumes a plain background; hair and clothing are part of the outline.
 """
 import json
+import math
 import os
 import sys
 
@@ -20,6 +26,8 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import photo_gate as pg
 import photo_worker as pw
+
+LEVEL_MIN_DEG = 0.1
 
 
 def outline(mask, step=2, sigma=3.0):
@@ -106,11 +114,42 @@ def overlay(img, rec, ol, path):
     return path
 
 
+def eye_tilt(face):
+    p = face["points"]
+    a = (p[33, :2] + p[133, :2]) / 2
+    b = (p[362, :2] + p[263, :2]) / 2
+    return math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
+
+
+def rotated(img, deg):
+    h, w = img.shape[:2]
+    border = np.concatenate([img[:8].reshape(-1, 3), img[:h // 2, :8].reshape(-1, 3), img[:h // 2, -8:].reshape(-1, 3)])
+    fill = tuple(float(x) for x in np.median(border, axis=0))
+    m = cv2.getRotationMatrix2D((w / 2, h / 2), deg, 1.0)
+    return cv2.warpAffine(img, m, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=fill)
+
+
+def level_front(det, img, p, run):
+    faces = pg.faces_in(det, img)
+    if len(faces) != 1:
+        return img, faces, None
+    tilt = eye_tilt(faces[0])
+    if abs(tilt) < LEVEL_MIN_DEG:
+        return img, faces, {"tilt_deg": tilt, "levelled_deg": 0.0, "residual_deg": tilt}
+    out = rotated(img, tilt)
+    path = os.path.join(run, "views", f"{p['name']}_level.png")
+    cv2.imwrite(path, out)
+    again = pg.faces_in(det, out)
+    residual = eye_tilt(again[0]) if len(again) == 1 else None
+    return out, again, {"tilt_deg": tilt, "levelled_deg": tilt, "residual_deg": residual, "path": path}
+
+
 def views(args):
     run = args["run"]
     os.makedirs(os.path.join(run, "views"), exist_ok=True)
     t = pg.thresholds(args.get("thresholds"))
     det = pg.landmarker(args["landmarker"])
+    level = args.get("level", True)
     photos = args.get("photos") or []
     names = [p.get("name") for p in photos]
     if len(set(names)) != len(names) or not all(names):
@@ -133,15 +172,25 @@ def views(args):
                 continue
         h, w = img.shape[:2]
         role = p["role"]
-        faces = pg.faces_in(det, img)
+        levelled = None
+        if role == "front" and level:
+            img, faces, levelled = level_front(det, img, p, run)
+        else:
+            faces = pg.faces_in(det, img)
         face = faces[0] if len(faces) == 1 else None
         sil = pw.silhouette(img)
-        rec = {"name": p["name"], "path": p["path"], "role": role, "size": [w, h], "faces": len(faces),
+        rec = {"name": p["name"], "path": (levelled or {}).get("path", p["path"]), "role": role, "size": [w, h], "faces": len(faces),
                "landmarks": face["points"][:, :2].tolist() if face is not None and role != "profile" else None}
+        if levelled is not None:
+            rec["source_path"] = p["path"]
+            rec["level"] = {k: v for k, v in levelled.items() if k != "path"}
         problems = []
         if role == "profile":
             rec["side"] = p.get("side", "right")
             rec["keys"] = profile_keys(img, rec["side"])
+            prof = pw.analyse_profile(img if rec["side"] == "right" else cv2.flip(img, 1))
+            pitch = pg.curve_pitch(prof, pg.model()) if prof is not None else None
+            rec["pitch"] = {"deg": None if pitch is None else pitch["deg"], "levelled": False}
             if not rec["keys"] or not all(k in rec["keys"] for k in ("nose_tip", "nasion")):
                 problems.append(f"{p['name']}: the profile keys (nose tip, nasion) were not found")
         if sil is None:

@@ -1046,7 +1046,7 @@ pub fn macro_delta(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
               "seconds": started.elapsed().as_secs_f64()}))
 }
 
-pub(crate) fn macro_shaped_dense(input: &Value) -> Result<(Vec<[f64; 3]>, Spec), ApiError> {
+pub(crate) fn macro_shaped_dense(input: &Value) -> Result<(Vec<[f64; 3]>, Spec, crate::photo::TableEyes), ApiError> {
     let (loaded, _) = load(input)?;
     let source = macro_source(input)?;
     let mut only = json!({"store": text(input, "store"), "pack": text(input, "pack"), "catalog": text(input, "catalog"), "game": text(input, "game")});
@@ -1056,8 +1056,20 @@ pub(crate) fn macro_shaped_dense(input: &Value) -> Result<(Vec<[f64; 3]>, Spec),
         }
     }
     let spec = spec_of(&only, &loaded, source.as_ref())?;
-    let (dense, _) = loaded.evaluate_traced(&spec, source.as_ref())?;
-    Ok((dense, spec))
+    let (dense, trace) = loaded.evaluate_traced(&spec, source.as_ref())?;
+    let eyes = crate::photo::find_rig(&loaded.store, &loaded.catalog_ref, input.get("eyerig").and_then(Value::as_str)).and_then(|rig| {
+        let delta = match &trace {
+            Some(t) => {
+                let head = loaded.frame().map_err(|e| e.message)?;
+                let changes: Vec<(&str, f64)> = t.changes.iter().map(|(k, w)| (k.as_str(), *w)).collect();
+                let sum = er::helper_sum(&rig, &changes);
+                Some(er::Sides { left: head.pin_points(&rig.helpers.left, &sum.left, &t.coef, t.head_scale), right: head.pin_points(&rig.helpers.right, &sum.right, &t.coef, t.head_scale) })
+            }
+            None => None,
+        };
+        er::helper_spheres(&rig, delta.as_ref())
+    });
+    Ok((dense, spec, eyes))
 }
 
 pub fn spec_from_input(input: &Value) -> Result<Spec, ApiError> {
