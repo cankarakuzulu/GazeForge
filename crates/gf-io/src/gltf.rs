@@ -461,11 +461,16 @@ pub fn glb_with_root(
             }
         }
         for (name, values) in &lod.custom {
-            if !name.starts_with('_') || values.len() != n {
-                return Err(format!("{}: custom attribute {name} must start with _ and have one value per vertex", lod.name));
+            let width = if n == 0 { 1 } else { values.len() / n };
+            if !name.starts_with('_') || !(1..=4).contains(&width) || values.len() != n * width {
+                return Err(format!("{}: custom attribute {name} must start with _ and have 1 to 4 values per vertex", lod.name));
+            }
+            if values.iter().any(|x| !x.is_finite()) {
+                return Err(format!("{}: custom attribute {name} has a value that is not finite", lod.name));
             }
             let bytes: Vec<u8> = values.iter().flat_map(|x| x.to_le_bytes()).collect();
-            primitive["attributes"][name] = json!(b.raw(&bytes, Some(ARRAY_BUFFER), FLOAT, n, "SCALAR"));
+            let kind = ["SCALAR", "VEC2", "VEC3", "VEC4"][width - 1];
+            primitive["attributes"][name] = json!(b.raw(&bytes, Some(ARRAY_BUFFER), FLOAT, n, kind));
         }
         let mut mesh = json!({"name": lod.name});
         if !targets.is_empty() {
