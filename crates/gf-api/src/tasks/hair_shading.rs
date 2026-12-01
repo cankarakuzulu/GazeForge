@@ -61,7 +61,7 @@ pub fn apply(opts: &Options, head: &mut [Lod], body: &mut [Lod], materials: &mut
     let mut marked: Vec<usize> = Vec::new();
     for &i in &cards_at {
         let l = &body[i];
-        let sh = hair_shadow::transmittance(&grid, &l.positions, &p);
+        let (sh, field) = hair_shadow::transmittance_smooth(&grid, &l.positions, &p);
         let strand = hair_shadow::strand_directions(&l.positions, &l.normals, &l.uvs, &l.indices);
         let n = l.positions.len();
         let mut v = [Vec::with_capacity(n * 4), Vec::with_capacity(n * 4), Vec::with_capacity(n * 4), Vec::with_capacity(n * 4)];
@@ -79,7 +79,8 @@ pub fn apply(opts: &Options, head: &mut [Lod], body: &mut [Lod], materials: &mut
         mean.sort_by(f64::total_cmp);
         let q = |f: f64| mean.get(((mean.len() as f64 - 1.0) * f) as usize).copied().unwrap_or(0.0);
         rows.push(json!({"lod": l.name, "vertices": n, "mean_transmittance_p10_p50_p90": [q(0.1), q(0.5), q(0.9)],
-                         "no_strand_direction": strand.iter().filter(|s| **s == [0.0; 3]).count()}));
+                         "no_strand_direction": strand.iter().filter(|s| **s == [0.0; 3]).count(),
+                         "baked_cells": field.baked_cells, "own_walk_vertices": field.fallback_points}));
         let lod = &mut body[i];
         lod.custom.retain(|(name, _)| !ATTRIBUTES.contains(&name.as_str()));
         for (name, values) in ATTRIBUTES.iter().zip(v) {
@@ -96,7 +97,7 @@ pub fn apply(opts: &Options, head: &mut [Lod], body: &mut [Lod], materials: &mut
     Ok(json!({"mode": "on", "extension": EXTENSION, "grid": grid_row, "levels": rows, "materials": marked.iter().map(|&m| materials[m].name.clone()).collect::<Vec<_>>(),
               "seconds": t0.elapsed().as_secs_f64(), "params": {"voxel_m": p.voxel_m, "directions": p.directions, "alpha_max": p.alpha_max, "opaque_tau": p.opaque_tau,
               "samples_per_mm2": p.samples_per_mm2, "start_voxels": p.start_voxels, "margin_m": p.margin_m},
-              "method": "the level 0 cards of every double-sided alpha-tested item are splatted into a voxel grid as optical depth (-ln(1 - alpha) per sheet, alpha capped), Head_LOD0 and Body_LOD0 as opaque sheets; from each vertex of each card level an exact voxel walk in 64 directions gives the transmittance, projected to 9 spherical harmonics (bands 1 and 2 damped against ringing), in the bind pose",
+              "method": "the level 0 cards of every double-sided alpha-tested item are splatted into a voxel grid as optical depth (-ln(1 - alpha) per sheet, alpha capped), Head_LOD0 and Body_LOD0 as opaque sheets; from the centre of every grid cell at or next to a hair cell an exact voxel walk in 64 directions gives the transmittance, projected to 9 spherical harmonics (bands 1 and 2 damped against ringing), in the bind pose; each vertex of each card level takes the trilinear mix of the baked cells around it (a vertex with none walks from itself)",
               "limits": "occluders farther than the margin outside the cards' box do not shadow; the shadow is of the bind pose, carried by the skinning (a strand that moves against its neighbours keeps its rest shadow); one directional quantity per vertex, so detail finer than a card's vertex spacing is lost"}))
 }
 

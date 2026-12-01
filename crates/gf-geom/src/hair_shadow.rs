@@ -43,6 +43,7 @@ pub struct Grid {
     pub dims: [usize; 3],
     pub voxel_m: f64,
     pub sigma: Vec<f32>,
+    pub hair: Vec<bool>,
     pub samples: usize,
 }
 
@@ -109,7 +110,7 @@ impl Grid {
         if dims.iter().product::<usize>() > 64_000_000 {
             return Err(format!("the hair needs a {}x{}x{} grid at {} m voxels; that is too large", dims[0], dims[1], dims[2], p.voxel_m));
         }
-        let mut g = Grid { lo, dims, voxel_m: p.voxel_m, sigma: vec![0.0; dims.iter().product()], samples: 0 };
+        let mut g = Grid { lo, dims, voxel_m: p.voxel_m, sigma: vec![0.0; dims.iter().product()], hair: vec![false; dims.iter().product()], samples: 0 };
         let vol = p.voxel_m.powi(3);
         for c in cards {
             if c.alpha.width == 0 || c.alpha.height == 0 || c.alpha.rgba.len() < c.alpha.width * c.alpha.height * 4 {
@@ -121,19 +122,19 @@ impl Grid {
                 g.splat(v, |b| {
                     let u = [0, 1].map(|a| uv[0][a] * b[0] + uv[1][a] * b[1] + uv[2][a] * b[2]);
                     -(1.0 - c.alpha.at(u).min(p.alpha_max)).ln()
-                }, p, vol);
+                }, p, vol, true);
             }
         }
         for s in solids {
             for t in s.indices.chunks_exact(3) {
                 let v = [0, 1, 2].map(|k| f64x3(s.positions[t[k] as usize]));
-                g.splat(v, |_| p.opaque_tau, p, vol);
+                g.splat(v, |_| p.opaque_tau, p, vol, false);
             }
         }
         Ok(g)
     }
 
-    fn splat(&mut self, v: [[f64; 3]; 3], tau: impl Fn([f64; 3]) -> f64, p: &Params, vol: f64) {
+    fn splat(&mut self, v: [[f64; 3]; 3], tau: impl Fn([f64; 3]) -> f64, p: &Params, vol: f64, hair: bool) {
         let area = 0.5 * norm(cross(sub(v[1], v[0]), sub(v[2], v[0])));
         if !(area > 0.0) {
             return;
@@ -145,6 +146,7 @@ impl Grid {
             let q = [0, 1, 2].map(|a| v[0][a] * b[0] + v[1][a] * b[1] + v[2][a] * b[2]);
             if let Some(i) = self.cell(q) {
                 self.sigma[i] += (each * tau(b) / vol) as f32;
+                self.hair[i] |= hair;
                 self.samples += 1;
             }
         }
@@ -235,6 +237,94 @@ pub fn transmittance(grid: &Grid, points: &[[f32; 3]], p: &Params) -> Vec<[f32; 
         }
         out
     })
+}
+
+pub struct Field {
+    pub baked_cells: usize,
+    pub fallback_points: usize,
+}
+
+fn project(grid: &Grid, from: [f64; 3], dirs: &[[f64; 3]], basis: &[[f64; SH_COUNT]], p: &Params) -> [f32; SH_COUNT] {
+    let w = 4.0 * std::f64::consts::PI / dirs.len() as f64;
+    let mut c = [0.0f64; SH_COUNT];
+    for (d, y) in dirs.iter().zip(basis) {
+        let t = (-grid.optical_depth(from, *d, p.start_voxels)).exp();
+        for k in 0..SH_COUNT {
+            c[k] += t * y[k];
+        }
+    }
+    let mut out = [0.0f32; SH_COUNT];
+    for k in 0..SH_COUNT {
+        out[k] = (c[k] * w * WINDOW[k]) as f32;
+    }
+    out
+}
+
+pub fn transmittance_smooth(grid: &Grid, points: &[[f32; 3]], p: &Params) -> (Vec<[f32; SH_COUNT]>, Field) {
+    let dirs = directions(p.directions);
+    let basis: Vec<[f64; SH_COUNT]> = dirs.iter().map(|&d| sh_basis(d)).collect();
+    let [nx, ny, nz] = grid.dims;
+    let at = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
+    let mut near = vec![false; grid.hair.len()];
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                if !grid.hair[at(x, y, z)] {
+                    continue;
+                }
+                for dz in z.saturating_sub(1)..=(z + 1).min(nz - 1) {
+                    for dy in y.saturating_sub(1)..=(y + 1).min(ny - 1) {
+                        for dx in x.saturating_sub(1)..=(x + 1).min(nx - 1) {
+                            near[at(dx, dy, dz)] = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let cells: Vec<usize> = (0..near.len()).filter(|&i| near[i]).collect();
+    let centre = |i: usize| {
+        let (x, y, z) = (i % nx, (i / nx) % ny, i / (nx * ny));
+        [grid.lo[0] + (x as f64 + 0.5) * grid.voxel_m, grid.lo[1] + (y as f64 + 0.5) * grid.voxel_m, grid.lo[2] + (z as f64 + 0.5) * grid.voxel_m]
+    };
+    let baked = map_range(cells.len(), |k| project(grid, centre(cells[k]), &dirs, &basis, p));
+    let mut slot = vec![u32::MAX; near.len()];
+    for (k, &i) in cells.iter().enumerate() {
+        slot[i] = k as u32;
+    }
+    let out = map_range(points.len(), |i| {
+        let q = f64x3(points[i]);
+        let f = [0, 1, 2].map(|a| (q[a] - grid.lo[a]) / grid.voxel_m - 0.5);
+        let base = f.map(|x| x.floor());
+        let mut acc = [0.0f64; SH_COUNT];
+        let mut wsum = 0.0;
+        for corner in 0..8 {
+            let o = [corner & 1, (corner >> 1) & 1, (corner >> 2) & 1];
+            let idx = [0, 1, 2].map(|a| base[a] + o[a] as f64);
+            if (0..3).any(|a| idx[a] < 0.0 || idx[a] >= grid.dims[a] as f64) {
+                continue;
+            }
+            let s = slot[at(idx[0] as usize, idx[1] as usize, idx[2] as usize)];
+            if s == u32::MAX {
+                continue;
+            }
+            let w: f64 = (0..3).map(|a| if o[a] == 1 { f[a] - base[a] } else { 1.0 - (f[a] - base[a]) }).product();
+            for k in 0..SH_COUNT {
+                acc[k] += w * baked[s as usize][k] as f64;
+            }
+            wsum += w;
+        }
+        if wsum < 1e-6 {
+            return (project(grid, q, &dirs, &basis, p), true);
+        }
+        let mut c = [0.0f32; SH_COUNT];
+        for k in 0..SH_COUNT {
+            c[k] = (acc[k] / wsum) as f32;
+        }
+        (c, false)
+    });
+    let fallback = out.iter().filter(|x| x.1).count();
+    (out.into_iter().map(|x| x.0).collect(), Field { baked_cells: cells.len(), fallback_points: fallback })
 }
 
 pub fn evaluate(c: &[f32; SH_COUNT], d: [f64; 3]) -> f64 {
@@ -347,6 +437,34 @@ mod tests {
         assert!(down > 0.8, "below is open, got {down}");
         assert!(up < 0.5, "a 90 % opaque card above must shadow, got {up}");
         assert!(up < down - 0.4);
+    }
+
+    #[test]
+    fn smooth_field_agrees_with_the_exact_walk_and_is_smoother() {
+        let mut pos = Vec::new();
+        let mut uv = Vec::new();
+        let mut idx = Vec::new();
+        for layer in 0..6 {
+            let (p, u, i) = quad(0.004 * layer as f32, 0.05);
+            let off = pos.len() as u32;
+            pos.extend(p);
+            uv.extend(u);
+            idx.extend(i.iter().map(|k| k + off));
+        }
+        let a = [255u8, 255, 255, 150];
+        let cards = [Cards { positions: &pos, uvs: &uv, indices: &idx, alpha: Alpha { width: 1, height: 1, rgba: &a } }];
+        let p = Params::default();
+        let g = Grid::new(&cards, &[], &p).unwrap();
+        let probes: Vec<[f32; 3]> = (0..21).map(|k| [0.0, 0.0, 0.001 * k as f32]).collect();
+        let exact = transmittance(&g, &probes, &p);
+        let (smooth, field) = transmittance_smooth(&g, &probes, &p);
+        assert_eq!(field.fallback_points, 0);
+        assert!(field.baked_cells > 0);
+        let up = |c: &[f32; SH_COUNT]| evaluate(c, [0.0, 0.0, 1.0]);
+        let jumps = |v: &[[f32; SH_COUNT]]| v.windows(2).map(|w| (up(&w[1]) - up(&w[0])).abs()).fold(0.0, f64::max);
+        let mean_gap: f64 = exact.iter().zip(&smooth).map(|(e, s)| (up(e) - up(s)).abs()).sum::<f64>() / probes.len() as f64;
+        assert!(mean_gap < 0.15, "the smooth field strays from the exact walk by {mean_gap}");
+        assert!(jumps(&smooth) < 0.8 * jumps(&exact), "largest step between 1 mm neighbours: smooth {} exact {}", jumps(&smooth), jumps(&exact));
     }
 
     #[test]

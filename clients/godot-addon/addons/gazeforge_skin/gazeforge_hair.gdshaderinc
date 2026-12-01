@@ -54,19 +54,9 @@ HairVertex hair_vertex(vec4 c2, vec4 c3, vec3 n_model, vec3 b_model, mat4 modelv
 		vec3 any_axis = abs(n0.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
 		s0 = normalize(cross(n0, any_axis));
 	}
-	vec3 predicted = hair_rotate_min(n0, n, s0);
-	vec3 b = b_model - n * dot(n, b_model);
-	float bl = length(b);
-	vec3 s = predicted;
-	if (bl > 1e-5) {
-		b /= bl;
-		float agree = dot(b, predicted);
-		if (abs(agree) > 0.3) {
-			s = agree < 0.0 ? -b : b;
-		}
-	}
+	vec3 s = hair_rotate_min(n0, n, s0);
 	s = normalize(s - n * dot(n, s));
-	o.strand = mat3(modelview) * ((c3.w < 0.5 && bl > 1e-5) ? b : s);
+	o.strand = mat3(modelview) * s;
 	mat3 bind_frame = mat3(s0, n0, cross(s0, n0));
 	mat3 model_frame = mat3(s, n, cross(s, n));
 	o.bind_from_view = bind_frame * transpose(model_frame) * view_to_model;
