@@ -105,15 +105,16 @@ func run() -> void:
 	cam.make_current()
 	var aim := box.get_center() + Vector3(0, box.size.y * 0.15, 0)
 	var dist := maxf(box.size.length() * 2.2, 0.6)
-	var views := {"q": Vector3(0.57, 0.12, 0.82), "side": Vector3(1, 0.1, 0), "back": Vector3(-0.35, 0.25, -1)}
-	for variant in ["baked", "plain"]:
+	var views := {"q": Vector3(0.57, 0.12, 0.82), "side": Vector3(1, 0.1, 0), "back": Vector3(-0.35, 0.25, -1), "far": Vector3(0.57, 0.12, 0.82)}
+	for variant in ["baked", "plain", "taa"]:
+		root.use_taa = variant == "taa"
 		for entry in mats:
 			var mat := entry[2] as ShaderMaterial
 			for m in [mat, mat.next_pass]:
-				(m as ShaderMaterial).set_shader_parameter("use_baked_shadow", variant == "baked")
+				(m as ShaderMaterial).set_shader_parameter("use_baked_shadow", variant != "plain")
 		for v in views:
-			cam.look_at_from_position(aim + (views[v] as Vector3).normalized() * dist, aim)
-			await frames(5)
+			cam.look_at_from_position(aim + (views[v] as Vector3).normalized() * dist * (4.0 if v == "far" else 1.0), aim)
+			await frames(24 if variant == "taa" else 5)
 			await RenderingServer.frame_post_draw
 			var path := out.path_join("%s_%s.png" % [variant, v])
 			root.get_texture().get_image().save_png(path)
