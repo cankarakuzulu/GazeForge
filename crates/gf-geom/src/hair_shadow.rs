@@ -239,9 +239,16 @@ pub fn transmittance(grid: &Grid, points: &[[f32; 3]], p: &Params) -> Vec<[f32; 
     })
 }
 
-pub struct Field {
+pub struct FieldStats {
     pub baked_cells: usize,
     pub fallback_points: usize,
+}
+
+pub struct Field {
+    dirs: Vec<[f64; 3]>,
+    basis: Vec<[f64; SH_COUNT]>,
+    slot: Vec<u32>,
+    baked: Vec<[f32; SH_COUNT]>,
 }
 
 fn project(grid: &Grid, from: [f64; 3], dirs: &[[f64; 3]], basis: &[[f64; SH_COUNT]], p: &Params) -> [f32; SH_COUNT] {
@@ -260,71 +267,88 @@ fn project(grid: &Grid, from: [f64; 3], dirs: &[[f64; 3]], basis: &[[f64; SH_COU
     out
 }
 
-pub fn transmittance_smooth(grid: &Grid, points: &[[f32; 3]], p: &Params) -> (Vec<[f32; SH_COUNT]>, Field) {
-    let dirs = directions(p.directions);
-    let basis: Vec<[f64; SH_COUNT]> = dirs.iter().map(|&d| sh_basis(d)).collect();
-    let [nx, ny, nz] = grid.dims;
-    let at = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
-    let mut near = vec![false; grid.hair.len()];
-    for z in 0..nz {
-        for y in 0..ny {
-            for x in 0..nx {
-                if !grid.hair[at(x, y, z)] {
-                    continue;
-                }
-                for dz in z.saturating_sub(1)..=(z + 1).min(nz - 1) {
-                    for dy in y.saturating_sub(1)..=(y + 1).min(ny - 1) {
-                        for dx in x.saturating_sub(1)..=(x + 1).min(nx - 1) {
-                            near[at(dx, dy, dz)] = true;
+impl Field {
+    pub fn bake(grid: &Grid, p: &Params) -> Field {
+        let dirs = directions(p.directions);
+        let basis: Vec<[f64; SH_COUNT]> = dirs.iter().map(|&d| sh_basis(d)).collect();
+        let [nx, ny, nz] = grid.dims;
+        let at = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
+        let mut near = vec![false; grid.hair.len()];
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    if !grid.hair[at(x, y, z)] {
+                        continue;
+                    }
+                    for dz in z.saturating_sub(1)..=(z + 1).min(nz - 1) {
+                        for dy in y.saturating_sub(1)..=(y + 1).min(ny - 1) {
+                            for dx in x.saturating_sub(1)..=(x + 1).min(nx - 1) {
+                                near[at(dx, dy, dz)] = true;
+                            }
                         }
                     }
                 }
             }
         }
+        let cells: Vec<usize> = (0..near.len()).filter(|&i| near[i]).collect();
+        let centre = |i: usize| {
+            let (x, y, z) = (i % nx, (i / nx) % ny, i / (nx * ny));
+            [grid.lo[0] + (x as f64 + 0.5) * grid.voxel_m, grid.lo[1] + (y as f64 + 0.5) * grid.voxel_m, grid.lo[2] + (z as f64 + 0.5) * grid.voxel_m]
+        };
+        let baked = map_range(cells.len(), |k| project(grid, centre(cells[k]), &dirs, &basis, p));
+        let mut slot = vec![u32::MAX; near.len()];
+        for (k, &i) in cells.iter().enumerate() {
+            slot[i] = k as u32;
+        }
+        Field { dirs, basis, slot, baked }
     }
-    let cells: Vec<usize> = (0..near.len()).filter(|&i| near[i]).collect();
-    let centre = |i: usize| {
-        let (x, y, z) = (i % nx, (i / nx) % ny, i / (nx * ny));
-        [grid.lo[0] + (x as f64 + 0.5) * grid.voxel_m, grid.lo[1] + (y as f64 + 0.5) * grid.voxel_m, grid.lo[2] + (z as f64 + 0.5) * grid.voxel_m]
-    };
-    let baked = map_range(cells.len(), |k| project(grid, centre(cells[k]), &dirs, &basis, p));
-    let mut slot = vec![u32::MAX; near.len()];
-    for (k, &i) in cells.iter().enumerate() {
-        slot[i] = k as u32;
+
+    pub fn baked_cells(&self) -> usize {
+        self.baked.len()
     }
-    let out = map_range(points.len(), |i| {
-        let q = f64x3(points[i]);
-        let f = [0, 1, 2].map(|a| (q[a] - grid.lo[a]) / grid.voxel_m - 0.5);
-        let base = f.map(|x| x.floor());
-        let mut acc = [0.0f64; SH_COUNT];
-        let mut wsum = 0.0;
-        for corner in 0..8 {
-            let o = [corner & 1, (corner >> 1) & 1, (corner >> 2) & 1];
-            let idx = [0, 1, 2].map(|a| base[a] + o[a] as f64);
-            if (0..3).any(|a| idx[a] < 0.0 || idx[a] >= grid.dims[a] as f64) {
-                continue;
+
+    pub fn sample(&self, grid: &Grid, points: &[[f32; 3]], p: &Params) -> (Vec<[f32; SH_COUNT]>, usize) {
+        let [nx, ny, _] = grid.dims;
+        let out = map_range(points.len(), |i| {
+            let q = f64x3(points[i]);
+            let f = [0, 1, 2].map(|a| (q[a] - grid.lo[a]) / grid.voxel_m - 0.5);
+            let base = f.map(|x| x.floor());
+            let mut acc = [0.0f64; SH_COUNT];
+            let mut wsum = 0.0;
+            for corner in 0..8 {
+                let o = [corner & 1, (corner >> 1) & 1, (corner >> 2) & 1];
+                let idx = [0, 1, 2].map(|a| base[a] + o[a] as f64);
+                if (0..3).any(|a| idx[a] < 0.0 || idx[a] >= grid.dims[a] as f64) {
+                    continue;
+                }
+                let s = self.slot[(idx[2] as usize * ny + idx[1] as usize) * nx + idx[0] as usize];
+                if s == u32::MAX {
+                    continue;
+                }
+                let w: f64 = (0..3).map(|a| if o[a] == 1 { f[a] - base[a] } else { 1.0 - (f[a] - base[a]) }).product();
+                for k in 0..SH_COUNT {
+                    acc[k] += w * self.baked[s as usize][k] as f64;
+                }
+                wsum += w;
             }
-            let s = slot[at(idx[0] as usize, idx[1] as usize, idx[2] as usize)];
-            if s == u32::MAX {
-                continue;
+            if wsum < 1e-6 {
+                return (project(grid, q, &self.dirs, &self.basis, p), true);
             }
-            let w: f64 = (0..3).map(|a| if o[a] == 1 { f[a] - base[a] } else { 1.0 - (f[a] - base[a]) }).product();
+            let mut c = [0.0f32; SH_COUNT];
             for k in 0..SH_COUNT {
-                acc[k] += w * baked[s as usize][k] as f64;
+                c[k] = (acc[k] / wsum) as f32;
             }
-            wsum += w;
-        }
-        if wsum < 1e-6 {
-            return (project(grid, q, &dirs, &basis, p), true);
-        }
-        let mut c = [0.0f32; SH_COUNT];
-        for k in 0..SH_COUNT {
-            c[k] = (acc[k] / wsum) as f32;
-        }
-        (c, false)
-    });
-    let fallback = out.iter().filter(|x| x.1).count();
-    (out.into_iter().map(|x| x.0).collect(), Field { baked_cells: cells.len(), fallback_points: fallback })
+            (c, false)
+        });
+        let fallback = out.iter().filter(|x| x.1).count();
+        (out.into_iter().map(|x| x.0).collect(), fallback)
+    }
+}
+
+pub fn transmittance_smooth(grid: &Grid, points: &[[f32; 3]], p: &Params) -> (Vec<[f32; SH_COUNT]>, FieldStats) {
+    let field = Field::bake(grid, p);
+    let (sh, fallback) = field.sample(grid, points, p);
+    (sh, FieldStats { baked_cells: field.baked_cells(), fallback_points: fallback })
 }
 
 pub fn evaluate(c: &[f32; SH_COUNT], d: [f64; 3]) -> f64 {

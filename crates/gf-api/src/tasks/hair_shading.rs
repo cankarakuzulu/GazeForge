@@ -55,13 +55,15 @@ pub fn apply(opts: &Options, head: &mut [Lod], body: &mut [Lod], materials: &mut
     let solids: Vec<Solid> = solid_lods.iter().map(|l| Solid { positions: &l.positions, indices: &l.indices }).collect();
     let solid_names: Vec<&str> = solid_lods.iter().map(|l| l.name.as_str()).collect();
     let grid = Grid::new(&cards, &solids, &p)?;
-    let grid_row = json!({"dims": grid.dims, "voxel_m": grid.voxel_m, "lo": grid.lo, "samples": grid.samples, "occluders": solid_names});
+    let field = hair_shadow::Field::bake(&grid, &p);
+    let grid_row = json!({"dims": grid.dims, "voxel_m": grid.voxel_m, "lo": grid.lo, "samples": grid.samples, "occluders": solid_names, "baked_cells": field.baked_cells()});
+    
     drop(cards);
     let mut rows = Vec::new();
     let mut marked: Vec<usize> = Vec::new();
     for &i in &cards_at {
         let l = &body[i];
-        let (sh, field) = hair_shadow::transmittance_smooth(&grid, &l.positions, &p);
+        let (sh, own_walk) = field.sample(&grid, &l.positions, &p);
         let strand = hair_shadow::strand_directions(&l.positions, &l.normals, &l.uvs, &l.indices);
         let n = l.positions.len();
         let mut v = [Vec::with_capacity(n * 4), Vec::with_capacity(n * 4), Vec::with_capacity(n * 4), Vec::with_capacity(n * 4)];
@@ -80,7 +82,7 @@ pub fn apply(opts: &Options, head: &mut [Lod], body: &mut [Lod], materials: &mut
         let q = |f: f64| mean.get(((mean.len() as f64 - 1.0) * f) as usize).copied().unwrap_or(0.0);
         rows.push(json!({"lod": l.name, "vertices": n, "mean_transmittance_p10_p50_p90": [q(0.1), q(0.5), q(0.9)],
                          "no_strand_direction": strand.iter().filter(|s| **s == [0.0; 3]).count(),
-                         "baked_cells": field.baked_cells, "own_walk_vertices": field.fallback_points}));
+                         "own_walk_vertices": own_walk}));
         let lod = &mut body[i];
         lod.custom.retain(|(name, _)| !ATTRIBUTES.contains(&name.as_str()));
         for (name, values) in ATTRIBUTES.iter().zip(v) {
