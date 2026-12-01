@@ -31,6 +31,7 @@ pub struct Alpha<'a> {
     pub width: usize,
     pub height: usize,
     pub rgba: &'a [u8],
+    pub channel: usize,
 }
 
 pub struct Solid<'a> {
@@ -51,7 +52,7 @@ impl Alpha<'_> {
     fn at(&self, uv: [f64; 2]) -> f64 {
         let x = ((uv[0].rem_euclid(1.0) * self.width as f64) as usize).min(self.width - 1);
         let y = ((uv[1].rem_euclid(1.0) * self.height as f64) as usize).min(self.height - 1);
-        self.rgba[(y * self.width + x) * 4 + 3] as f64 / 255.0
+        self.rgba[(y * self.width + x) * 4 + self.channel.min(3)] as f64 / 255.0
     }
 }
 
@@ -427,7 +428,7 @@ mod tests {
     fn open_space_transmits_everywhere() {
         let (pos, uv, idx) = quad(0.0, 0.05);
         let rgba = [255u8, 255, 255, 0];
-        let cards = [Cards { positions: &pos, uvs: &uv, indices: &idx, alpha: Alpha { width: 1, height: 1, rgba: &rgba } }];
+        let cards = [Cards { positions: &pos, uvs: &uv, indices: &idx, alpha: Alpha { width: 1, height: 1, rgba: &rgba, channel: 3 } }];
         let p = Params::default();
         let g = Grid::new(&cards, &[], &p).unwrap();
         let v = transmittance(&g, &[[0.0, 0.0, 0.02]], &p);
@@ -441,7 +442,7 @@ mod tests {
         let (sp, si) = sphere(0.05, 24);
         let (pos, uv, idx) = quad(0.0, 0.01);
         let a = opaque();
-        let cards = [Cards { positions: &pos, uvs: &uv, indices: &idx, alpha: Alpha { width: 1, height: 1, rgba: &a } }];
+        let cards = [Cards { positions: &pos, uvs: &uv, indices: &idx, alpha: Alpha { width: 1, height: 1, rgba: &a, channel: 3 } }];
         let p = Params::default();
         let g = Grid::new(&cards, &[Solid { positions: &sp, indices: &si }], &p).unwrap();
         let v = transmittance(&g, &[[0.0, 0.0, 0.03]], &p);
@@ -452,7 +453,7 @@ mod tests {
     fn a_card_above_shadows_from_above_only() {
         let (pos, uv, idx) = quad(0.02, 0.06);
         let a = [255u8, 255, 255, 230];
-        let cards = [Cards { positions: &pos, uvs: &uv, indices: &idx, alpha: Alpha { width: 1, height: 1, rgba: &a } }];
+        let cards = [Cards { positions: &pos, uvs: &uv, indices: &idx, alpha: Alpha { width: 1, height: 1, rgba: &a, channel: 3 } }];
         let p = Params { margin_m: 0.06, ..Params::default() };
         let g = Grid::new(&cards, &[], &p).unwrap();
         let v = transmittance(&g, &[[0.0, 0.0, 0.0]], &p);
@@ -476,7 +477,7 @@ mod tests {
             idx.extend(i.iter().map(|k| k + off));
         }
         let a = [255u8, 255, 255, 150];
-        let cards = [Cards { positions: &pos, uvs: &uv, indices: &idx, alpha: Alpha { width: 1, height: 1, rgba: &a } }];
+        let cards = [Cards { positions: &pos, uvs: &uv, indices: &idx, alpha: Alpha { width: 1, height: 1, rgba: &a, channel: 3 } }];
         let p = Params::default();
         let g = Grid::new(&cards, &[], &p).unwrap();
         let probes: Vec<[f32; 3]> = (0..21).map(|k| [0.0, 0.0, 0.001 * k as f32]).collect();

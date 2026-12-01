@@ -49,7 +49,7 @@ pub fn apply(opts: &Options, head: &mut [Lod], body: &mut [Lod], materials: &mut
     let cards: Vec<Cards> = finest.iter().map(|&i| {
         let l = &body[i];
         let (w, h, rgba) = &decoded[&l.material.expect("filtered on material")];
-        Cards { positions: &l.positions, uvs: &l.uvs, indices: &l.indices, alpha: Alpha { width: *w, height: *h, rgba } }
+        Cards { positions: &l.positions, uvs: &l.uvs, indices: &l.indices, alpha: Alpha { width: *w, height: *h, rgba, channel: 3 } }
     }).collect();
     let solid_lods: Vec<&Lod> = head.iter().chain(body.iter()).filter(|l| l.name == "Head_LOD0" || l.name == "Body_LOD0").filter(|l| indices_ok(l)).collect();
     let solids: Vec<Solid> = solid_lods.iter().map(|l| Solid { positions: &l.positions, indices: &l.indices }).collect();
@@ -103,6 +103,107 @@ pub fn apply(opts: &Options, head: &mut [Lod], body: &mut [Lod], materials: &mut
               "limits": "occluders farther than the margin outside the cards' box do not shadow; the shadow is of the bind pose, carried by the skinning (a strand that moves against its neighbours keeps its rest shadow); one directional quantity per vertex, so detail finer than a card's vertex spacing is lost"}))
 }
 
+fn scene_lod(path: &str) -> Result<(Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u32>), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let m = gf_io::gltf::read_glb_scene(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    let positions = m.positions.iter().map(|p| [p[0] as f32, p[2] as f32, -p[1] as f32]).collect();
+    let uvs = m.uvs.iter().map(|u| [u[0] as f32, (1.0 - u[1]) as f32]).collect();
+    let indices = m.triangles.iter().flatten().copied().collect();
+    Ok((positions, uvs, indices))
+}
+
+fn vertex_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
+    let mut acc = vec![[0.0f64; 3]; positions.len()];
+    for t in indices.chunks_exact(3) {
+        let p = [0, 1, 2].map(|k| positions[t[k] as usize].map(f64::from));
+        let e1 = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
+        let e2 = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];
+        let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+        for &v in t {
+            for k in 0..3 {
+                acc[v as usize][k] += n[k];
+            }
+        }
+    }
+    acc.iter().map(|n| {
+        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        if l > 0.0 { [(n[0] / l) as f32, (n[1] / l) as f32, (n[2] / l) as f32] } else { [0.0, 1.0, 0.0] }
+    }).collect()
+}
+
+pub fn shade_cards(opts: &Options) -> Result<Value, String> {
+    let t0 = Instant::now();
+    let need = |k: &str| opts.get(k).cloned().ok_or_else(|| format!("hair-shade needs --{k}"));
+    let cards_path = need("cards")?;
+    let cover_path = need("cover")?;
+    let out = need("out")?;
+    let channel = match opts.get("channel").map(String::as_str).unwrap_or("a") {
+        "r" => 0,
+        "g" => 1,
+        "b" => 2,
+        "a" => 3,
+        other => return Err(format!("--channel must be r, g, b or a, got {other}")),
+    };
+    let cutoff: f32 = opts.get("cutoff").map(|s| s.parse::<f32>().map_err(|_| format!("--cutoff {s} is not a number"))).transpose()?.unwrap_or(0.3);
+    if !(0.0..1.0).contains(&cutoff) {
+        return Err(format!("--cutoff {cutoff} is not in [0, 1)"));
+    }
+    let colour: Vec<f32> = match opts.get("colour") {
+        Some(s) => s.split(',').map(|x| x.trim().parse::<f32>().map_err(|_| format!("--colour {s} is not three numbers"))).collect::<Result<_, _>>()?,
+        None => vec![0.30, 0.18, 0.10],
+    };
+    if colour.len() != 3 || colour.iter().any(|c| !(0.0..=1.0).contains(c)) {
+        return Err("--colour must be three numbers in [0, 1] (linear red, green, blue)".into());
+    }
+    let (positions, uvs, indices) = scene_lod(&cards_path)?;
+    let cover_bytes = std::fs::read(&cover_path).map_err(|e| format!("{cover_path}: {e}"))?;
+    let (w, h, rgba) = gf_io::png::decode_rgba(&cover_bytes).map_err(|e| format!("{cover_path}: {e}"))?;
+    let occluder_paths: Vec<String> = opts.get("occluder").map(|s| s.split(';').filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default();
+    let mut occluders = Vec::new();
+    for o in &occluder_paths {
+        let (p, _, i) = scene_lod(o)?;
+        occluders.push((p, i));
+    }
+    let normals = vertex_normals(&positions, &indices);
+    let p = Params::default();
+    let cards = [Cards { positions: &positions, uvs: &uvs, indices: &indices, alpha: Alpha { width: w, height: h, rgba: &rgba, channel } }];
+    let solids: Vec<Solid> = occluders.iter().map(|(p, i)| Solid { positions: p, indices: i }).collect();
+    let grid = Grid::new(&cards, &solids, &p)?;
+    let field = hair_shadow::Field::bake(&grid, &p);
+    let (sh, own_walk) = field.sample(&grid, &positions, &p);
+    let strand = hair_shadow::strand_directions(&positions, &normals, &uvs, &indices);
+    let n = positions.len();
+    let mut v = [Vec::with_capacity(n * 4), Vec::with_capacity(n * 4), Vec::with_capacity(n * 4), Vec::with_capacity(n * 4)];
+    for k in 0..n {
+        let (c, nr, s) = (sh[k], normals[k], strand[k]);
+        v[0].extend_from_slice(&[c[0], c[1], c[2], c[3]]);
+        v[1].extend_from_slice(&[c[4], c[5], c[6], c[7]]);
+        v[2].extend_from_slice(&[c[8], nr[0], nr[1], nr[2]]);
+        v[3].extend_from_slice(&[s[0], s[1], s[2], if s == [0.0; 3] { 0.0 } else { 1.0 }]);
+    }
+    let mut cover_rgba = Vec::with_capacity(w * h * 4);
+    for px in rgba.chunks_exact(4) {
+        cover_rgba.extend_from_slice(&[255, 255, 255, px[channel]]);
+    }
+    let material = Material { name: "hair_cards".into(), base_color: [colour[0], colour[1], colour[2], 1.0], base_texture: Some(gf_io::png::rgba(w, h, &cover_rgba)?),
+                              roughness: 0.6, double_sided: true, alpha_cutoff: Some(cutoff),
+                              extension: Some(MaterialExtension { name: EXTENSION, value: extension_value(), textures: vec![] }), repeat: true, ..Default::default() };
+    let lod = Lod { name: "HairCards".into(), positions, normals, uvs, indices, morphs: vec![], skin: None, material: Some(0),
+                    custom: ATTRIBUTES.iter().zip(v).map(|(a, x)| (a.to_string(), x)).collect() };
+    let (bytes, _) = gf_io::gltf::glb_with_root(&[], &[lod], &[], gf_io::gltf::Sparse::Never, json!({"tool": "gazeforge hair-shade"}), "gazeforge hair-shade", None, &[], &[material], None)?;
+    std::fs::write(&out, &bytes).map_err(|e| format!("{out}: {e}"))?;
+    let mut mean: Vec<f64> = sh.iter().map(|c| c[0] as f64 * 0.282095).collect();
+    mean.sort_by(f64::total_cmp);
+    let q = |f: f64| mean.get(((mean.len() as f64 - 1.0) * f) as usize).copied().unwrap_or(0.0);
+    let channel_name = ["r", "g", "b", "a"][channel];
+    Ok(json!({"ok": true, "command": "hair-shade", "out": out, "bytes": bytes.len(), "vertices": n, "own_walk_vertices": own_walk,
+              "no_strand_direction": strand.iter().filter(|s| **s == [0.0; 3]).count(), "cover": {"path": cover_path, "size": [w, h], "channel": channel_name, "cutoff": cutoff},
+              "occluders": occluder_paths, "grid": {"dims": grid.dims, "voxel_m": grid.voxel_m, "samples": grid.samples, "baked_cells": field.baked_cells()},
+              "mean_transmittance_p10_p50_p90": [q(0.1), q(0.5), q(0.9)], "seconds": t0.elapsed().as_secs_f64(),
+              "frame": "the cards file's own glTF frame and vertex order (one mesh: the vertices of its scene in node order); the output's material is the cover channel as alpha on white, times --colour",
+              "limits": "the cards are taken as one rigid shape (no skin is written; vertex order is kept so that weights made for the cards file still fit); occluders farther than the margin outside the cards' box do not shadow"}))
+}
+
 fn extension_value() -> Value {
     json!({"version": 1, "model": "karis-2016",
            "attributes": {"sh0_3": ATTRIBUTES[0], "sh4_7": ATTRIBUTES[1], "sh8_normal": ATTRIBUTES[2], "strand": ATTRIBUTES[3]},
@@ -149,6 +250,44 @@ mod tests {
         assert!(materials[0].extension.is_none());
         let again = apply(&Options::new(), &mut [], &mut body, &mut materials).unwrap();
         assert_eq!(again["levels"].as_array().unwrap().len(), 0, "a marked material is not a plain card material any more: {again}");
+    }
+
+    #[test]
+    fn hair_shade_reads_cards_and_writes_shaded_cards() {
+        let dir = std::env::temp_dir().join(format!("gf_hair_shade_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cards = card_lod("Cards", 0, 0.02);
+        let head = Lod { name: "Head".into(), material: None, ..card_lod("Head", 0, 0.0) };
+        let mat = Material { name: "m".into(), ..Default::default() };
+        let write = |l: &Lod, name: &str| {
+            let (b, _) = gf_io::gltf::glb_with_root(&[], std::slice::from_ref(l), &[], gf_io::gltf::Sparse::Never, json!({}), "t", None, &[], &[Material { name: "m".into(), ..Default::default() }], None).unwrap();
+            let p = dir.join(name);
+            std::fs::write(&p, b).unwrap();
+            p.display().to_string()
+        };
+        let _ = &mat;
+        let cards_path = write(&cards, "cards.glb");
+        let head_path = write(&Lod { material: Some(0), ..head }, "head.glb");
+        let cover = dir.join("cover.png");
+        std::fs::write(&cover, gf_io::png::rgba(1, 1, &[230, 0, 0, 255]).unwrap()).unwrap();
+        let out = dir.join("out.glb");
+        let opts: Options = [("cards", cards_path.clone()), ("cover", cover.display().to_string()), ("channel", "r".into()), ("occluder", head_path), ("out", out.display().to_string())]
+            .into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        let r = shade_cards(&opts).unwrap();
+        assert_eq!(r["vertices"], 4);
+        let (doc, _) = gf_io::gltf::chunks(&std::fs::read(&out).unwrap()).unwrap();
+        let attrs = &doc["meshes"][0]["primitives"][0]["attributes"];
+        for name in ATTRIBUTES {
+            assert_eq!(doc["accessors"][attrs[name].as_u64().unwrap() as usize]["type"], "VEC4");
+        }
+        let (p_in, _, _) = scene_lod(&cards_path).unwrap();
+        let (p_out, _, _) = scene_lod(&out.display().to_string()).unwrap();
+        assert_eq!(p_in, p_out, "the vertex order and frame of the cards file are kept");
+        assert_eq!(p_in[0], [-0.05, -0.05, 0.02], "glTF axes come back from the reader's z-up frame");
+        let bad: Options = [("cards", cards_path), ("cover", cover.display().to_string()), ("channel", "x".into()), ("out", out.display().to_string())]
+            .into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        assert!(shade_cards(&bad).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
