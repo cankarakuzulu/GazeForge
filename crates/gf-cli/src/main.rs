@@ -67,6 +67,13 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
   groom cards --store DIR --spec FILE [--macro MACRO_JSON] --base BASE_OBJ [--groom GROOM.json] [--name N] [--cards 600] [--atlas 1024]
               (a groom grown on the character, made into hair cards and stored as a wearable)
               (the spring-bone chains simulated offline against the clip; export-glb takes the same --bake options)
+  dress --character BUILD.glb --source SOURCE.glb --items DIR[;DIR...] --out OUT.glb
+        (--posed POSED_BONES.json | --posed-check skip) [--frames FRAMES.glb] [--scalp HEAD_NODE [--scalp-material HeadSkin]] [--skin N]
+              (items skinned on the source skeleton, moved onto a character that another tool posed and cut; without --frames
+              the source frames come from the posed bones' rest_global; the record goes to OUT.glb.dress.json)
+  dress-gate --character BUILD.glb --source SOURCE.glb (--posed POSED_BONES.json | --frames FRAMES.glb) [--build-info BUILD_INFO.json]
+             [--limit-mm 1] [--neck-band-m 0.06] [--neck-joints neck_01,head] [--out REPORT.json]
+              (the source's own body moved as an item and measured to the character per surface)
   export-glb  --store DIR --spec FILE --out FILE.glb [--macro MACRO_JSON] [--morphs ID,ID|@FILE.json] [--sparse auto|always|never]
               [--lod-screen 0.25,0.1] [--wear-texture-max 2048] [the options of the spec's placement, e.g. --eyes EYES.json]
               [--eye-pairs default|none|NAME+NAME[+NAME],... (seated eye rigs: morph groups whose sum is kept out of the eyes)]

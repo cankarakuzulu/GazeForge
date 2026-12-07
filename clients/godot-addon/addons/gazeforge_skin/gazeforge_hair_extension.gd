@@ -4,6 +4,7 @@ extends GLTFDocumentExtension
 
 const EXTENSION := "GAZEFORGE_hair"
 const META := "gazeforge_hair"
+const SCALP := "GAZEFORGE_scalp"
 const CORE := preload("res://addons/gazeforge_skin/gazeforge_hair_core.gdshader")
 const EDGE := preload("res://addons/gazeforge_skin/gazeforge_hair_edge.gdshader")
 const ROLES := ["sh0_3", "sh4_7", "sh8_normal", "strand"]
@@ -12,13 +13,18 @@ const MATCH_TOLERANCE := 1e-5
 
 
 func _get_supported_extensions() -> PackedStringArray:
-	return PackedStringArray([EXTENSION])
+	return PackedStringArray([EXTENSION, SCALP])
 
 
 func _import_post_parse(state: GLTFState) -> Error:
 	var json: Dictionary = state.json
 	var materials_json: Array = json.get("materials", [])
 	var materials := state.get_materials()
+	for i in mini(materials_json.size(), materials.size()):
+		var entry = materials_json[i]
+		if entry is Dictionary and entry.get("extensions") is Dictionary and entry["extensions"].has(SCALP) and materials[i] is BaseMaterial3D:
+			materials[i].vertex_color_use_as_albedo = true
+			materials[i].vertex_color_is_srgb = false
 	var swap := {}
 	var attributes := {}
 	for i in mini(materials_json.size(), materials.size()):

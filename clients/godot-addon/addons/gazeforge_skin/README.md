@@ -115,6 +115,14 @@ of the imported mesh is the order of the glTF file, and refuses the attributes w
   vertex's normal and strand direction), but a card that moves against its neighbours keeps its rest shadow.
 - Parameters on the material: `roughness`, `shift`, `specular`, `scatter`, `tint`, `use_baked_shadow`.
 
+## Scalp tint (GAZEFORGE_scalp)
+
+`gazeforge dress --scalp HEAD_NODE` writes a `COLOR_0` on the named mesh that darkens its skin toward the hair colour
+where hair covers it, and gives that mesh its own copy of the skin material, marked with `GAZEFORGE_scalp`. Godot's
+glTF importer does not use `COLOR_0` for the base colour by itself; the importer of this addon turns on
+`vertex_color_use_as_albedo` (linear) for a marked material only. Other materials, such as a body that shares the
+original skin material, are not changed.
+
 ## Tests
 
 `tests/` runs against the fixtures in `tests/assets`:

@@ -1,6 +1,7 @@
 extends SceneTree
 
-# usage: godot --path ADDON_PROJECT --script res://tests/dressed_aa_render.gd -- DRESSED.glb OUT_DIR [HAIR_NODE]
+# usage: godot --path ADDON_PROJECT --script res://tests/dressed_aa_render.gd -- DRESSED.glb OUT_DIR [HAIR_NODE] [MODES]
+# MODES: a comma list of none, msaa2, fxaa, taa (default: all).
 # Loads a character dressed by `gazeforge dress` at run time with the GAZEFORGE_hair extension, checks that the hair
 # node is skinned to the character's skeleton and carries the hair material, then renders the head from close and
 # from a chase distance under each anti-aliasing mode (none, MSAA 2x, FXAA, TAA).
@@ -81,6 +82,22 @@ func run() -> void:
 	report["head_box"] = [kb.position, kb.end]
 	check(hb.end.y > kb.end.y and hb.end.y < kb.end.y + 0.06, "the hair top is above the head top by less than 6 cm")
 	check(kb.intersects(hb), "the hair box meets the head box")
+	var head_mat := head.get_active_material(0) as BaseMaterial3D
+	report["head_material"] = head_mat.resource_name if head_mat else ""
+	if head_mat and head_mat.resource_name == "HeadSkin":
+		var arrays := (head.mesh as ArrayMesh).surface_get_arrays(0)
+		check(arrays[Mesh.ARRAY_COLOR] != null and (arrays[Mesh.ARRAY_COLOR] as PackedColorArray).size() > 0, "the head carries the scalp vertex colour")
+		var lo := Color(1, 1, 1)
+		for c in arrays[Mesh.ARRAY_COLOR] as PackedColorArray:
+			lo = Color(minf(lo.r, c.r), minf(lo.g, c.g), minf(lo.b, c.b))
+		report["head_vertex_colour_min"] = [lo.r, lo.g, lo.b]
+		check(not head_mat.vertex_color_is_srgb, "HeadSkin reads the vertex colour as linear, as glTF stores it")
+		check(head_mat.vertex_color_use_as_albedo, "HeadSkin multiplies its albedo by the vertex colour")
+		for m in scene.find_children("*", "MeshInstance3D", true, false):
+			if m.name == "Body":
+				for k in (m as MeshInstance3D).mesh.get_surface_count():
+					var bm := (m as MeshInstance3D).get_active_material(k) as BaseMaterial3D
+					check(bm == null or not bm.vertex_color_use_as_albedo, "the Body's surface %d does not use vertex colour" % k)
 	root.size = Vector2i(800, 800)
 	var key := DirectionalLight3D.new()
 	key.rotation_degrees = Vector3(-40, 30, 0)
@@ -97,10 +114,17 @@ func run() -> void:
 	root.add_child(cam)
 	cam.make_current()
 	var aim := kb.get_center() + Vector3(0, kb.size.y * 0.1, 0)
+	var sk := head.get_node(head.skeleton) as Skeleton3D
+	var facing := (sk.global_transform.basis * sk.get_bone_global_pose(0).basis).orthonormalized()
+	var turn := Basis(Vector3.UP, atan2(facing.z.x, facing.z.z))
+	report["facing_turn_deg"] = rad_to_deg(atan2(facing.z.x, facing.z.z))
 	var views := {"close_q": [Vector3(0.6, 0.15, 0.8), 0.75, 30.0], "close_back": [Vector3(-0.4, 0.3, -1), 0.75, 30.0], "chase_4m": [Vector3(-0.3, 0.35, -1), 4.0, 30.0], "chase_6m": [Vector3(-0.3, 0.35, -1), 6.0, 30.0]}
 	var modes := {"none": [Viewport.MSAA_DISABLED, Viewport.SCREEN_SPACE_AA_DISABLED, false], "msaa2": [Viewport.MSAA_2X, Viewport.SCREEN_SPACE_AA_DISABLED, false],
 		"fxaa": [Viewport.MSAA_DISABLED, Viewport.SCREEN_SPACE_AA_FXAA, false], "taa": [Viewport.MSAA_DISABLED, Viewport.SCREEN_SPACE_AA_DISABLED, true]}
+	var wanted: PackedStringArray = args[3].split(",") if args.size() > 3 else PackedStringArray(modes.keys())
 	for mode in modes:
+		if not wanted.has(mode):
+			continue
 		var m: Array = modes[mode]
 		root.msaa_3d = m[0]
 		root.screen_space_aa = m[1]
@@ -108,7 +132,7 @@ func run() -> void:
 		for v in views:
 			var spec: Array = views[v]
 			cam.fov = spec[2]
-			cam.look_at_from_position(aim + (spec[0] as Vector3).normalized() * float(spec[1]), aim)
+			cam.look_at_from_position(aim + turn * (spec[0] as Vector3).normalized() * float(spec[1]), aim)
 			await frames(24 if mode == "taa" else 5)
 			await RenderingServer.frame_post_draw
 			var path := out.path_join("%s_%s.png" % [mode, v])

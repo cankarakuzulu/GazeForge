@@ -13,6 +13,9 @@ use super::hair_shading::{ATTRIBUTES, EXTENSION};
 pub const ITEM_FORMAT: &str = "gazeforge-item";
 const IBM_TOLERANCE: f64 = 1e-4;
 const DROPPED_TOLERANCE: f64 = 1e-5;
+const CALIBRATION_TOLERANCE: f64 = 1e-4;
+const SCALP_EXTENSION: &str = "GAZEFORGE_scalp";
+const RECORDED_MARGIN_MM: f64 = 0.05;
 
 type M4 = [[f64; 4]; 4];
 
@@ -303,12 +306,19 @@ fn posed_check(path: &str, source: &Skel, target: &Skel, f: &Fit) -> Result<Valu
     let mut frames: Vec<M4> = Vec::new();
     for (t, name) in target.names.iter().enumerate() {
         let dg = mul(&mul(&g, &d[name.as_str()]), &gi);
-        frames.push(mul(&f.delta[t], &invert(&dg)?));
+        frames.push(mul(&invert(&dg)?, &f.delta[t]));
     }
     let spread = frames.iter().map(|a| max_diff(a, &frames[0])).fold(0.0, f64::max);
-    Ok(json!({"file": path, "dropped_joints": f.dropped.len(), "dropped_worst": {"joint": worst.1, "max_abs": worst.0, "limit": DROPPED_TOLERANCE},
+    let mut by_joint: Vec<(f64, &String)> = frames.iter().zip(&target.names).map(|(a, n)| (max_diff(a, &frames[0]), n)).collect();
+    by_joint.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let worst_joints: Vec<Value> = by_joint.iter().take(12).map(|(e, n)| json!([n, e])).collect();
+    let over = by_joint.iter().filter(|(e, _)| *e > CALIBRATION_TOLERANCE).count();
+    if over > 0 {
+        return Err(format!("{path}: for {over} kept joints the move from the inverse bind matrices is not the build's own bone move times one constant (worst {} {:.3}, limit {CALIBRATION_TOLERANCE:.0e}): the --frames file does not carry the frames of the armature that skinned the character (compare its bone rolls with rest_global)", by_joint[0].1, by_joint[0].0));
+    }
+    Ok(json!({"calibration_worst_joints": worst_joints, "calibration_joints_over_1e-4": over,"file": path, "dropped_joints": f.dropped.len(), "dropped_worst": {"joint": worst.1, "max_abs": worst.0, "limit": DROPPED_TOLERANCE},
               "preserve_volume": false,
-              "calibration": {"what": "for every kept joint, (our delta from the inverse bind matrices) times the inverse of (to_gltf . their delta . inverse to_gltf); one constant matrix is expected", "spread_max_abs": spread, "matrix": frames[0]}}))
+              "calibration": {"what": "for every kept joint, the inverse of (to_gltf . their delta . inverse to_gltf) times our delta from the inverse bind matrices; one constant matrix (the placement of the source in the build) is required", "spread_max_abs": spread, "matrix": frames[0]}}))
 }
 
 struct Moved {
@@ -645,8 +655,164 @@ fn hair_material(spec: &Value, cover: &(usize, usize, Vec<u8>), channel: usize) 
     Ok(Glb { doc, bin: bin.to_vec() })
 }
 
+struct HairCards {
+    positions: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    indices: Vec<u32>,
+    cover: usize,
+}
+
+fn scalp(doc: &mut Value, bin: &mut Vec<u8>, skin: usize, node_name: &str, material_name: &str, hair: &[HairCards], covers: &[((usize, usize, Vec<u8>), usize)], hair_colour: [f64; 3]) -> Result<Value, String> {
+    let p = Params::default();
+    let cards: Vec<Cards> = hair.iter().map(|h| {
+        let ((w, ht, rgba), channel) = &covers[h.cover];
+        Cards { positions: &h.positions, uvs: &h.uvs, indices: &h.indices, alpha: Alpha { width: *w, height: *ht, rgba, channel: *channel } }
+    }).collect();
+    let grid = Grid::new(&cards, &[], &p)?;
+    let tau_at = |q: [f64; 3]| -> f64 {
+        let mut idx = [0usize; 3];
+        for a in 0..3 {
+            let f = ((q[a] - grid.lo[a]) / grid.voxel_m).floor();
+            if f < 0.0 || f >= grid.dims[a] as f64 {
+                return 0.0;
+            }
+            idx[a] = f as usize;
+        }
+        grid.sigma[(idx[2] * grid.dims[1] + idx[1]) * grid.dims[0] + idx[0]] as f64
+    };
+    let g = Glb { doc: doc.clone(), bin: bin.clone() };
+    let nodes: Vec<usize> = g.doc["nodes"].as_array().into_iter().flatten().enumerate()
+        .filter(|(_, n)| n["name"] == json!(node_name) && n["skin"].as_u64() == Some(skin as u64) && n["mesh"].is_u64()).map(|(i, _)| i).collect();
+    if nodes.len() != 1 {
+        return Err(format!("--scalp {node_name}: {} skinned nodes have that name; one is expected", nodes.len()));
+    }
+    let mesh = g.doc["nodes"][nodes[0]]["mesh"].as_u64().unwrap() as usize;
+    let skin_colour = |m: Option<u64>| -> [f64; 3] {
+        let f = m.and_then(|m| g.doc["materials"][m as usize]["pbrMetallicRoughness"]["baseColorFactor"].as_array().cloned());
+        let f = f.unwrap_or_default();
+        std::array::from_fn(|i| f.get(i).and_then(Value::as_f64).unwrap_or(1.0))
+    };
+    let step = grid.voxel_m * 0.5;
+    let mut rows = Vec::new();
+    let mut new_materials: BTreeMap<u64, u64> = BTreeMap::new();
+    let prims = g.doc["meshes"][mesh]["primitives"].as_array().cloned().unwrap_or_default();
+    for (pi, prim) in prims.iter().enumerate() {
+        let at = &prim["attributes"];
+        if at.get("COLOR_0").is_some() {
+            return Err(format!("--scalp {node_name}: primitive {pi} already has COLOR_0"));
+        }
+        let pos_acc = at["POSITION"].as_u64().ok_or("a scalp primitive has no POSITION")?;
+        let nrm_acc = at["NORMAL"].as_u64().ok_or_else(|| format!("--scalp {node_name}: primitive {pi} has no NORMAL"))?;
+        let pos = g.vecs::<3>(pos_acc)?;
+        let nrm = g.vecs::<3>(nrm_acc)?;
+        let idx = g.indices(prim, pos.len())?;
+        let mut w: Vec<f64> = pos.iter().zip(&nrm).map(|(q, n)| {
+            let mut tau = 0.0;
+            let mut t = 0.001;
+            while t <= 0.03 {
+                tau += tau_at([q[0] + n[0] * t, q[1] + n[1] * t, q[2] + n[2] * t]) * step;
+                t += step;
+            }
+            1.0 - (-tau).exp()
+        }).collect();
+        let mut nbrs: Vec<Vec<u32>> = vec![Vec::new(); pos.len()];
+        for t in idx.chunks_exact(3) {
+            for k in 0..3 {
+                nbrs[t[k] as usize].push(t[(k + 1) % 3]);
+                nbrs[t[k] as usize].push(t[(k + 2) % 3]);
+            }
+        }
+        for _ in 0..2 {
+            w = (0..pos.len()).map(|v| {
+                if nbrs[v].is_empty() {
+                    w[v]
+                } else {
+                    0.5 * w[v] + 0.5 * nbrs[v].iter().map(|&u| w[u as usize]).sum::<f64>() / nbrs[v].len() as f64
+                }
+            }).collect();
+        }
+        let skin_rgb = skin_colour(prim["material"].as_u64());
+        let target: [f64; 3] = std::array::from_fn(|i| if skin_rgb[i] > 0.0 { (hair_colour[i] / skin_rgb[i]).clamp(0.0, 1.0) } else { 1.0 });
+        let colours: Vec<f32> = w.iter().flat_map(|&x| {
+            let x = x.clamp(0.0, 1.0);
+            [0, 1, 2].map(|i| (1.0 + (target[i] - 1.0) * x) as f32).into_iter().chain([1.0f32])
+        }).collect();
+        let before = (doc["accessors"][pos_acc as usize].clone(), doc["accessors"][nrm_acc as usize].clone());
+        let mut app = Appender { doc, bin };
+        let c = app.floats(&colours, 4, false);
+        let old_material = prim["material"].as_u64();
+        let material = match old_material {
+            Some(m) => match new_materials.get(&m) {
+                Some(&x) => Some(x),
+                None => {
+                    let mut mat = app.doc["materials"][m as usize].clone();
+                    mat["name"] = json!(material_name);
+                    mat["extensions"][SCALP_EXTENSION] = json!({"version": 1, "vertex_colour": "multiplies the base colour (COLOR_0, linear)"});
+                    let used = app.doc["extensionsUsed"].as_array().cloned().unwrap_or_default();
+                    if !used.contains(&json!(SCALP_EXTENSION)) {
+                        push(&mut app.doc["extensionsUsed"], json!(SCALP_EXTENSION));
+                    }
+                    let x = push(&mut app.doc["materials"], mat);
+                    new_materials.insert(m, x);
+                    Some(x)
+                }
+            },
+            None => None,
+        };
+        let target_prim = &mut doc["meshes"][mesh]["primitives"][pi];
+        target_prim["attributes"]["COLOR_0"] = json!(c);
+        if let Some(m) = material {
+            target_prim["material"] = json!(m);
+        }
+        let after = (doc["accessors"][pos_acc as usize].clone(), doc["accessors"][nrm_acc as usize].clone());
+        let unchanged = before == after && doc["meshes"][mesh]["primitives"][pi]["attributes"]["POSITION"] == json!(pos_acc) && doc["meshes"][mesh]["primitives"][pi]["attributes"]["NORMAL"] == json!(nrm_acc);
+        if !unchanged {
+            return Err(format!("--scalp {node_name}: primitive {pi}'s POSITION or NORMAL changed; nothing is written"));
+        }
+        let mut sorted = w.clone();
+        sorted.sort_by(f64::total_cmp);
+        let q = |f: f64| sorted.get(((sorted.len() as f64 - 1.0) * f) as usize).copied().unwrap_or(0.0);
+        rows.push(json!({"primitive": pi, "vertices": pos.len(), "covered_over_half": w.iter().filter(|&&x| x > 0.5).count(),
+                         "coverage_p50_p90_max": [q(0.5), q(0.9), q(1.0)], "skin_colour": skin_rgb, "multiplier_at_full_cover": target,
+                         "material": material_name, "position_and_normal_accessors_unchanged": true}));
+    }
+    Ok(json!({"node": node_name, "hair_colour": hair_colour, "primitives": rows,
+              "method": "per vertex, the hair's optical depth (cards only, alpha-weighted) summed along the normal from 1 to 30 mm; coverage 1 - exp(-depth), two neighbour-mean passes; COLOR_0 = lerp(1, hair / skin per channel, coverage), clamped to [0, 1], linear (glTF); the primitive gets its own copy of its material"}))
+}
+
+fn frames_from_posed(path: &str, src: &Skel) -> Result<(Skel, Value), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    let g = row_major(&v["to_gltf"]).map_err(|e| format!("{path}: to_gltf: {e}"))?;
+    let rest = |name: &str| -> Result<M4, String> {
+        let r = row_major(&v["bones"][name]["rest_global"]).map_err(|e| format!("{path}: {name}: rest_global: {e}"))?;
+        Ok(mul(&g, &r))
+    };
+    let roots: Vec<usize> = (0..src.names.len()).filter(|&k| src.parent[k].is_none()).collect();
+    if roots.len() != 1 {
+        return Err(format!("the source skin has {} root joints; deriving frames needs one", roots.len()));
+    }
+    let root = roots[0];
+    let r0 = mul(&rest(&src.names[root])?, &src.ibm[root]);
+    let r0i = invert(&r0)?;
+    let mut bind = Vec::with_capacity(src.names.len());
+    let mut ibm = Vec::with_capacity(src.names.len());
+    for name in &src.names {
+        let b = mul(&r0i, &rest(name)?);
+        ibm.push(invert(&b)?);
+        bind.push(b);
+    }
+    let s = Skel { names: src.names.clone(), ibm, bind, parent: src.parent.clone(), by_name: src.by_name.clone() };
+    let check = frames_check(src, &s)?;
+    Ok((s, json!({"from": path, "derived": "B = inverse(R0) . to_gltf . rest_global per source joint; R0 = to_gltf . rest_global(root) . inverse bind(root) of the source", "r0": r0, "root": src.names[root], "hash": hash(text.as_bytes()), "check": check})))
+}
+
 fn read_frames(opts: &Options, src: &Skel) -> Result<(Option<Skel>, Value), String> {
     let Some(path) = opts.get("frames") else {
+        if let Some(posed) = opts.get("posed") {
+            let (s, row) = frames_from_posed(posed, src)?;
+            return Ok((Some(s), row));
+        }
         return Ok((None, json!({"from": "the source's own inverse bind matrices"})));
     };
     let (g, bytes) = Glb::read(path)?;
@@ -699,6 +865,9 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
     let mut doc = character.doc.clone();
     let mut bin = std::mem::take(&mut character.bin);
     let wide = target.names.len() > 256;
+    let mut scalp_cards: Vec<HairCards> = Vec::new();
+    let mut scalp_covers: Vec<((usize, usize, Vec<u8>), usize)> = Vec::new();
+    let mut hair_colour: Option<[f64; 3]> = None;
     for dir in &items {
         let item = read_item(dir)?;
         let name = item.spec["name"].as_str().ok_or_else(|| format!("{dir}: item.json has no name"))?.to_string();
@@ -732,6 +901,11 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
             let cover = gf_io::png::decode_rgba(&bytes).map_err(|e| format!("{}: {e}", cover_path.display()))?;
             let channel = match h["channel"].as_str().unwrap_or("a") { "r" => 0, "g" => 1, "b" => 2, "a" => 3, c => return Err(format!("{dir}: hair.channel {c}")) };
             let mat = hair_material(&item.spec, &cover, channel)?;
+            if hair_colour.is_none() {
+                let c = &mat.doc["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"];
+                hair_colour = Some(std::array::from_fn(|i| c[i].as_f64().unwrap_or(1.0)));
+            }
+            scalp_covers.push((cover.clone(), channel));
             Some((cover, channel, hash(&bytes), mat))
         } else {
             None
@@ -745,7 +919,15 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
             let moved = move_primitive(&item.glb, prim, &joint_map, &f).map_err(|e| format!("{dir}: {e}"))?;
             triangles += moved.indices.len() / 3;
             let shading = match &hair {
-                Some((cover, channel, ..)) => Some(hair_attributes(&moved, cover, *channel, &occ).map_err(|e| format!("{dir}: {e}"))?),
+                Some((cover, channel, ..)) => {
+                    scalp_cards.push(HairCards {
+                        positions: moved.positions.iter().map(|p| p.map(|x| x as f32)).collect(),
+                        uvs: moved.uvs.as_ref().map(|u| u.iter().map(|x| x.map(|y| y as f32)).collect()).unwrap_or_default(),
+                        indices: moved.indices.clone(),
+                        cover: scalp_covers.len() - 1,
+                    });
+                    Some(hair_attributes(&moved, cover, *channel, &occ).map_err(|e| format!("{dir}: {e}"))?)
+                }
                 None => None,
             };
             let mut app = Appender { doc: &mut doc, bin: &mut bin };
@@ -814,6 +996,14 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
             }
         }
     }
+    let scalp_row = match opts.get("scalp") {
+        Some(node) => {
+            let colour = hair_colour.ok_or("--scalp needs a hair item")?;
+            let material = opts.get("scalp-material").map(String::as_str).unwrap_or("HeadSkin");
+            scalp(&mut doc, &mut bin, skin, node, material, &scalp_cards, &scalp_covers, colour)?
+        }
+        None => Value::Null,
+    };
     while bin.len() % 4 != 0 {
         bin.push(0);
     }
@@ -825,7 +1015,7 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
         "command": command.iter().map(|(k, v)| format!("--{k} {v}")).collect::<Vec<_>>().join(" "),
         "inputs": {"character": {"path": character_path, "hash": hash(&character_bytes)}, "source": {"path": source_path, "hash": source_hash}},
         "skin": skin, "joints": {"character": target.names.len(), "source": src.names.len(), "folded": f.dropped.len()},
-        "posed_check": posed, "frames": frames_row, "items": rows,
+        "posed_check": posed, "frames": frames_row, "items": rows, "scalp": scalp_row,
         "method": "each item vertex's weights move from every source joint to its nearest ancestor that the character keeps; the vertex moves by the weighted sum of B_character * inverse(B_source) of those joints, both from the inverse bind matrices; the four largest weights are kept and made to sum to 1; hair is shaded after the move, with every primitive of the character's skin as an occluder"});
     doc["asset"]["extras"]["gazeforge_dress"] = provenance.clone();
     let bytes = gf_io::gltf::assemble(&doc, &bin)?;
@@ -903,6 +1093,29 @@ fn segment_distance(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
     ((0..3).map(|i| (ap[i] - t * ab[i]).powi(2)).sum::<f64>()).sqrt()
 }
 
+fn recorded_moves(path: &str) -> Result<HashMap<String, (f64, String)>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    let rows = v["moves_without_bones"].as_array().ok_or_else(|| format!("{path}: no moves_without_bones"))?;
+    let mut out: HashMap<String, (f64, String)> = HashMap::new();
+    let mut with_field = 0;
+    for row in rows {
+        let Some(by) = row["max_mm_by_surface"].as_object() else { continue };
+        with_field += 1;
+        let stage = row["stage"].as_str().unwrap_or("").to_string();
+        for (key, mm) in by {
+            let mm = mm.as_f64().ok_or_else(|| format!("{path}: {stage}: {key} is not a number"))?;
+            if out.get(key).is_none_or(|(m, _)| mm > *m) {
+                out.insert(key.clone(), (mm, stage.clone()));
+            }
+        }
+    }
+    if with_field == 0 {
+        return Err(format!("{path}: no moves_without_bones row has max_mm_by_surface (\"<node>/<material>\": mm, the build's new cap vertices left out); the recorded limits cannot be read"));
+    }
+    Ok(out)
+}
+
 pub fn gate(opts: &Options) -> Result<Value, String> {
     let t0 = Instant::now();
     let need = |k: &str| opts.get(k).cloned().ok_or_else(|| format!("dress-gate needs --{k}"));
@@ -910,6 +1123,7 @@ pub fn gate(opts: &Options) -> Result<Value, String> {
     let source_path = need("source")?;
     let band_m: f64 = opts.get("neck-band-m").map(|s| s.parse().map_err(|_| format!("--neck-band-m {s} is not a number"))).transpose()?.unwrap_or(0.06);
     let limit_mm: f64 = opts.get("limit-mm").map(|s| s.parse().map_err(|_| format!("--limit-mm {s} is not a number"))).transpose()?.unwrap_or(1.0);
+    let recorded = opts.get("build-info").map(|p| recorded_moves(p)).transpose()?;
     let neck: Vec<String> = opts.get("neck-joints").cloned().unwrap_or_else(|| "neck_01,head".into()).split(',').map(String::from).collect();
     if neck.len() != 2 {
         return Err("--neck-joints must be two joint names, the band's segment".into());
@@ -970,15 +1184,24 @@ pub fn gate(opts: &Options) -> Result<Value, String> {
         }).collect();
         all.sort_by(f64::total_cmp);
         let q = |x: f64| all.get(((all.len() as f64 - 1.0) * x).round() as usize).copied().unwrap_or(0.0);
-        let ok = q(0.99) <= limit_mm && outside_max <= limit_mm;
+        let key = format!("{name}/{material}");
+        let (surface_limit, limit_from) = match &recorded {
+            Some(r) => {
+                let (mm, stage) = r.get(&key).cloned().unwrap_or((0.0, "not in the record: 0".into()));
+                (limit_mm.max(mm) + RECORDED_MARGIN_MM, json!({"rule": format!("max({limit_mm}, recorded) + {RECORDED_MARGIN_MM} mm"), "recorded_mm": mm, "stage": stage, "key": key}))
+            }
+            None => (limit_mm, json!({"rule": "--limit-mm"})),
+        };
+        let ok = q(0.99) <= surface_limit && outside_max <= surface_limit;
         pass &= ok;
         surfaces.push(json!({"node": name, "primitive": p, "material": material, "vertices": pos.len(), "neck_band_vertices": in_band,
+                             "limit_mm": surface_limit, "limit_from": limit_from,
                              "mm": {"p50": q(0.5), "p99": q(0.99), "max": q(1.0), "max_outside_neck_band": outside_max},
                              "farther_than_search_mm": far, "pass": ok, "worst": worst}));
     }
     let report = json!({"ok": true, "command": "dress-gate", "pass": pass,
                         "inputs": {"character": {"path": character_path, "hash": hash(&character_bytes)}, "source": {"path": source_path, "hash": hash(&source_bytes)}},
-                        "rule": format!("per surface: p99 <= {limit_mm} mm, and max <= {limit_mm} mm outside the neck band"),
+                        "rule": format!("per surface: p99 <= limit and max outside the neck band <= limit; limit = {limit_mm} mm, or with --build-info max({limit_mm}, the largest move the build recorded for that surface) + {RECORDED_MARGIN_MM} mm"),
                         "frames": frames_row, "neck_band": {"joints": neck, "radius_m": band_m}, "search_mm": rings as f64 * 20.0,
                         "source_triangles_moved": moved_t.len(), "folded_joints": f.dropped.len(), "surfaces": surfaces,
                         "method": "the source's own skinned meshes go through the same move as an item; each vertex of the character's skinned meshes is measured to the nearest point of the moved source surface (the character is decimated from the source, so vertex to surface, not vertex to vertex)",
@@ -1078,6 +1301,15 @@ mod tests {
         assert!(max_diff(&without.delta[1], &identity()) > 0.1, "without the frames the roll reads as a pose");
         let moved = skinned(&["root", "a"], &[translate([0.0, 0.0, 0.0]), translate([0.0, 1.01, 0.0])], None);
         assert!(frames_check(&src, &Skel::read(&moved, 0, "m").unwrap()).is_err());
+    }
+
+    #[test]
+    fn the_character_json_numbers_survive_the_round_trip() {
+        let text = r#"{"baseColorFactor":[0.2792120575904846,0.14435914158821106,0.09291389584541321,1]}"#;
+        let v: Value = serde_json::from_str(text).unwrap();
+        let back: Value = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
+        assert_eq!(v["baseColorFactor"][2].as_f64().unwrap(), "0.09291389584541321".parse::<f64>().unwrap());
+        assert_eq!(v, back);
     }
 
     #[test]
