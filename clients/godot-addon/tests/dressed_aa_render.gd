@@ -1,7 +1,7 @@
 extends SceneTree
 
-# usage: godot --path ADDON_PROJECT --script res://tests/dressed_aa_render.gd -- DRESSED.glb OUT_DIR [HAIR_NODE] [MODES]
-# MODES: a comma list of none, msaa2, fxaa, taa (default: all).
+# usage: godot --path ADDON_PROJECT --script res://tests/dressed_aa_render.gd -- DRESSED.glb OUT_DIR [HAIR_NODE] [MODES] [body]
+# MODES: a comma list of none, msaa2, fxaa, taa (default: all). A fifth argument "body" frames the whole character.
 # Loads a character dressed by `gazeforge dress` at run time with the GAZEFORGE_hair extension, checks that the hair
 # node is skinned to the character's skeleton and carries the hair material, then renders the head from close and
 # from a chase distance under each anti-aliasing mode (none, MSAA 2x, FXAA, TAA).
@@ -119,6 +119,14 @@ func run() -> void:
 	var turn := Basis(Vector3.UP, atan2(facing.z.x, facing.z.z))
 	report["facing_turn_deg"] = rad_to_deg(atan2(facing.z.x, facing.z.z))
 	var views := {"close_q": [Vector3(0.6, 0.15, 0.8), 0.75, 30.0], "close_back": [Vector3(-0.4, 0.3, -1), 0.75, 30.0], "chase_4m": [Vector3(-0.3, 0.35, -1), 4.0, 30.0], "chase_6m": [Vector3(-0.3, 0.35, -1), 6.0, 30.0]}
+	if args.size() > 4 and args[4] == "body":
+		var all := kb
+		for mi in scene.find_children("*", "MeshInstance3D", true, false):
+			all = all.merge((mi as MeshInstance3D).global_transform * (mi as MeshInstance3D).get_aabb())
+		aim = all.get_center()
+		var reach := all.size.length() * 1.9
+		views = {"body_front_q": [Vector3(0.5, 0.25, 1), reach, 30.0], "body_back_q": [Vector3(-0.5, 0.3, -1), reach, 30.0],
+			"body_side": [Vector3(1, 0.1, 0), reach, 30.0], "body_back": [Vector3(0, 0.35, -1), reach, 30.0]}
 	var modes := {"none": [Viewport.MSAA_DISABLED, Viewport.SCREEN_SPACE_AA_DISABLED, false], "msaa2": [Viewport.MSAA_2X, Viewport.SCREEN_SPACE_AA_DISABLED, false],
 		"fxaa": [Viewport.MSAA_DISABLED, Viewport.SCREEN_SPACE_AA_FXAA, false], "taa": [Viewport.MSAA_DISABLED, Viewport.SCREEN_SPACE_AA_DISABLED, true]}
 	var wanted: PackedStringArray = args[3].split(",") if args.size() > 3 else PackedStringArray(modes.keys())
