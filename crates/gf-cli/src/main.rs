@@ -69,8 +69,11 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
               (the spring-bone chains simulated offline against the clip; export-glb takes the same --bake options)
   dress --character BUILD.glb --source SOURCE.glb --items DIR[;DIR...] --out OUT.glb
         (--posed POSED_BONES.json | --posed-check skip) [--frames FRAMES.glb] [--scalp HEAD_NODE [--scalp-material HeadSkin]] [--skin N]
+        [--repaint FROM[,FROM]=TO]
               (items skinned on the source skeleton, moved onto a character that another tool posed and cut; without --frames
-              the source frames come from the posed bones' rest_global; the record goes to OUT.glb.dress.json)
+              the source frames come from the posed bones' rest_global; --repaint gives the character's primitives that use
+              material FROM the character's material TO, e.g. Shirt=Skin for the bare forearms below a garment's sleeves;
+              the record goes to OUT.glb.dress.json)
   dress-gate --character BUILD.glb --source SOURCE.glb (--posed POSED_BONES.json | --frames FRAMES.glb) [--build-info BUILD_INFO.json]
              [--limit-mm 1] [--neck-band-m 0.06] [--neck-joints neck_01,head] [--out REPORT.json]
               (the source's own body moved as an item and measured to the character per surface)

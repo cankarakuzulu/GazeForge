@@ -802,6 +802,41 @@ fn scalp(doc: &mut Value, bin: &mut Vec<u8>, skin: usize, node_name: &str, mater
               "method": "per vertex, the hair's optical depth (cards only, alpha-weighted) summed along the normal from 1 to 30 mm; coverage 1 - exp(-depth), two neighbour-mean passes; COLOR_0 = lerp(1, hair / skin per channel, coverage), clamped to [0, 1], linear (glTF); the primitive gets its own copy of its material"}))
 }
 
+fn repaint(doc: &mut Value, skin: usize, spec: &str) -> Result<Value, String> {
+    let (from, to) = spec.split_once('=').ok_or_else(|| format!("--repaint {spec}: FROM[,FROM]=TO expected"))?;
+    let from: Vec<&str> = from.split(',').filter(|x| !x.is_empty()).collect();
+    fn named(doc: &Value, name: &str) -> Vec<usize> {
+        doc["materials"].as_array().into_iter().flatten().enumerate().filter(|(_, m)| m["name"] == json!(name)).map(|(i, _)| i).collect()
+    }
+    let target = match named(doc, to)[..] {
+        [one] => one,
+        ref many => return Err(format!("--repaint: {} materials are named {to}; one is expected", many.len())),
+    };
+    let mut rows = Vec::new();
+    for name in &from {
+        let ids = named(doc, name);
+        if ids.is_empty() {
+            return Err(format!("--repaint: no material is named {name}"));
+        }
+        let meshes: Vec<usize> = doc["nodes"].as_array().into_iter().flatten()
+            .filter(|n| n["skin"].as_u64() == Some(skin as u64)).filter_map(|n| n["mesh"].as_u64().map(|m| m as usize)).collect();
+        let mut count = 0usize;
+        for m in meshes {
+            for prim in doc["meshes"][m]["primitives"].as_array_mut().into_iter().flatten() {
+                if prim["material"].as_u64().is_some_and(|x| ids.contains(&(x as usize))) {
+                    prim["material"] = json!(target);
+                    count += 1;
+                }
+            }
+        }
+        if count == 0 {
+            return Err(format!("--repaint: no primitive of the character's skin uses {name}"));
+        }
+        rows.push(json!({"from": name, "to": to, "primitives": count}));
+    }
+    Ok(json!(rows))
+}
+
 fn frames_from_posed(path: &str, src: &Skel) -> Result<(Skel, Value), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
@@ -1419,6 +1454,10 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
         }
         None => Value::Null,
     };
+    let repaint_row = match opts.get("repaint") {
+        Some(spec) => repaint(&mut doc, skin, spec)?,
+        None => Value::Null,
+    };
     while bin.len() % 4 != 0 {
         bin.push(0);
     }
@@ -1430,8 +1469,8 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
         "command": command.iter().map(|(k, v)| format!("--{k} {v}")).collect::<Vec<_>>().join(" "),
         "inputs": {"character": {"path": character_path, "hash": hash(&character_bytes)}, "source": {"path": source_path, "hash": source_hash}},
         "skin": skin, "joints": {"character": target.names.len(), "source": src.names.len(), "folded": f.dropped.len()},
-        "posed_check": posed, "frames": frames_row, "items": rows, "scalp": scalp_row, "colliders": capsule_rows, "chain_joints": new_joints.iter().map(|j| j.name.clone()).collect::<Vec<_>>(),
-        "method": "each item vertex's weights move from every source joint to its nearest ancestor that the character keeps; the vertex moves by the weighted sum of B_character * inverse(B_source) of those joints, both from the inverse bind matrices; the four largest weights are kept and made to sum to 1; hair is shaded after the move, with every primitive of the character's skin as an occluder"});
+        "posed_check": posed, "frames": frames_row, "items": rows, "scalp": scalp_row, "repaint": repaint_row, "colliders": capsule_rows, "chain_joints": new_joints.iter().map(|j| j.name.clone()).collect::<Vec<_>>(),
+        "method": "each item vertex's weights move from every source joint to its nearest ancestor that the character keeps; the vertex moves by the weighted sum of B_character * inverse(B_source) of those joints, both from the inverse bind matrices; the four largest weights (eight when the item has two weight sets) are kept and made to sum to 1; hair is shaded after the move, with every primitive of the character's skin as an occluder"});
     doc["asset"]["extras"]["gazeforge_dress"] = provenance.clone();
     let bytes = gf_io::gltf::assemble(&doc, &bin)?;
     std::fs::write(&out_path, &bytes).map_err(|e| format!("{out_path}: {e}"))?;
@@ -1763,5 +1802,22 @@ mod tests {
         let w = [[1.0f32, 0.0, 0.0, 0.0]; 3];
         let other = skinned(&["root", "a"], &[translate([0.0, 0.0, 0.0]), translate([0.0, 1.05, 0.0])], Some((&p, &j, &w)));
         assert!(item_joint_map(&other, 0, &src, &[]).unwrap_err().contains("not made on the source's rest"));
+    }
+
+    #[test]
+    fn repaint_changes_only_the_skins_primitives_and_refuses_an_unknown_name() {
+        let mut doc = json!({
+            "materials": [{"name": "Skin"}, {"name": "Shirt"}, {"name": "Boots"}],
+            "meshes": [{"primitives": [{"material": 1}, {"material": 2}]}, {"primitives": [{"material": 1}]}],
+            "nodes": [{"mesh": 0, "skin": 0}, {"mesh": 1}]
+        });
+        let row = repaint(&mut doc, 0, "Shirt=Skin").unwrap();
+        assert_eq!(row, json!([{"from": "Shirt", "to": "Skin", "primitives": 1}]));
+        assert_eq!(doc["meshes"][0]["primitives"][0]["material"], json!(0));
+        assert_eq!(doc["meshes"][0]["primitives"][1]["material"], json!(2));
+        assert_eq!(doc["meshes"][1]["primitives"][0]["material"], json!(1));
+        assert!(repaint(&mut doc, 0, "Gloves=Skin").is_err());
+        assert!(repaint(&mut doc, 0, "Boots=Nothing").is_err());
+        assert!(repaint(&mut doc, 0, "Shirt=Skin").is_err());
     }
 }
