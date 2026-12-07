@@ -204,7 +204,7 @@ pub fn shade_cards(opts: &Options) -> Result<Value, String> {
               "limits": "the cards are taken as one rigid shape (no skin is written; vertex order is kept so that weights made for the cards file still fit); occluders farther than the margin outside the cards' box do not shadow"}))
 }
 
-fn extension_value() -> Value {
+pub(crate) fn extension_value() -> Value {
     json!({"version": 1, "model": "karis-2016",
            "attributes": {"sh0_3": ATTRIBUTES[0], "sh4_7": ATTRIBUTES[1], "sh8_normal": ATTRIBUTES[2], "strand": ATTRIBUTES[3]},
            "basis": "real spherical harmonics, bands 0 to 2, in the order y00, y1-1(y), y10(z), y11(x), y2-2(xy), y2-1(yz), y20(3z2-1), y21(xz), y22(x2-y2), of the bind-pose mesh space",

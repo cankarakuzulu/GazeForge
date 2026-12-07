@@ -113,6 +113,8 @@ fn run(args: &[String]) -> Result<Value, String> {
         Some("collide-lids") => options(&args[1..]).and_then(|o| tasks::collide_lids(&o)),
         Some("export-glb") => options(&args[1..]).and_then(|o| mesh::export_glb(&o)),
         Some("hair-shade") => options(&args[1..]).and_then(|o| gf_api::tasks::hair_shading::shade_cards(&o)),
+        Some("dress") => options(&args[1..]).and_then(|o| gf_api::tasks::dress::dress(&o)),
+        Some("dress-gate") => options(&args[1..]).and_then(|o| gf_api::tasks::dress::gate(&o)),
         Some("gates") => match args.get(1).map(String::as_str) {
             Some("shell") => options(&args[2..]).and_then(|o| mesh::gates_shell(&o)),
             Some("game") => options(&args[2..]).and_then(|o| mesh::gates_game(&o)),

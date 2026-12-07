@@ -1,0 +1,1094 @@
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::time::Instant;
+
+use gf_core::body::closest_point_triangle;
+use gf_geom::hair_shadow::{self, Alpha, Cards, Grid, Params, Solid};
+use gf_io::gltf::{Lod, Material, MaterialExtension};
+use serde_json::{Value, json};
+
+use super::Options;
+use super::hair_shading::{ATTRIBUTES, EXTENSION};
+
+pub const ITEM_FORMAT: &str = "gazeforge-item";
+const IBM_TOLERANCE: f64 = 1e-4;
+const DROPPED_TOLERANCE: f64 = 1e-5;
+
+type M4 = [[f64; 4]; 4];
+
+fn identity() -> M4 {
+    std::array::from_fn(|i| std::array::from_fn(|j| if i == j { 1.0 } else { 0.0 }))
+}
+
+fn mul(a: &M4, b: &M4) -> M4 {
+    std::array::from_fn(|i| std::array::from_fn(|j| (0..4).map(|k| a[i][k] * b[k][j]).sum()))
+}
+
+fn invert(m: &M4) -> Result<M4, String> {
+    let mut a = *m;
+    let mut inv = identity();
+    for c in 0..4 {
+        let p = (c..4).max_by(|&x, &y| a[x][c].abs().total_cmp(&a[y][c].abs())).unwrap();
+        if a[p][c].abs() < 1e-12 {
+            return Err("a matrix is singular".into());
+        }
+        a.swap(c, p);
+        inv.swap(c, p);
+        let d = a[c][c];
+        for j in 0..4 {
+            a[c][j] /= d;
+            inv[c][j] /= d;
+        }
+        for r in 0..4 {
+            if r != c {
+                let f = a[r][c];
+                for j in 0..4 {
+                    a[r][j] -= f * a[c][j];
+                    inv[r][j] -= f * inv[c][j];
+                }
+            }
+        }
+    }
+    Ok(inv)
+}
+
+fn max_diff(a: &M4, b: &M4) -> f64 {
+    (0..4).flat_map(|i| (0..4).map(move |j| (i, j))).map(|(i, j)| (a[i][j] - b[i][j]).abs()).fold(0.0, f64::max)
+}
+
+fn point(m: &M4, p: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2] + m[i][3])
+}
+
+fn row_major(v: &Value) -> Result<M4, String> {
+    let a = v.as_array().filter(|a| a.len() == 4 || a.len() == 16).ok_or("a matrix is not 4x4")?;
+    if a.len() == 16 {
+        let f: Vec<f64> = a.iter().map(|x| x.as_f64().ok_or("a matrix entry is not a number")).collect::<Result<_, _>>()?;
+        return Ok(std::array::from_fn(|i| std::array::from_fn(|j| f[i * 4 + j])));
+    }
+    let mut m = [[0.0; 4]; 4];
+    for (i, row) in a.iter().enumerate() {
+        let r = row.as_array().filter(|r| r.len() == 4).ok_or("a matrix row is not 4 numbers")?;
+        for (j, x) in r.iter().enumerate() {
+            m[i][j] = x.as_f64().ok_or("a matrix entry is not a number")?;
+        }
+    }
+    Ok(m)
+}
+
+struct Glb {
+    doc: Value,
+    bin: Vec<u8>,
+}
+
+impl Glb {
+    fn read(path: &str) -> Result<(Glb, Vec<u8>), String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        let (doc, bin) = gf_io::gltf::chunks(&bytes).map_err(|e| format!("{path}: {e}"))?;
+        if doc["buffers"].as_array().is_some_and(|b| b.len() > 1 || b.iter().any(|x| x.get("uri").is_some())) {
+            return Err(format!("{path}: only a glb with its one embedded buffer is read"));
+        }
+        Ok((Glb { doc, bin: bin.to_vec() }, bytes))
+    }
+
+    fn accessor(&self, index: u64) -> Result<(usize, Vec<f64>), String> {
+        let a = &self.doc["accessors"][index as usize];
+        if a.get("sparse").is_some() {
+            return Err(format!("accessor {index} is sparse; dress reads plain accessors only"));
+        }
+        let width = match a["type"].as_str() {
+            Some("SCALAR") => 1,
+            Some("VEC2") => 2,
+            Some("VEC3") => 3,
+            Some("VEC4") => 4,
+            Some("MAT4") => 16,
+            other => return Err(format!("accessor {index} has type {other:?}")),
+        };
+        let count = a["count"].as_u64().ok_or("an accessor has no count")? as usize;
+        let ct = a["componentType"].as_u64().ok_or("an accessor has no component type")?;
+        let size = match ct {
+            5120 | 5121 => 1,
+            5122 | 5123 => 2,
+            5125 | 5126 => 4,
+            _ => return Err(format!("accessor {index}: component type {ct}")),
+        };
+        let normalized = a["normalized"].as_bool().unwrap_or(false);
+        let view = &self.doc["bufferViews"][a["bufferView"].as_u64().ok_or_else(|| format!("accessor {index} has no buffer view"))? as usize];
+        let stride = view["byteStride"].as_u64().map(|s| s as usize).unwrap_or(width * size);
+        let start = view["byteOffset"].as_u64().unwrap_or(0) as usize + a["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let mut out = Vec::with_capacity(count * width);
+        for e in 0..count {
+            for c in 0..width {
+                let at = start + e * stride + c * size;
+                let b = self.bin.get(at..at + size).ok_or_else(|| format!("accessor {index} runs past the binary chunk"))?;
+                let x = match ct {
+                    5120 => { let v = b[0] as i8 as f64; if normalized { (v / 127.0).max(-1.0) } else { v } }
+                    5121 => { let v = b[0] as f64; if normalized { v / 255.0 } else { v } }
+                    5122 => { let v = i16::from_le_bytes([b[0], b[1]]) as f64; if normalized { (v / 32767.0).max(-1.0) } else { v } }
+                    5123 => { let v = u16::from_le_bytes([b[0], b[1]]) as f64; if normalized { v / 65535.0 } else { v } }
+                    5125 => u32::from_le_bytes(b.try_into().unwrap()) as f64,
+                    _ => f32::from_le_bytes(b.try_into().unwrap()) as f64,
+                };
+                out.push(x);
+            }
+        }
+        Ok((width, out))
+    }
+
+    fn vecs<const N: usize>(&self, index: u64) -> Result<Vec<[f64; N]>, String> {
+        let (w, v) = self.accessor(index)?;
+        if w != N {
+            return Err(format!("accessor {index} has {w} components, {N} expected"));
+        }
+        Ok(v.chunks_exact(N).map(|c| std::array::from_fn(|i| c[i])).collect())
+    }
+
+    fn indices(&self, primitive: &Value, vertices: usize) -> Result<Vec<u32>, String> {
+        match primitive["indices"].as_u64() {
+            Some(i) => {
+                let (_, v) = self.accessor(i)?;
+                let out: Vec<u32> = v.into_iter().map(|x| x as u32).collect();
+                if out.len() % 3 != 0 || out.iter().any(|&i| i as usize >= vertices) {
+                    return Err("a primitive's indices are not triangles over its vertices".into());
+                }
+                Ok(out)
+            }
+            None => Ok((0..vertices as u32).collect()),
+        }
+    }
+
+    fn parents(&self) -> Vec<Option<usize>> {
+        let n = self.doc["nodes"].as_array().map_or(0, Vec::len);
+        let mut parent = vec![None; n];
+        for (i, node) in self.doc["nodes"].as_array().into_iter().flatten().enumerate() {
+            for c in node["children"].as_array().into_iter().flatten().filter_map(Value::as_u64) {
+                if let Some(p) = parent.get_mut(c as usize) {
+                    *p = Some(i);
+                }
+            }
+        }
+        parent
+    }
+
+    fn skin_count(&self) -> usize {
+        self.doc["skins"].as_array().map_or(0, Vec::len)
+    }
+}
+
+struct Skel {
+    names: Vec<String>,
+    ibm: Vec<M4>,
+    bind: Vec<M4>,
+    parent: Vec<Option<usize>>,
+    by_name: HashMap<String, usize>,
+}
+
+impl Skel {
+    fn read(g: &Glb, skin: usize, what: &str) -> Result<Skel, String> {
+        let s = &g.doc["skins"][skin];
+        let joints: Vec<usize> = s["joints"].as_array().ok_or_else(|| format!("{what}: skin {skin} has no joints"))?.iter().filter_map(Value::as_u64).map(|j| j as usize).collect();
+        let names: Vec<String> = joints.iter().map(|&j| g.doc["nodes"][j]["name"].as_str().map(String::from).ok_or_else(|| format!("{what}: joint node {j} has no name"))).collect::<Result<_, _>>()?;
+        let mut by_name = HashMap::new();
+        for (k, n) in names.iter().enumerate() {
+            if by_name.insert(n.clone(), k).is_some() {
+                return Err(format!("{what}: two joints are named {n}"));
+            }
+        }
+        let ibm: Vec<M4> = match s["inverseBindMatrices"].as_u64() {
+            Some(a) => {
+                let (w, v) = g.accessor(a)?;
+                if w != 16 || v.len() != 16 * joints.len() {
+                    return Err(format!("{what}: the inverse bind matrices do not match the joints"));
+                }
+                v.chunks_exact(16).map(|c| std::array::from_fn(|i| std::array::from_fn(|j| c[j * 4 + i]))).collect()
+            }
+            None => return Err(format!("{what}: skin {skin} has no inverse bind matrices")),
+        };
+        let bind = ibm.iter().map(invert).collect::<Result<Vec<_>, _>>().map_err(|e| format!("{what}: {e}"))?;
+        let node_parent = g.parents();
+        let joint_of: HashMap<usize, usize> = joints.iter().enumerate().map(|(k, &n)| (n, k)).collect();
+        let parent = joints.iter().map(|&n| {
+            let mut p = node_parent[n];
+            while let Some(x) = p {
+                if let Some(&k) = joint_of.get(&x) {
+                    return Some(k);
+                }
+                p = node_parent[x];
+            }
+            None
+        }).collect();
+        Ok(Skel { names, ibm, bind, parent, by_name })
+    }
+}
+
+struct Fit {
+    kept_of_source: Vec<usize>,
+    delta: Vec<M4>,
+    dropped: Vec<String>,
+}
+
+fn frames_check(source: &Skel, frames: &Skel) -> Result<Value, String> {
+    let mut worst = (0.0f64, String::new());
+    for (k, name) in source.names.iter().enumerate() {
+        let &j = frames.by_name.get(name).ok_or_else(|| format!("--frames has no joint {name}"))?;
+        let d = (0..3).map(|i| (source.bind[k][i][3] - frames.bind[j][i][3]).abs()).fold(0.0, f64::max);
+        if d > worst.0 {
+            worst = (d, name.clone());
+        }
+    }
+    if worst.0 > IBM_TOLERANCE {
+        return Err(format!("--frames: joint {} stands {:.2e} m from the source's (limit {IBM_TOLERANCE:.0e}): not the same rest, or not the same mesh space", worst.1, worst.0));
+    }
+    Ok(json!({"joints": source.names.len(), "worst_position_m": worst.0, "joint": worst.1}))
+}
+
+fn fit(source: &Skel, target: &Skel, frames: Option<&Skel>) -> Result<Fit, String> {
+    let rest = frames.unwrap_or(source);
+    let mut delta = Vec::with_capacity(target.names.len());
+    for name in &target.names {
+        let &s = rest.by_name.get(name).ok_or_else(|| format!("the character's joint {name} is not in the source skeleton"))?;
+        delta.push(mul(&target.bind[target.by_name[name]], &rest.ibm[s]));
+    }
+    let mut kept_of_source = Vec::with_capacity(source.names.len());
+    let mut dropped = Vec::new();
+    for (k, name) in source.names.iter().enumerate() {
+        let mut j = Some(k);
+        let mut found = None;
+        while let Some(x) = j {
+            if let Some(&t) = target.by_name.get(&source.names[x]) {
+                found = Some(t);
+                break;
+            }
+            j = source.parent[x];
+        }
+        let t = found.ok_or_else(|| format!("the source joint {name} has no ancestor in the character's skeleton"))?;
+        if !target.by_name.contains_key(name) {
+            dropped.push(name.clone());
+        }
+        kept_of_source.push(t);
+    }
+    Ok(Fit { kept_of_source, delta, dropped })
+}
+
+fn posed_check(path: &str, source: &Skel, target: &Skel, f: &Fit) -> Result<Value, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    if v["skinning"]["preserve_volume"].as_bool() != Some(false) {
+        return Err(format!("{path}: skinning.preserve_volume must be false (dual-quaternion skinning is not what dress reproduces)"));
+    }
+    let bones = v["bones"].as_object().ok_or_else(|| format!("{path}: no bones"))?;
+    let mut d: BTreeMap<&str, M4> = BTreeMap::new();
+    for (name, b) in bones {
+        let p = row_major(&b["posed_global"]).map_err(|e| format!("{path}: {name}: {e}"))?;
+        let r = row_major(&b["rest_global"]).map_err(|e| format!("{path}: {name}: {e}"))?;
+        d.insert(name.as_str(), mul(&p, &invert(&r).map_err(|e| format!("{path}: {name}: {e}"))?));
+    }
+    let missing: Vec<&String> = source.names.iter().filter(|n| !d.contains_key(n.as_str())).collect();
+    if !missing.is_empty() {
+        return Err(format!("{path}: {} source joints are not in the file, first {}", missing.len(), missing[0]));
+    }
+    let mut worst = (0.0f64, String::new());
+    for name in &f.dropped {
+        let kept = &target.names[f.kept_of_source[source.by_name[name]]];
+        let e = max_diff(&d[name.as_str()], &d[kept.as_str()]);
+        if e > worst.0 {
+            worst = (e, name.clone());
+        }
+    }
+    if worst.0 > DROPPED_TOLERANCE {
+        return Err(format!("{path}: the dropped joint {} moves {:.2e} away from its kept ancestor's delta (limit {DROPPED_TOLERANCE:.0e}): the build posed a bone the character does not keep, so folding its weights is wrong", worst.1, worst.0));
+    }
+    let g = row_major(&v["to_gltf"]).map_err(|e| format!("{path}: to_gltf: {e}"))?;
+    let gi = invert(&g)?;
+    let mut frames: Vec<M4> = Vec::new();
+    for (t, name) in target.names.iter().enumerate() {
+        let dg = mul(&mul(&g, &d[name.as_str()]), &gi);
+        frames.push(mul(&f.delta[t], &invert(&dg)?));
+    }
+    let spread = frames.iter().map(|a| max_diff(a, &frames[0])).fold(0.0, f64::max);
+    Ok(json!({"file": path, "dropped_joints": f.dropped.len(), "dropped_worst": {"joint": worst.1, "max_abs": worst.0, "limit": DROPPED_TOLERANCE},
+              "preserve_volume": false,
+              "calibration": {"what": "for every kept joint, (our delta from the inverse bind matrices) times the inverse of (to_gltf . their delta . inverse to_gltf); one constant matrix is expected", "spread_max_abs": spread, "matrix": frames[0]}}))
+}
+
+struct Moved {
+    positions: Vec<[f64; 3]>,
+    normals: Option<Vec<[f64; 3]>>,
+    uvs: Option<Vec<[f64; 2]>>,
+    joints: Vec<[u16; 4]>,
+    weights: Vec<[f32; 4]>,
+    indices: Vec<u32>,
+    material: Option<u64>,
+}
+
+fn move_primitive(g: &Glb, primitive: &Value, item_to_source: &[usize], f: &Fit) -> Result<Moved, String> {
+    let at = &primitive["attributes"];
+    if primitive["mode"].as_u64().unwrap_or(4) != 4 {
+        return Err("only triangle primitives are dressed".into());
+    }
+    let positions = g.vecs::<3>(at["POSITION"].as_u64().ok_or("a primitive has no POSITION")?)?;
+    let n = positions.len();
+    let normals = at["NORMAL"].as_u64().map(|i| g.vecs::<3>(i)).transpose()?;
+    let uvs = at["TEXCOORD_0"].as_u64().map(|i| g.vecs::<2>(i)).transpose()?;
+    let mut sets = Vec::new();
+    for s in 0.. {
+        let (Some(j), Some(w)) = (at[format!("JOINTS_{s}")].as_u64(), at[format!("WEIGHTS_{s}")].as_u64()) else { break };
+        sets.push((g.vecs::<4>(j)?, g.vecs::<4>(w)?));
+    }
+    if sets.is_empty() {
+        return Err("a primitive of the item has no JOINTS_0/WEIGHTS_0".into());
+    }
+    let mut out = Moved { positions: Vec::with_capacity(n), normals: normals.as_ref().map(|_| Vec::with_capacity(n)), uvs, joints: Vec::with_capacity(n), weights: Vec::with_capacity(n),
+                          indices: g.indices(primitive, n)?, material: primitive["material"].as_u64() };
+    for v in 0..n {
+        let mut folded: BTreeMap<usize, f64> = BTreeMap::new();
+        for (js, ws) in &sets {
+            for c in 0..4 {
+                let w = ws[v][c];
+                if w > 0.0 {
+                    let j = js[v][c] as usize;
+                    let &s = item_to_source.get(j).ok_or_else(|| format!("vertex {v} names joint {j}, past the item's skin"))?;
+                    *folded.entry(f.kept_of_source[s]).or_default() += w;
+                }
+            }
+        }
+        let total: f64 = folded.values().sum();
+        if total <= 1e-9 {
+            return Err(format!("vertex {v} of the item has no weight"));
+        }
+        let mut m = [[0.0; 4]; 4];
+        for (&t, &w) in &folded {
+            for i in 0..4 {
+                for k in 0..4 {
+                    m[i][k] += w / total * f.delta[t][i][k];
+                }
+            }
+        }
+        out.positions.push(point(&m, positions[v]));
+        if let (Some(src), Some(dst)) = (&normals, out.normals.as_mut()) {
+            let a = [[m[0][0], m[0][1], m[0][2]], [m[1][0], m[1][1], m[1][2]], [m[2][0], m[2][1], m[2][2]]];
+            let cof = [
+                [a[1][1] * a[2][2] - a[1][2] * a[2][1], a[1][2] * a[2][0] - a[1][0] * a[2][2], a[1][0] * a[2][1] - a[1][1] * a[2][0]],
+                [a[0][2] * a[2][1] - a[0][1] * a[2][2], a[0][0] * a[2][2] - a[0][2] * a[2][0], a[0][1] * a[2][0] - a[0][0] * a[2][1]],
+                [a[0][1] * a[1][2] - a[0][2] * a[1][1], a[0][2] * a[1][0] - a[0][0] * a[1][2], a[0][0] * a[1][1] - a[0][1] * a[1][0]],
+            ];
+            let s = src[v];
+            let r: [f64; 3] = std::array::from_fn(|i| cof[i][0] * s[0] + cof[i][1] * s[1] + cof[i][2] * s[2]);
+            let l = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
+            dst.push(if l > 0.0 { r.map(|x| x / l) } else { s });
+        }
+        let mut ranked: Vec<(usize, f64)> = folded.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        ranked.truncate(4);
+        let kept: f64 = ranked.iter().map(|x| x.1).sum();
+        let mut j = [0u16; 4];
+        let mut w = [0f32; 4];
+        for (c, (t, x)) in ranked.iter().enumerate() {
+            j[c] = *t as u16;
+            w[c] = (x / kept) as f32;
+        }
+        out.joints.push(j);
+        out.weights.push(w);
+    }
+    Ok(out)
+}
+
+struct Appender<'a> {
+    doc: &'a mut Value,
+    bin: &'a mut Vec<u8>,
+}
+
+impl Appender<'_> {
+    fn view(&mut self, bytes: &[u8], target: Option<u64>) -> u64 {
+        while self.bin.len() % 4 != 0 {
+            self.bin.push(0);
+        }
+        let mut v = json!({"buffer": 0, "byteOffset": self.bin.len(), "byteLength": bytes.len()});
+        if let Some(t) = target {
+            v["target"] = json!(t);
+        }
+        self.bin.extend_from_slice(bytes);
+        push(&mut self.doc["bufferViews"], v)
+    }
+
+    fn floats(&mut self, data: &[f32], width: usize, bounds: bool) -> u64 {
+        let ty = ["", "SCALAR", "VEC2", "VEC3", "VEC4"][width];
+        let bytes: Vec<u8> = data.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let view = self.view(&bytes, Some(34962));
+        let mut a = json!({"bufferView": view, "componentType": 5126, "count": data.len() / width, "type": ty});
+        if bounds {
+            let lo: Vec<f32> = (0..width).map(|c| data.iter().skip(c).step_by(width).copied().fold(f32::INFINITY, f32::min)).collect();
+            let hi: Vec<f32> = (0..width).map(|c| data.iter().skip(c).step_by(width).copied().fold(f32::NEG_INFINITY, f32::max)).collect();
+            a["min"] = json!(lo);
+            a["max"] = json!(hi);
+        }
+        push(&mut self.doc["accessors"], a)
+    }
+
+    fn joints(&mut self, data: &[[u16; 4]], wide: bool) -> u64 {
+        let bytes: Vec<u8> = if wide { data.iter().flatten().flat_map(|x| x.to_le_bytes()).collect() } else { data.iter().flatten().map(|&x| x as u8).collect() };
+        let view = self.view(&bytes, Some(34962));
+        push(&mut self.doc["accessors"], json!({"bufferView": view, "componentType": if wide { 5123 } else { 5121 }, "count": data.len(), "type": "VEC4"}))
+    }
+
+    fn indices(&mut self, data: &[u32]) -> u64 {
+        let bytes: Vec<u8> = data.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let view = self.view(&bytes, Some(34963));
+        push(&mut self.doc["accessors"], json!({"bufferView": view, "componentType": 5125, "count": data.len(), "type": "SCALAR"}))
+    }
+}
+
+fn push(list: &mut Value, v: Value) -> u64 {
+    if !list.is_array() {
+        *list = json!([]);
+    }
+    let a = list.as_array_mut().unwrap();
+    a.push(v);
+    (a.len() - 1) as u64
+}
+
+fn copy_material(from: &Glb, material: u64, out: &mut Appender) -> Result<u64, String> {
+    let mut m = from.doc["materials"][material as usize].clone();
+    let mut textures: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut err = None;
+    remap_textures(&mut m, false, &mut |t| match copy_texture(from, t, out) {
+        Ok(n) => *textures.entry(t).or_insert(n),
+        Err(e) => {
+            err = Some(e);
+            t
+        }
+    });
+    if let Some(e) = err {
+        return Err(e);
+    }
+    for name in m["extensions"].as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default() {
+        let used = out.doc["extensionsUsed"].as_array().cloned().unwrap_or_default();
+        if !used.iter().any(|u| u == &json!(name)) {
+            push(&mut out.doc["extensionsUsed"], json!(name));
+        }
+    }
+    Ok(push(&mut out.doc["materials"], m))
+}
+
+fn remap_textures(v: &mut Value, in_texture: bool, f: &mut impl FnMut(u64) -> u64) {
+    match v {
+        Value::Object(o) => {
+            for (k, x) in o.iter_mut() {
+                if in_texture && k == "index" {
+                    if let Some(t) = x.as_u64() {
+                        *x = json!(f(t));
+                    }
+                } else {
+                    let lower = k.to_ascii_lowercase();
+                    remap_textures(x, lower.ends_with("texture") || lower.ends_with("textures"), f);
+                }
+            }
+        }
+        Value::Array(a) => {
+            for x in a {
+                remap_textures(x, in_texture, f);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn copy_texture(from: &Glb, texture: u64, out: &mut Appender) -> Result<u64, String> {
+    let t = &from.doc["textures"][texture as usize];
+    let mut nt = json!({});
+    if let Some(s) = t["sampler"].as_u64() {
+        nt["sampler"] = json!(push(&mut out.doc["samplers"], from.doc["samplers"][s as usize].clone()));
+    }
+    let img = t["source"].as_u64().ok_or("an item texture has no source image")?;
+    let image = &from.doc["images"][img as usize];
+    let view = image["bufferView"].as_u64().ok_or("an item image is not embedded in the glb")?;
+    let bv = &from.doc["bufferViews"][view as usize];
+    let start = bv["byteOffset"].as_u64().unwrap_or(0) as usize;
+    let len = bv["byteLength"].as_u64().unwrap_or(0) as usize;
+    let bytes = from.bin.get(start..start + len).ok_or("an item image runs past the binary chunk")?.to_vec();
+    let nv = out.view(&bytes, None);
+    let mut ni = json!({"bufferView": nv, "mimeType": image["mimeType"].as_str().unwrap_or("image/png")});
+    if let Some(name) = image["name"].as_str() {
+        ni["name"] = json!(name);
+    }
+    nt["source"] = json!(push(&mut out.doc["images"], ni));
+    Ok(push(&mut out.doc["textures"], nt))
+}
+
+struct Item {
+    dir: String,
+    spec: Value,
+    glb: Glb,
+    glb_bytes: Vec<u8>,
+}
+
+fn read_item(dir: &str) -> Result<Item, String> {
+    let spec_path = Path::new(dir).join("item.json");
+    let text = std::fs::read_to_string(&spec_path).map_err(|e| format!("{}: {e}", spec_path.display()))?;
+    let spec: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", spec_path.display()))?;
+    if spec["format"] != ITEM_FORMAT || spec["version"] != 1 {
+        return Err(format!("{}: format must be \"{ITEM_FORMAT}\" version 1", spec_path.display()));
+    }
+    let glb_path = Path::new(dir).join(spec["glb"].as_str().unwrap_or("item.glb"));
+    let (glb, glb_bytes) = Glb::read(&glb_path.display().to_string())?;
+    Ok(Item { dir: dir.to_string(), spec, glb, glb_bytes })
+}
+
+fn skinned_primitives(g: &Glb, skin: usize) -> Vec<(usize, String, usize, Value)> {
+    let mut out = Vec::new();
+    for (i, node) in g.doc["nodes"].as_array().into_iter().flatten().enumerate() {
+        if node["skin"].as_u64() == Some(skin as u64)
+            && let Some(m) = node["mesh"].as_u64()
+        {
+            for (p, prim) in g.doc["meshes"][m as usize]["primitives"].as_array().into_iter().flatten().enumerate() {
+                out.push((i, node["name"].as_str().unwrap_or("").to_string(), p, prim.clone()));
+            }
+        }
+    }
+    out
+}
+
+fn item_joint_map(item: &Glb, skin: usize, source: &Skel) -> Result<Vec<usize>, String> {
+    let s = Skel::read(item, skin, "item")?;
+    let mut map = Vec::with_capacity(s.names.len());
+    let mut worst = 0.0f64;
+    for (k, name) in s.names.iter().enumerate() {
+        let &j = source.by_name.get(name).ok_or_else(|| format!("the item's joint {name} is not in the source skeleton"))?;
+        worst = worst.max(max_diff(&s.ibm[k], &source.ibm[j]));
+        map.push(j);
+    }
+    if worst > IBM_TOLERANCE {
+        return Err(format!("the item's inverse bind matrices differ from the source's by {worst:.2e} (limit {IBM_TOLERANCE:.0e}): the item was not made on the source's rest pose"));
+    }
+    Ok(map)
+}
+
+fn character_skin(g: &Glb, opts: &Options) -> Result<usize, String> {
+    match opts.get("skin") {
+        Some(s) => s.parse().map_err(|_| format!("--skin {s} is not a number")),
+        None if g.skin_count() == 1 => Ok(0),
+        None => Err(format!("the character has {} skins; name one with --skin", g.skin_count())),
+    }
+}
+
+fn occluders(g: &Glb, skin: usize) -> Result<Occluders, String> {
+    let mut ps = Vec::new();
+    let mut is = Vec::new();
+    let mut names = Vec::new();
+    for (_, name, p, prim) in skinned_primitives(g, skin) {
+        let pos = g.vecs::<3>(prim["attributes"]["POSITION"].as_u64().ok_or("a character primitive has no POSITION")?)?;
+        is.push(g.indices(&prim, pos.len())?);
+        ps.push(pos.iter().map(|q| q.map(|x| x as f32)).collect());
+        names.push(format!("{name}#{p}"));
+    }
+    Ok(Occluders { positions: ps, indices: is, names })
+}
+
+struct Occluders {
+    positions: Vec<Vec<[f32; 3]>>,
+    indices: Vec<Vec<u32>>,
+    names: Vec<String>,
+}
+
+fn hair_attributes(moved: &Moved, cover: &(usize, usize, Vec<u8>), channel: usize, occ: &Occluders) -> Result<(Vec<(String, Vec<f32>)>, Value), String> {
+    let positions: Vec<[f32; 3]> = moved.positions.iter().map(|p| p.map(|x| x as f32)).collect();
+    let uvs: Vec<[f32; 2]> = moved.uvs.as_ref().ok_or("a hair item needs TEXCOORD_0")?.iter().map(|u| u.map(|x| x as f32)).collect();
+    let normals: Vec<[f32; 3]> = moved.normals.as_ref().ok_or("a hair item needs NORMAL")?.iter().map(|n| n.map(|x| x as f32)).collect();
+    let p = Params::default();
+    let cards = [Cards { positions: &positions, uvs: &uvs, indices: &moved.indices, alpha: Alpha { width: cover.0, height: cover.1, rgba: &cover.2, channel } }];
+    let solids: Vec<Solid> = occ.positions.iter().zip(&occ.indices).map(|(p, i)| Solid { positions: p, indices: i }).collect();
+    let grid = Grid::new(&cards, &solids, &p)?;
+    let field = hair_shadow::Field::bake(&grid, &p);
+    let (sh, own_walk) = field.sample(&grid, &positions, &p);
+    let strand = hair_shadow::strand_directions(&positions, &normals, &uvs, &moved.indices);
+    let n = positions.len();
+    let mut v = [Vec::with_capacity(n * 4), Vec::with_capacity(n * 4), Vec::with_capacity(n * 4), Vec::with_capacity(n * 4)];
+    for k in 0..n {
+        let (c, nr, s) = (sh[k], normals[k], strand[k]);
+        v[0].extend_from_slice(&[c[0], c[1], c[2], c[3]]);
+        v[1].extend_from_slice(&[c[4], c[5], c[6], c[7]]);
+        v[2].extend_from_slice(&[c[8], nr[0], nr[1], nr[2]]);
+        v[3].extend_from_slice(&[s[0], s[1], s[2], if s == [0.0; 3] { 0.0 } else { 1.0 }]);
+    }
+    let mut mean: Vec<f64> = sh.iter().map(|c| c[0] as f64 * 0.282095).collect();
+    mean.sort_by(f64::total_cmp);
+    let q = |f: f64| mean.get(((mean.len() as f64 - 1.0) * f) as usize).copied().unwrap_or(0.0);
+    let report = json!({"occluders": occ.names, "grid": {"dims": grid.dims, "voxel_m": grid.voxel_m, "samples": grid.samples, "baked_cells": field.baked_cells()},
+                        "own_walk_vertices": own_walk, "no_strand_direction": strand.iter().filter(|s| **s == [0.0; 3]).count(),
+                        "mean_transmittance_p10_p50_p90": [q(0.1), q(0.5), q(0.9)]});
+    Ok((ATTRIBUTES.iter().zip(v).map(|(a, x)| (a.to_string(), x)).collect(), report))
+}
+
+fn hair_material(spec: &Value, cover: &(usize, usize, Vec<u8>), channel: usize) -> Result<Glb, String> {
+    let colour: Vec<f32> = match spec["hair"]["colour"].as_array() {
+        Some(a) => a.iter().map(|x| x.as_f64().map(|f| f as f32).ok_or("hair.colour must be numbers")).collect::<Result<_, _>>()?,
+        None => vec![0.30, 0.18, 0.10],
+    };
+    if colour.len() != 3 || colour.iter().any(|c| !(0.0..=1.0).contains(c)) {
+        return Err("hair.colour must be three numbers in [0, 1] (linear red, green, blue)".into());
+    }
+    let cutoff = spec["hair"]["cutoff"].as_f64().unwrap_or(0.3) as f32;
+    if !(0.0..1.0).contains(&cutoff) {
+        return Err(format!("hair.cutoff {cutoff} is not in [0, 1)"));
+    }
+    let mut cover_rgba = Vec::with_capacity(cover.0 * cover.1 * 4);
+    for px in cover.2.chunks_exact(4) {
+        cover_rgba.extend_from_slice(&[255, 255, 255, px[channel]]);
+    }
+    let material = Material { name: spec["name"].as_str().unwrap_or("Hair").to_string() + "_cards", base_color: [colour[0], colour[1], colour[2], 1.0],
+                              base_texture: Some(gf_io::png::rgba(cover.0, cover.1, &cover_rgba)?), roughness: 0.6, double_sided: true, alpha_cutoff: Some(cutoff),
+                              extension: Some(MaterialExtension { name: EXTENSION, value: super::hair_shading::extension_value(), textures: vec![] }), repeat: true, ..Default::default() };
+    let lod = Lod { name: "m".into(), positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], normals: vec![[0.0, 0.0, 1.0]; 3], uvs: vec![[0.0; 2]; 3], indices: vec![0, 1, 2],
+                    morphs: vec![], skin: None, material: Some(0), custom: vec![] };
+    let (bytes, _) = gf_io::gltf::glb_with_root(&[], &[lod], &[], gf_io::gltf::Sparse::Never, json!({}), "gazeforge dress", None, &[], &[material], None)?;
+    let (doc, bin) = gf_io::gltf::chunks(&bytes)?;
+    Ok(Glb { doc, bin: bin.to_vec() })
+}
+
+fn read_frames(opts: &Options, src: &Skel) -> Result<(Option<Skel>, Value), String> {
+    let Some(path) = opts.get("frames") else {
+        return Ok((None, json!({"from": "the source's own inverse bind matrices"})));
+    };
+    let (g, bytes) = Glb::read(path)?;
+    if g.skin_count() != 1 {
+        return Err(format!("--frames {path}: one skin is expected"));
+    }
+    let s = Skel::read(&g, 0, "frames")?;
+    let check = frames_check(src, &s)?;
+    Ok((Some(s), json!({"from": path, "hash": hash(&bytes), "check": check})))
+}
+
+fn hash(bytes: &[u8]) -> String {
+    gf_core::hash::reference(&gf_core::hash::sha256_hex(bytes))
+}
+
+pub fn dress(opts: &Options) -> Result<Value, String> {
+    let t0 = Instant::now();
+    let need = |k: &str| opts.get(k).cloned().ok_or_else(|| format!("dress needs --{k}"));
+    let character_path = need("character")?;
+    let source_path = need("source")?;
+    let out_path = need("out")?;
+    let items: Vec<String> = need("items")?.split(';').filter(|x| !x.is_empty()).map(String::from).collect();
+    if items.is_empty() {
+        return Err("--items names no item folder".into());
+    }
+    let (mut character, character_bytes) = Glb::read(&character_path)?;
+    let (source, source_bytes) = Glb::read(&source_path)?;
+    let skin = character_skin(&character, opts)?;
+    let target = Skel::read(&character, skin, "character")?;
+    if source.skin_count() != 1 {
+        return Err(format!("the source has {} skins; one is expected", source.skin_count()));
+    }
+    let src = Skel::read(&source, 0, "source")?;
+    let (frames, frames_row) = read_frames(opts, &src)?;
+    let f = fit(&src, &target, frames.as_ref())?;
+    let posed = match (opts.get("posed").map(String::as_str), opts.get("posed-check").map(String::as_str)) {
+        (Some(p), None) => posed_check(p, &src, &target, &f)?,
+        (None, Some("skip")) => json!({"skipped": "--posed-check skip: no posed bones were given, so the dropped joints were NOT checked against their kept ancestors"}),
+        (Some(_), Some(_)) => return Err("give --posed or --posed-check skip, not both".into()),
+        _ => return Err("dress needs --posed FILE (the build's posed bones), or --posed-check skip to run without that check".into()),
+    };
+    let body_parent = {
+        let parents = character.parents();
+        skinned_primitives(&character, skin).first().and_then(|(node, ..)| parents[*node])
+    };
+    let occ = occluders(&character, skin)?;
+    let source_hash = hash(&source_bytes);
+    let mut rows = Vec::new();
+    let mut new_nodes = Vec::new();
+    let mut doc = character.doc.clone();
+    let mut bin = std::mem::take(&mut character.bin);
+    let wide = target.names.len() > 256;
+    for dir in &items {
+        let item = read_item(dir)?;
+        let name = item.spec["name"].as_str().ok_or_else(|| format!("{dir}: item.json has no name"))?.to_string();
+        if doc["nodes"].as_array().into_iter().flatten().any(|n| n["name"] == json!(name)) {
+            return Err(format!("the character already has a node named {name}: dress a file once, from the build's output"));
+        }
+        if let Some(h) = item.spec["source_hash"].as_str()
+            && h != source_hash
+        {
+            return Err(format!("{dir}: made on source {h}, but --source is {source_hash}"));
+        }
+        let kind = item.spec["kind"].as_str().unwrap_or("");
+        if kind != "hair" && kind != "garment" {
+            return Err(format!("{dir}: kind must be hair or garment, got {kind:?}"));
+        }
+        if kind == "garment" && item.spec["covers"].as_array().is_some_and(|c| !c.is_empty()) {
+            return Err(format!("{dir}: cutting covered body triangles is not built yet; give the garment without \"covers\""));
+        }
+        if item.glb.skin_count() != 1 {
+            return Err(format!("{dir}: the item glb has {} skins; one is expected", item.glb.skin_count()));
+        }
+        let joint_map = item_joint_map(&item.glb, 0, &src)?;
+        let prims = skinned_primitives(&item.glb, 0);
+        if prims.is_empty() {
+            return Err(format!("{dir}: no mesh uses the item's skin"));
+        }
+        let hair = if kind == "hair" {
+            let h = &item.spec["hair"];
+            let cover_path = Path::new(dir).join(h["cover"].as_str().ok_or_else(|| format!("{dir}: hair.cover is missing"))?);
+            let bytes = std::fs::read(&cover_path).map_err(|e| format!("{}: {e}", cover_path.display()))?;
+            let cover = gf_io::png::decode_rgba(&bytes).map_err(|e| format!("{}: {e}", cover_path.display()))?;
+            let channel = match h["channel"].as_str().unwrap_or("a") { "r" => 0, "g" => 1, "b" => 2, "a" => 3, c => return Err(format!("{dir}: hair.channel {c}")) };
+            let mat = hair_material(&item.spec, &cover, channel)?;
+            Some((cover, channel, hash(&bytes), mat))
+        } else {
+            None
+        };
+        let mut primitives = Vec::new();
+        let mut item_rows = Vec::new();
+        let mut triangles = 0usize;
+        let mut materials: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut hair_material_index = None;
+        for (_, _, _, prim) in &prims {
+            let moved = move_primitive(&item.glb, prim, &joint_map, &f).map_err(|e| format!("{dir}: {e}"))?;
+            triangles += moved.indices.len() / 3;
+            let shading = match &hair {
+                Some((cover, channel, ..)) => Some(hair_attributes(&moved, cover, *channel, &occ).map_err(|e| format!("{dir}: {e}"))?),
+                None => None,
+            };
+            let mut app = Appender { doc: &mut doc, bin: &mut bin };
+            let pos: Vec<f32> = moved.positions.iter().flatten().map(|&x| x as f32).collect();
+            let mut attributes = json!({"POSITION": app.floats(&pos, 3, true)});
+            if let Some(nr) = &moved.normals {
+                attributes["NORMAL"] = json!(app.floats(&nr.iter().flatten().map(|&x| x as f32).collect::<Vec<_>>(), 3, false));
+            }
+            if let Some(uv) = &moved.uvs {
+                attributes["TEXCOORD_0"] = json!(app.floats(&uv.iter().flatten().map(|&x| x as f32).collect::<Vec<_>>(), 2, false));
+            }
+            attributes["JOINTS_0"] = json!(app.joints(&moved.joints, wide));
+            attributes["WEIGHTS_0"] = json!(app.floats(&moved.weights.iter().flatten().copied().collect::<Vec<_>>(), 4, false));
+            let mut report = json!({"vertices": moved.positions.len(), "triangles": moved.indices.len() / 3});
+            if let Some((custom, r)) = shading {
+                for (name, values) in custom {
+                    attributes[name] = json!(app.floats(&values, 4, false));
+                }
+                report["hair_shading"] = r;
+            }
+            let mut p = json!({"attributes": attributes, "indices": app.indices(&moved.indices), "mode": 4});
+            match &hair {
+                Some((_, _, _, mat)) => {
+                    let m = match hair_material_index {
+                        Some(m) => m,
+                        None => *hair_material_index.insert(copy_material(mat, 0, &mut app)?),
+                    };
+                    p["material"] = json!(m);
+                }
+                None => {
+                    if let Some(m) = moved.material {
+                        let nm = match materials.get(&m) {
+                            Some(&x) => x,
+                            None => {
+                                let x = copy_material(&item.glb, m, &mut app).map_err(|e| format!("{dir}: {e}"))?;
+                                materials.insert(m, x);
+                                x
+                            }
+                        };
+                        p["material"] = json!(nm);
+                    }
+                }
+            }
+            primitives.push(p);
+            item_rows.push(report);
+        }
+        let mesh = push(&mut doc["meshes"], json!({"name": name, "primitives": primitives}));
+        let node = push(&mut doc["nodes"], json!({"name": name, "mesh": mesh, "skin": skin}));
+        new_nodes.push(node);
+        let mut row = json!({"dir": item.dir, "name": name, "kind": kind, "item_glb": hash(&item.glb_bytes), "triangles": triangles, "primitives": item_rows});
+        if let Some((_, _, h, _)) = &hair {
+            row["cover"] = json!(h);
+        }
+        rows.push(row);
+    }
+    match body_parent {
+        Some(p) => {
+            for n in &new_nodes {
+                push(&mut doc["nodes"][p]["children"], json!(n));
+            }
+        }
+        None => {
+            let scene = doc["scene"].as_u64().unwrap_or(0) as usize;
+            for n in &new_nodes {
+                push(&mut doc["scenes"][scene]["nodes"], json!(n));
+            }
+        }
+    }
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    doc["buffers"][0]["byteLength"] = json!(bin.len());
+    let mut command: Vec<(String, String)> = opts.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    command.sort();
+    let provenance = json!({
+        "tool": "gazeforge dress", "version": env!("CARGO_PKG_VERSION"),
+        "command": command.iter().map(|(k, v)| format!("--{k} {v}")).collect::<Vec<_>>().join(" "),
+        "inputs": {"character": {"path": character_path, "hash": hash(&character_bytes)}, "source": {"path": source_path, "hash": source_hash}},
+        "skin": skin, "joints": {"character": target.names.len(), "source": src.names.len(), "folded": f.dropped.len()},
+        "posed_check": posed, "frames": frames_row, "items": rows,
+        "method": "each item vertex's weights move from every source joint to its nearest ancestor that the character keeps; the vertex moves by the weighted sum of B_character * inverse(B_source) of those joints, both from the inverse bind matrices; the four largest weights are kept and made to sum to 1; hair is shaded after the move, with every primitive of the character's skin as an occluder"});
+    doc["asset"]["extras"]["gazeforge_dress"] = provenance.clone();
+    let bytes = gf_io::gltf::assemble(&doc, &bin)?;
+    std::fs::write(&out_path, &bytes).map_err(|e| format!("{out_path}: {e}"))?;
+    let out_hash = hash(&bytes);
+    let mut sidecar = provenance.clone();
+    sidecar["out"] = json!({"path": out_path, "hash": out_hash, "bytes": bytes.len()});
+    let sidecar_path = format!("{out_path}.dress.json");
+    std::fs::write(&sidecar_path, serde_json::to_vec_pretty(&sidecar).map_err(|e| e.to_string())?).map_err(|e| format!("{sidecar_path}: {e}"))?;
+    Ok(json!({"ok": true, "command": "dress", "out": out_path, "hash": out_hash, "bytes": bytes.len(), "record": sidecar_path, "items": provenance["items"],
+              "posed_check": provenance["posed_check"], "seconds": t0.elapsed().as_secs_f64()}))
+}
+
+struct TriGrid {
+    cell: f64,
+    cells: HashMap<(i64, i64, i64), Vec<u32>>,
+}
+
+impl TriGrid {
+    fn key(&self, p: [f64; 3]) -> (i64, i64, i64) {
+        ((p[0] / self.cell).floor() as i64, (p[1] / self.cell).floor() as i64, (p[2] / self.cell).floor() as i64)
+    }
+
+    fn new(positions: &[[f64; 3]], tris: &[[u32; 3]], cell: f64) -> TriGrid {
+        let mut g = TriGrid { cell, cells: HashMap::new() };
+        for (i, t) in tris.iter().enumerate() {
+            let pts = t.map(|v| positions[v as usize]);
+            let lo = g.key(std::array::from_fn(|k| pts.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min)));
+            let hi = g.key(std::array::from_fn(|k| pts.iter().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max)));
+            for x in lo.0..=hi.0 {
+                for y in lo.1..=hi.1 {
+                    for z in lo.2..=hi.2 {
+                        g.cells.entry((x, y, z)).or_default().push(i as u32);
+                    }
+                }
+            }
+        }
+        g
+    }
+
+    fn distance(&self, p: [f64; 3], positions: &[[f64; 3]], tris: &[[u32; 3]], rings: i64) -> Option<f64> {
+        let k = self.key(p);
+        let mut best: Option<f64> = None;
+        for r in 0..=rings {
+            for x in -r..=r {
+                for y in -r..=r {
+                    for z in -r..=r {
+                        if x.abs().max(y.abs()).max(z.abs()) != r {
+                            continue;
+                        }
+                        for &t in self.cells.get(&(k.0 + x, k.1 + y, k.2 + z)).into_iter().flatten() {
+                            let tri = tris[t as usize].map(|v| positions[v as usize]);
+                            let (q, _) = closest_point_triangle(p, tri[0], tri[1], tri[2]);
+                            let d = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
+                            if best.is_none_or(|b| d < b) {
+                                best = Some(d);
+                            }
+                        }
+                    }
+                }
+            }
+            if best.is_some_and(|b| b <= r as f64 * self.cell) {
+                return best;
+            }
+        }
+        best.filter(|&b| b <= rings as f64 * self.cell)
+    }
+}
+
+fn segment_distance(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+    let l2 = ab.iter().map(|x| x * x).sum::<f64>();
+    let t = if l2 > 0.0 { ((0..3).map(|i| ap[i] * ab[i]).sum::<f64>() / l2).clamp(0.0, 1.0) } else { 0.0 };
+    ((0..3).map(|i| (ap[i] - t * ab[i]).powi(2)).sum::<f64>()).sqrt()
+}
+
+pub fn gate(opts: &Options) -> Result<Value, String> {
+    let t0 = Instant::now();
+    let need = |k: &str| opts.get(k).cloned().ok_or_else(|| format!("dress-gate needs --{k}"));
+    let character_path = need("character")?;
+    let source_path = need("source")?;
+    let band_m: f64 = opts.get("neck-band-m").map(|s| s.parse().map_err(|_| format!("--neck-band-m {s} is not a number"))).transpose()?.unwrap_or(0.06);
+    let limit_mm: f64 = opts.get("limit-mm").map(|s| s.parse().map_err(|_| format!("--limit-mm {s} is not a number"))).transpose()?.unwrap_or(1.0);
+    let neck: Vec<String> = opts.get("neck-joints").cloned().unwrap_or_else(|| "neck_01,head".into()).split(',').map(String::from).collect();
+    if neck.len() != 2 {
+        return Err("--neck-joints must be two joint names, the band's segment".into());
+    }
+    let (character, character_bytes) = Glb::read(&character_path)?;
+    let (source, source_bytes) = Glb::read(&source_path)?;
+    let skin = character_skin(&character, opts)?;
+    let target = Skel::read(&character, skin, "character")?;
+    let src = Skel::read(&source, 0, "source")?;
+    let (frames, frames_row) = read_frames(opts, &src)?;
+    let f = fit(&src, &target, frames.as_ref())?;
+    let ident: Vec<usize> = (0..src.names.len()).collect();
+    let mut moved_p = Vec::new();
+    let mut moved_t: Vec<[u32; 3]> = Vec::new();
+    for (_, _, _, prim) in skinned_primitives(&source, 0) {
+        let m = move_primitive(&source, &prim, &ident, &f)?;
+        let o = moved_p.len() as u32;
+        moved_t.extend(m.indices.chunks_exact(3).map(|t| [t[0] + o, t[1] + o, t[2] + o]));
+        moved_p.extend(m.positions);
+    }
+    let rings = 3;
+    let grid = TriGrid::new(&moved_p, &moved_t, 0.02);
+    let joint_at = |name: &str| -> Result<[f64; 3], String> {
+        let &k = target.by_name.get(name).ok_or_else(|| format!("--neck-joints: the character has no joint {name}"))?;
+        Ok([target.bind[k][0][3], target.bind[k][1][3], target.bind[k][2][3]])
+    };
+    let (na, nb) = (joint_at(&neck[0])?, joint_at(&neck[1])?);
+    let mut surfaces = Vec::new();
+    let mut pass = true;
+    for (_, name, p, prim) in skinned_primitives(&character, skin) {
+        let pos = character.vecs::<3>(prim["attributes"]["POSITION"].as_u64().ok_or("a character primitive has no POSITION")?)?;
+        let material = prim["material"].as_u64().and_then(|m| character.doc["materials"][m as usize]["name"].as_str()).unwrap_or("").to_string();
+        let mut all = Vec::with_capacity(pos.len());
+        let mut outside_max = 0.0f64;
+        let mut far = 0usize;
+        let mut in_band = 0usize;
+        for q in &pos {
+            let d = grid.distance(*q, &moved_p, &moved_t, rings).unwrap_or_else(|| {
+                far += 1;
+                f64::INFINITY
+            }) * 1000.0;
+            all.push(d);
+            if segment_distance(*q, na, nb) <= band_m {
+                in_band += 1;
+            } else {
+                outside_max = outside_max.max(d);
+            }
+        }
+        let mut order: Vec<usize> = (0..all.len()).collect();
+        order.sort_by(|&a, &b| all[b].total_cmp(&all[a]).then(a.cmp(&b)));
+        let worst: Vec<Value> = order.iter().take(12).map(|&v| {
+            let q = pos[v];
+            let joint = (0..target.names.len()).min_by(|&a, &b| {
+                let d = |k: usize| (0..3).map(|i| (target.bind[k][i][3] - q[i]).powi(2)).sum::<f64>();
+                d(a).total_cmp(&d(b))
+            }).map(|k| target.names[k].clone());
+            json!({"vertex": v, "mm": all[v], "nearest_joint": joint, "position": q})
+        }).collect();
+        all.sort_by(f64::total_cmp);
+        let q = |x: f64| all.get(((all.len() as f64 - 1.0) * x).round() as usize).copied().unwrap_or(0.0);
+        let ok = q(0.99) <= limit_mm && outside_max <= limit_mm;
+        pass &= ok;
+        surfaces.push(json!({"node": name, "primitive": p, "material": material, "vertices": pos.len(), "neck_band_vertices": in_band,
+                             "mm": {"p50": q(0.5), "p99": q(0.99), "max": q(1.0), "max_outside_neck_band": outside_max},
+                             "farther_than_search_mm": far, "pass": ok, "worst": worst}));
+    }
+    let report = json!({"ok": true, "command": "dress-gate", "pass": pass,
+                        "inputs": {"character": {"path": character_path, "hash": hash(&character_bytes)}, "source": {"path": source_path, "hash": hash(&source_bytes)}},
+                        "rule": format!("per surface: p99 <= {limit_mm} mm, and max <= {limit_mm} mm outside the neck band"),
+                        "frames": frames_row, "neck_band": {"joints": neck, "radius_m": band_m}, "search_mm": rings as f64 * 20.0,
+                        "source_triangles_moved": moved_t.len(), "folded_joints": f.dropped.len(), "surfaces": surfaces,
+                        "method": "the source's own skinned meshes go through the same move as an item; each vertex of the character's skinned meshes is measured to the nearest point of the moved source surface (the character is decimated from the source, so vertex to surface, not vertex to vertex)",
+                        "seconds": t0.elapsed().as_secs_f64()});
+    if let Some(out) = opts.get("out") {
+        std::fs::write(out, serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?).map_err(|e| format!("{out}: {e}"))?;
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn translate(t: [f64; 3]) -> M4 {
+        let mut m = identity();
+        for i in 0..3 {
+            m[i][3] = t[i];
+        }
+        m
+    }
+
+    fn turn_z(deg: f64) -> M4 {
+        let (s, c) = deg.to_radians().sin_cos();
+        let mut m = identity();
+        m[0][0] = c;
+        m[0][1] = -s;
+        m[1][0] = s;
+        m[1][1] = c;
+        m
+    }
+
+    fn skinned(names: &[&str], binds: &[M4], mesh: Option<(&[[f32; 3]], &[[u16; 4]], &[[f32; 4]])>) -> Glb {
+        let mut doc = json!({"asset": {"version": "2.0"}, "nodes": [], "buffers": [{"byteLength": 0}]});
+        let mut bin = Vec::new();
+        for (k, n) in names.iter().enumerate() {
+            let children: Vec<usize> = if k + 1 < names.len() { vec![k + 1] } else { vec![] };
+            push(&mut doc["nodes"], json!({"name": n, "children": children}));
+        }
+        let mut app = Appender { doc: &mut doc, bin: &mut bin };
+        let ibm: Vec<f32> = binds.iter().flat_map(|b| {
+            let m = invert(b).unwrap();
+            (0..16).map(move |k| m[k % 4][k / 4] as f32)
+        }).collect();
+        let inv = app.floats(&ibm, 4, false);
+        app.doc["accessors"][inv as usize]["type"] = json!("MAT4");
+        app.doc["accessors"][inv as usize]["count"] = json!(names.len());
+        push(&mut app.doc["skins"], json!({"joints": (0..names.len()).collect::<Vec<_>>(), "inverseBindMatrices": inv}));
+        if let Some((p, j, w)) = mesh {
+            let pos = app.floats(&p.iter().flatten().copied().collect::<Vec<_>>(), 3, true);
+            let jo = app.joints(j, true);
+            let we = app.floats(&w.iter().flatten().copied().collect::<Vec<_>>(), 4, false);
+            let idx = app.indices(&[0, 1, 2]);
+            let mesh = push(&mut app.doc["meshes"], json!({"primitives": [{"attributes": {"POSITION": pos, "JOINTS_0": jo, "WEIGHTS_0": we}, "indices": idx}]}));
+            push(&mut app.doc["nodes"], json!({"name": "Item", "mesh": mesh, "skin": 0}));
+        }
+        Glb { doc, bin }
+    }
+
+    #[test]
+    fn a_dropped_joint_folds_to_its_kept_ancestor_and_moves_with_it() {
+        let src_binds = [translate([0.0, 0.0, 0.0]), translate([0.0, 1.0, 0.0]), translate([0.0, 1.5, 0.0])];
+        let source = skinned(&["root", "a", "b"], &src_binds, None);
+        let posed_a = mul(&translate([0.0, 1.0, 0.0]), &turn_z(90.0));
+        let target = skinned(&["root", "a"], &[translate([0.2, 0.0, 0.0]), mul(&translate([0.2, 0.0, 0.0]), &posed_a)], None);
+        let (src, tgt) = (Skel::read(&source, 0, "source").unwrap(), Skel::read(&target, 0, "target").unwrap());
+        let f = fit(&src, &tgt, None).unwrap();
+        assert_eq!(f.dropped, vec!["b".to_string()]);
+        assert_eq!(f.kept_of_source, vec![0, 1, 1]);
+        let p = [[0.0f32, 1.6, 0.0], [0.1, 1.6, 0.0], [0.0, 1.2, 0.0]];
+        let j = [[2u16, 0, 0, 0], [2, 0, 0, 0], [0, 2, 0, 0]];
+        let w = [[1.0f32, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.5, 0.5, 0.0, 0.0]];
+        let item = skinned(&["root", "a", "b"], &src_binds, Some((&p, &j, &w)));
+        let map = item_joint_map(&item, 0, &src).unwrap();
+        let prim = skinned_primitives(&item, 0)[0].3.clone();
+        let m = move_primitive(&item, &prim, &map, &f).unwrap();
+        let close = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-6);
+        assert!(close(m.positions[0], [-0.4, 1.0, 0.0]), "{:?}", m.positions[0]);
+        assert!(close(m.positions[1], [-0.4, 1.1, 0.0]), "{:?}", m.positions[1]);
+        assert!(close(m.positions[2], [0.1, 1.1, 0.0]), "{:?}", m.positions[2]);
+        assert_eq!(m.joints[0][0], 1, "the weight of b moves to a, the character's joint 1");
+        assert!((m.weights[2][0] - 0.5).abs() < 1e-6 && (m.weights[2][1] - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn frames_replace_the_source_rotation_and_must_stand_on_the_same_joints() {
+        let src_binds = [translate([0.0, 0.0, 0.0]), translate([0.0, 1.0, 0.0])];
+        let source = skinned(&["root", "a"], &src_binds, None);
+        let rolled_binds = [translate([0.0, 0.0, 0.0]), mul(&translate([0.0, 1.0, 0.0]), &turn_z(30.0))];
+        let rolled = skinned(&["root", "a"], &rolled_binds, None);
+        let target = skinned(&["root", "a"], &rolled_binds, None);
+        let (src, frames, tgt) = (Skel::read(&source, 0, "s").unwrap(), Skel::read(&rolled, 0, "f").unwrap(), Skel::read(&target, 0, "t").unwrap());
+        frames_check(&src, &frames).unwrap();
+        let with = fit(&src, &tgt, Some(&frames)).unwrap();
+        assert!(max_diff(&with.delta[1], &identity()) < 1e-6, "the target only carries the roll of its import: no move");
+        let without = fit(&src, &tgt, None).unwrap();
+        assert!(max_diff(&without.delta[1], &identity()) > 0.1, "without the frames the roll reads as a pose");
+        let moved = skinned(&["root", "a"], &[translate([0.0, 0.0, 0.0]), translate([0.0, 1.01, 0.0])], None);
+        assert!(frames_check(&src, &Skel::read(&moved, 0, "m").unwrap()).is_err());
+    }
+
+    #[test]
+    fn an_item_made_on_another_rest_is_refused() {
+        let src_binds = [translate([0.0, 0.0, 0.0]), translate([0.0, 1.0, 0.0])];
+        let source = skinned(&["root", "a"], &src_binds, None);
+        let src = Skel::read(&source, 0, "s").unwrap();
+        let p = [[0.0f32, 1.0, 0.0], [0.1, 1.0, 0.0], [0.0, 1.1, 0.0]];
+        let j = [[1u16, 0, 0, 0]; 3];
+        let w = [[1.0f32, 0.0, 0.0, 0.0]; 3];
+        let other = skinned(&["root", "a"], &[translate([0.0, 0.0, 0.0]), translate([0.0, 1.05, 0.0])], Some((&p, &j, &w)));
+        assert!(item_joint_map(&other, 0, &src).unwrap_err().contains("not made on the source's rest"));
+    }
+}
