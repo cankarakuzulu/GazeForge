@@ -326,8 +326,9 @@ struct Moved {
     positions: Vec<[f64; 3]>,
     normals: Option<Vec<[f64; 3]>>,
     uvs: Option<Vec<[f64; 2]>>,
-    joints: Vec<[u16; 4]>,
-    weights: Vec<[f32; 4]>,
+    joints: Vec<[u16; 8]>,
+    weights: Vec<[f32; 8]>,
+    influences: usize,
     indices: Vec<u32>,
     material: Option<u64>,
 }
@@ -350,7 +351,7 @@ fn move_primitive(g: &Glb, primitive: &Value, item_to_target: &[usize], delta: &
         return Err("a primitive of the item has no JOINTS_0/WEIGHTS_0".into());
     }
     let mut out = Moved { positions: Vec::with_capacity(n), normals: normals.as_ref().map(|_| Vec::with_capacity(n)), uvs, joints: Vec::with_capacity(n), weights: Vec::with_capacity(n),
-                          indices: g.indices(primitive, n)?, material: primitive["material"].as_u64() };
+                          influences: 4 * sets.len().min(2), indices: g.indices(primitive, n)?, material: primitive["material"].as_u64() };
     for v in 0..n {
         let mut folded: BTreeMap<usize, f64> = BTreeMap::new();
         for (js, ws) in &sets {
@@ -390,10 +391,10 @@ fn move_primitive(g: &Glb, primitive: &Value, item_to_target: &[usize], delta: &
         }
         let mut ranked: Vec<(usize, f64)> = folded.into_iter().collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        ranked.truncate(4);
+        ranked.truncate(out.influences);
         let kept: f64 = ranked.iter().map(|x| x.1).sum();
-        let mut j = [0u16; 4];
-        let mut w = [0f32; 4];
+        let mut j = [0u16; 8];
+        let mut w = [0f32; 8];
         for (c, (t, x)) in ranked.iter().enumerate() {
             j[c] = *t as u16;
             w[c] = (x / kept) as f32;
@@ -910,7 +911,7 @@ fn rotate(rv: [f64; 3], x: [f64; 3]) -> [f64; 3] {
 }
 
 fn chain_weight(m: &Moved, v: usize, range: &std::ops::Range<usize>) -> f64 {
-    (0..4).filter(|&c| range.contains(&(m.joints[v][c] as usize))).map(|c| m.weights[v][c] as f64).sum()
+    (0..8).filter(|&c| range.contains(&(m.joints[v][c] as usize))).map(|c| m.weights[v][c] as f64).sum()
 }
 
 fn fold_vertices(m: &mut Moved, folds: &[Fold]) {
@@ -1267,8 +1268,12 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
             if let Some(uv) = &moved.uvs {
                 attributes["TEXCOORD_0"] = json!(app.floats(&uv.iter().flatten().map(|&x| x as f32).collect::<Vec<_>>(), 2, false));
             }
-            attributes["JOINTS_0"] = json!(app.joints(&moved.joints, wide));
-            attributes["WEIGHTS_0"] = json!(app.floats(&moved.weights.iter().flatten().copied().collect::<Vec<_>>(), 4, false));
+            for set in 0..moved.influences / 4 {
+                let js: Vec<[u16; 4]> = moved.joints.iter().map(|x| std::array::from_fn(|c| x[4 * set + c])).collect();
+                let ws: Vec<f32> = moved.weights.iter().flat_map(|x| x[4 * set..4 * set + 4].to_vec()).collect();
+                attributes[format!("JOINTS_{set}")] = json!(app.joints(&js, wide));
+                attributes[format!("WEIGHTS_{set}")] = json!(app.floats(&ws, 4, false));
+            }
             let mut report = json!({"vertices": moved.positions.len(), "triangles": moved.indices.len() / 3});
             if let Some((custom, r)) = shading {
                 for (name, values) in custom {
@@ -1660,6 +1665,32 @@ mod tests {
         assert!(close(m.positions[2], [0.1, 1.1, 0.0]), "{:?}", m.positions[2]);
         assert_eq!(m.joints[0][0], 1, "the weight of b moves to a, the character's joint 1");
         assert!((m.weights[2][0] - 0.5).abs() < 1e-6 && (m.weights[2][1] - 0.5).abs() < 1e-6);
+        assert_eq!(m.influences, 4, "an item with one weight set stays at 4 influences");
+    }
+
+    #[test]
+    fn an_item_with_two_weight_sets_keeps_eight_influences() {
+        let names = ["root", "a", "b", "c", "d", "e", "f"];
+        let binds: Vec<M4> = (0..names.len()).map(|k| translate([0.0, k as f64 * 0.1, 0.0])).collect();
+        let skel = skinned(&names, &binds, None);
+        let s = Skel::read(&skel, 0, "s").unwrap();
+        let f = fit(&s, &s, None).unwrap();
+        let p = [[0.0f32, 0.3, 0.0], [0.1, 0.3, 0.0], [0.0, 0.4, 0.0]];
+        let j0 = [[1u16, 2, 3, 4]; 3];
+        let w0 = [[0.2f32, 0.2, 0.2, 0.1]; 3];
+        let mut item = skinned(&names, &binds, Some((&p, &j0, &w0)));
+        let mut app = Appender { doc: &mut item.doc, bin: &mut item.bin };
+        let j1 = app.joints(&[[5u16, 6, 0, 0]; 3], true);
+        let w1 = app.floats(&[0.2f32, 0.1, 0.0, 0.0].repeat(3), 4, false);
+        item.doc["meshes"][0]["primitives"][0]["attributes"]["JOINTS_1"] = json!(j1);
+        item.doc["meshes"][0]["primitives"][0]["attributes"]["WEIGHTS_1"] = json!(w1);
+        let map: Vec<usize> = item_joint_map(&item, 0, &s, &[]).unwrap().0.iter().map(|&k| f.kept_of_source[k]).collect();
+        let prim = skinned_primitives(&item, 0)[0].3.clone();
+        let m = move_primitive(&item, &prim, &map, &f.delta).unwrap();
+        assert_eq!(m.influences, 8);
+        let kept = m.weights[0].iter().filter(|&&w| w > 0.0).count();
+        assert_eq!(kept, 6, "six joints carry weight: none is cut");
+        assert!((m.weights[0].iter().sum::<f32>() - 1.0).abs() < 1e-6);
     }
 
     #[test]
