@@ -15,6 +15,7 @@ pub mod data;
 pub mod face;
 pub mod garment;
 pub mod groom;
+pub mod hair_shading;
 pub mod mesh;
 pub mod rig;
 pub mod strands;

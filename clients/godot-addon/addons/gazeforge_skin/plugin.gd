@@ -2,16 +2,18 @@
 extends EditorPlugin
 
 const Extension := preload("res://addons/gazeforge_skin/gazeforge_skin_extension.gd")
+const HairExtension := preload("res://addons/gazeforge_skin/gazeforge_hair_extension.gd")
 
-var extension: GLTFDocumentExtension
+var extensions: Array = []
 
 
 func _enter_tree() -> void:
-	extension = Extension.new()
-	GLTFDocument.register_gltf_document_extension(extension)
+	for e in [Extension.new(), HairExtension.new()]:
+		GLTFDocument.register_gltf_document_extension(e)
+		extensions.append(e)
 
 
 func _exit_tree() -> void:
-	if extension != null:
-		GLTFDocument.unregister_gltf_document_extension(extension)
-		extension = null
+	for e in extensions:
+		GLTFDocument.unregister_gltf_document_extension(e)
+	extensions.clear()

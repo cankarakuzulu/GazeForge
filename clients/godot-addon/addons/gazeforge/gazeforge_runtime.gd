@@ -1,6 +1,7 @@
 extends Node
 
 const SkinExtension := preload("res://addons/gazeforge_skin/gazeforge_skin_extension.gd")
+const HairExtension := preload("res://addons/gazeforge_skin/gazeforge_hair_extension.gd")
 const Character := preload("res://addons/gazeforge/gazeforge_character_extension.gd")
 
 var _extensions: Array = []
@@ -17,7 +18,7 @@ func _exit_tree() -> void:
 func register() -> void:
 	if not _extensions.is_empty():
 		return
-	for e in [SkinExtension.new(), Character.new()]:
+	for e in [SkinExtension.new(), HairExtension.new(), Character.new()]:
 		GLTFDocument.register_gltf_document_extension(e)
 		_extensions.append(e)
 

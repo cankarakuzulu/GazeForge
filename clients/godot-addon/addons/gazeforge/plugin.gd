@@ -2,6 +2,7 @@
 extends EditorPlugin
 
 const SkinExtension := preload("res://addons/gazeforge_skin/gazeforge_skin_extension.gd")
+const HairExtension := preload("res://addons/gazeforge_skin/gazeforge_hair_extension.gd")
 const Character := preload("res://addons/gazeforge/gazeforge_character_extension.gd")
 const PostImport := preload("res://addons/gazeforge/gazeforge_post_import.gd")
 const Settings := preload("res://addons/gazeforge/gazeforge_import_settings.gd")
@@ -18,7 +19,7 @@ func _enter_tree() -> void:
 	for part in PARTS:
 		if EditorInterface.is_plugin_enabled(part):
 			push_warning("GazeForge: the %s plugin is enabled too; the GazeForge plugin already does its work, disable %s" % [part, part])
-	for e in [SkinExtension.new(), Character.new()]:
+	for e in [SkinExtension.new(), HairExtension.new(), Character.new()]:
 		GLTFDocument.register_gltf_document_extension(e)
 		extensions.append(e)
 	post_import = PostImport.new()

@@ -3012,6 +3012,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
             vrm_report["scale_folded"] = json!({"root_scale_was": s, "meaning": "the Character root's scale is folded into the meshes, morphs, joints, eyes, animation translations and physics lengths, so the .vrm has scale 1 everywhere: VRM readers differ on whether collider and joint radii follow node scale (three-vrm 3.3.3 does not, Godot's does)"});
         }
     }
+    let hair_shading = if vrm_meta.is_some() { json!({"mode": "off", "why": "a .vrm carries no GazeForge shading data"}) } else { super::hair_shading::apply(opts, &mut lods, &mut body_lods, &mut materials)? };
     let (bytes, report) = gltf::glb_with_root(&lods, &body_lods, &glb_names, mode, extras.clone(), &tool, rig_data.as_ref().map(|(r, _)| r).or(body_gltf_rig.as_ref()), &eye_parts, &materials, root.as_ref())?;
     let bytes = match physics_ext.take() {
         Some(ext) => gltf::with_extension(&bytes, "GAZEFORGE_physics", ext)?,
@@ -3169,6 +3170,7 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
     if !bake_report.is_null() {
         sidecar["bake"] = bake_report.clone();
     }
+    sidecar["hair_shading"] = hair_shading.clone();
     if !strand_report.is_null() {
         sidecar["strands"] = strand_report.clone();
     }
@@ -3192,6 +3194,8 @@ pub fn export_glb(opts: &Options) -> Result<Value, String> {
     if !bake_report.is_null() {
         result["bake"] = bake_report;
     }
+    result["hair_shading"] = json!({"mode": hair_shading["mode"], "levels": hair_shading["levels"].as_array().map_or(0, Vec::len),
+                                    "seconds": hair_shading["seconds"], "materials": hair_shading["materials"]});
     if !strand_report.is_null() {
         result["strands"] = strand_report;
     }

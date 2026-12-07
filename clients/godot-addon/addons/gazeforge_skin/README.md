@@ -99,6 +99,22 @@ one material. The other materials of the file are still built.
   imported mesh, a plain `StandardMaterial3D` included; it is logged by the engine, nothing leaks or breaks.
 - Tested on Forward+ only; Mobile and Compatibility are untested.
 
+## Hair cards (GAZEFORGE_hair)
+
+A material with `GAZEFORGE_hair` imports as a two-pass hair material: an alpha-tested core with alpha to coverage,
+then a blended pass for the soft edges. Light follows the Karis 2016 hair model (a white highlight, a coloured
+highlight, light through the strand, and a scatter term). Each light is scaled by a volume shadow that was baked
+into the cards' vertices before export (`gazeforge export-glb`, or `gazeforge hair-shade` for any card mesh). The
+importer moves the four `_GF_HAIR_V*` attributes into `CUSTOM0` to `CUSTOM3`; it first checks that the vertex order
+of the imported mesh is the order of the glTF file, and refuses the attributes with an error when it is not.
+
+- Turn on TAA (Project Settings, Rendering, Anti Aliasing) for hair. The strands are thinner than a pixel; without
+  TAA they break into dots along the edges. On a test head, TAA cut the isolated dots from 424 to 124 in a close view
+  and from 23 to 6 in a far view. MSAA alone does not remove them.
+- The shadow is the one of the bind pose. It turns with the head (each light is rotated into the bind pose by the
+  vertex's normal and strand direction), but a card that moves against its neighbours keeps its rest shadow.
+- Parameters on the material: `roughness`, `shift`, `specular`, `scatter`, `tint`, `use_baked_shadow`.
+
 ## Tests
 
 `tests/` runs against the fixtures in `tests/assets`:
