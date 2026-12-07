@@ -850,7 +850,7 @@ fn hash(bytes: &[u8]) -> String {
     gf_core::hash::reference(&gf_core::hash::sha256_hex(bytes))
 }
 
-fn read_capsule(g: &Glb, skin: usize, target: &Skel, spec: &Value) -> Result<(Capsule, Value), String> {
+fn read_capsule(g: &Glb, skin: usize, target: &Skel, spec: &Value, layers: &[(String, Vec<[f64; 3]>)]) -> Result<(Capsule, Value), String> {
     let name = spec["name"].as_str().ok_or("a collider has no name")?.to_string();
     let joint = |k: &str| -> Result<usize, String> {
         let n = spec[k].as_str().ok_or_else(|| format!("collider {name} has no {k}"))?;
@@ -862,10 +862,9 @@ fn read_capsule(g: &Glb, skin: usize, target: &Skel, spec: &Value) -> Result<(Ca
     let ab: [f64; 3] = std::array::from_fn(|i| b[i] - a[i]);
     let ab2: f64 = ab.iter().map(|x| x * x).sum();
     const BINS: usize = 6;
-    let mut best = [f64::INFINITY; BINS];
-    for (_, _, _, prim) in skinned_primitives(g, skin) {
-        let Some(pa) = prim["attributes"]["POSITION"].as_u64() else { continue };
-        for p in g.vecs::<3>(pa)? {
+    let bins_of = |points: &mut dyn Iterator<Item = [f64; 3]>| {
+        let mut best = [f64::INFINITY; BINS];
+        for p in points {
             let t = (0..3).map(|i| (p[i] - a[i]) * ab[i]).sum::<f64>() / ab2;
             if !(0.2..0.8).contains(&t) {
                 continue;
@@ -877,15 +876,36 @@ fn read_capsule(g: &Glb, skin: usize, target: &Skel, spec: &Value) -> Result<(Ca
                 best[bin.min(BINS - 1)] = best[bin.min(BINS - 1)].min(l);
             }
         }
+        best
+    };
+    let mut body_points = Vec::new();
+    for (_, _, _, prim) in skinned_primitives(g, skin) {
+        let Some(pa) = prim["attributes"]["POSITION"].as_u64() else { continue };
+        body_points.extend(g.vecs::<3>(pa)?);
     }
-    if best.iter().any(|x| !x.is_finite()) {
-        return Err(format!("collider {name}: no body surface above the segment in some of its bins: {best:?}"));
+    let body = bins_of(&mut body_points.into_iter());
+    if body.iter().any(|x| !x.is_finite()) {
+        return Err(format!("collider {name}: no body surface above the segment in some of its bins: {body:?}"));
+    }
+    let mut best = body;
+    let mut layer_rows = Vec::new();
+    for (layer, points) in layers {
+        let bins = bins_of(&mut points.iter().copied());
+        if bins.iter().any(|x| x.is_finite()) {
+            for k in 0..BINS {
+                if bins[k].is_finite() {
+                    best[k] = best[k].max(bins[k]);
+                }
+            }
+            layer_rows.push(json!({"item": layer, "bins_m": bins.map(|x| if x.is_finite() { json!(x) } else { Value::Null })}));
+        }
     }
     let mut sorted = best;
     sorted.sort_by(f64::total_cmp);
     let radius = (sorted[BINS / 2 - 1] + sorted[BINS / 2]) / 2.0;
     let row = json!({"name": name, "from": spec["from"], "to": spec["to"], "a": a, "b": b, "radius": radius, "length": ab2.sqrt(),
-                     "radius_from": "the median over 6 bins (20-80 % along the segment) of the nearest body surface above the segment (within 45 degrees of +Y)", "bins_m": best});
+                     "radius_from": "the median over 6 bins (20-80 % along the segment) of the outermost layer above the segment (within 45 degrees of +Y): in each bin the larger of the body's nearest surface and each chainless garment's nearest surface",
+                     "bins_m": best, "body_bins_m": body, "layers": layer_rows});
     Ok((Capsule { name, a, b, radius }, row))
 }
 
@@ -1117,6 +1137,20 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
     let mut capsules: Vec<Capsule> = Vec::new();
     let mut capsule_rows: Vec<Value> = Vec::new();
     let mut chain_bones_total = 0usize;
+    let mut layers: Vec<(String, Vec<[f64; 3]>)> = Vec::new();
+    for dir in &items {
+        let item = read_item(dir)?;
+        if item.spec["kind"] != json!("garment") || item.spec["chains"].as_array().is_some_and(|c| !c.is_empty()) || item.glb.skin_count() != 1 {
+            continue;
+        }
+        let (src_map, _) = item_joint_map(&item.glb, 0, &src, &[])?;
+        let joint_map: Vec<usize> = src_map.iter().map(|&s| f.kept_of_source[s]).collect();
+        let mut points = Vec::new();
+        for (_, _, _, prim) in skinned_primitives(&item.glb, 0) {
+            points.extend(move_primitive(&item.glb, &prim, &joint_map, &f.delta).map_err(|e| format!("{dir}: {e}"))?.positions);
+        }
+        layers.push((item.spec["name"].as_str().unwrap_or(dir).to_string(), points));
+    }
     for dir in &items {
         let sp = Path::new(dir).join("item.json");
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&sp).map_err(|e| format!("{}: {e}", sp.display()))?).map_err(|e| format!("{}: {e}", sp.display()))?;
@@ -1124,7 +1158,7 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
             chain_bones_total += ch["bones"].as_array().map_or(0, Vec::len);
         }
         for col in v["colliders"].as_array().into_iter().flatten() {
-            let (cap, row) = read_capsule(&character, skin, &target, col).map_err(|e| format!("{dir}: {e}"))?;
+            let (cap, row) = read_capsule(&character, skin, &target, col, &layers).map_err(|e| format!("{dir}: {e}"))?;
             match capsules.iter().position(|c| c.name == cap.name) {
                 Some(k) if capsule_rows[k]["from"] != row["from"] || capsule_rows[k]["to"] != row["to"] => {
                     return Err(format!("{dir}: the collider {} is already defined on other joints", cap.name));
