@@ -13,6 +13,7 @@ pub mod bake;
 pub mod cards;
 pub mod data;
 pub mod dress;
+pub mod flap_chain;
 pub mod face;
 pub mod garment;
 pub mod groom;

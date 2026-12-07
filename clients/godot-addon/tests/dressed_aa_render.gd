@@ -1,7 +1,8 @@
 extends SceneTree
 
-# usage: godot --path ADDON_PROJECT --script res://tests/dressed_aa_render.gd -- DRESSED.glb OUT_DIR [HAIR_NODE] [MODES] [body]
-# MODES: a comma list of none, msaa2, fxaa, taa (default: all). A fifth argument "body" frames the whole character.
+# usage: godot --path ADDON_PROJECT --script res://tests/dressed_aa_render.gd -- DRESSED.glb OUT_DIR [HAIR_NODE] [MODES] [body | lap]
+# MODES: a comma list of none, msaa2, fxaa, taa (default: all). A fifth argument "body" frames the whole character; "lap"
+# frames the thighs (between thigh_l, thigh_r, calf_l and calf_r) from above.
 # Loads a character dressed by `gazeforge dress` at run time with the GAZEFORGE_hair extension, checks that the hair
 # node is skinned to the character's skeleton and carries the hair material, then renders the head from close and
 # from a chase distance under each anti-aliasing mode (none, MSAA 2x, FXAA, TAA).
@@ -127,6 +128,16 @@ func run() -> void:
 		var reach := all.size.length() * 1.9
 		views = {"body_front_q": [Vector3(0.5, 0.25, 1), reach, 30.0], "body_back_q": [Vector3(-0.5, 0.3, -1), reach, 30.0],
 			"body_side": [Vector3(1, 0.1, 0), reach, 30.0], "body_back": [Vector3(0, 0.35, -1), reach, 30.0]}
+	if args.size() > 4 and args[4] == "lap":
+		var sum := Vector3.ZERO
+		for b in ["thigh_l", "thigh_r", "calf_l", "calf_r"]:
+			var i := sk.find_bone(b)
+			check(i >= 0, "the skeleton has a bone %s" % b)
+			if i >= 0:
+				sum += sk.global_transform * sk.get_bone_global_pose(i).origin
+		aim = sum / 4.0
+		views = {"lap_front_high": [Vector3(0, 0.9, 1), 1.0, 30.0], "lap_left": [Vector3(1, 0.7, 0.4), 1.0, 30.0],
+			"lap_right": [Vector3(-1, 0.7, 0.4), 1.0, 30.0], "lap_top": [Vector3(0, 1, 0.2), 1.0, 30.0]}
 	var modes := {"none": [Viewport.MSAA_DISABLED, Viewport.SCREEN_SPACE_AA_DISABLED, false], "msaa2": [Viewport.MSAA_2X, Viewport.SCREEN_SPACE_AA_DISABLED, false],
 		"fxaa": [Viewport.MSAA_DISABLED, Viewport.SCREEN_SPACE_AA_FXAA, false], "taa": [Viewport.MSAA_DISABLED, Viewport.SCREEN_SPACE_AA_DISABLED, true]}
 	var wanted: PackedStringArray = args[3].split(",") if args.size() > 3 else PackedStringArray(modes.keys())

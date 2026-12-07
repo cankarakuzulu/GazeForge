@@ -8,6 +8,7 @@ use gf_io::gltf::{Lod, Material, MaterialExtension};
 use serde_json::{Value, json};
 
 use super::Options;
+use super::flap_chain::{self, Capsule, Constants};
 use super::hair_shading::{ATTRIBUTES, EXTENSION};
 
 pub const ITEM_FORMAT: &str = "gazeforge-item";
@@ -331,7 +332,7 @@ struct Moved {
     material: Option<u64>,
 }
 
-fn move_primitive(g: &Glb, primitive: &Value, item_to_source: &[usize], f: &Fit) -> Result<Moved, String> {
+fn move_primitive(g: &Glb, primitive: &Value, item_to_target: &[usize], delta: &[M4]) -> Result<Moved, String> {
     let at = &primitive["attributes"];
     if primitive["mode"].as_u64().unwrap_or(4) != 4 {
         return Err("only triangle primitives are dressed".into());
@@ -357,8 +358,8 @@ fn move_primitive(g: &Glb, primitive: &Value, item_to_source: &[usize], f: &Fit)
                 let w = ws[v][c];
                 if w > 0.0 {
                     let j = js[v][c] as usize;
-                    let &s = item_to_source.get(j).ok_or_else(|| format!("vertex {v} names joint {j}, past the item's skin"))?;
-                    *folded.entry(f.kept_of_source[s]).or_default() += w;
+                    let &t = item_to_target.get(j).ok_or_else(|| format!("vertex {v} names joint {j}, past the item's skin"))?;
+                    *folded.entry(t).or_default() += w;
                 }
             }
         }
@@ -370,7 +371,7 @@ fn move_primitive(g: &Glb, primitive: &Value, item_to_source: &[usize], f: &Fit)
         for (&t, &w) in &folded {
             for i in 0..4 {
                 for k in 0..4 {
-                    m[i][k] += w / total * f.delta[t][i][k];
+                    m[i][k] += w / total * delta[t][i][k];
                 }
             }
         }
@@ -433,6 +434,12 @@ impl Appender<'_> {
             a["max"] = json!(hi);
         }
         push(&mut self.doc["accessors"], a)
+    }
+
+    fn mat4s(&mut self, data: &[f32]) -> u64 {
+        let bytes: Vec<u8> = data.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let view = self.view(&bytes, None);
+        push(&mut self.doc["accessors"], json!({"bufferView": view, "componentType": 5126, "count": data.len() / 16, "type": "MAT4"}))
     }
 
     fn joints(&mut self, data: &[[u16; 4]], wide: bool) -> u64 {
@@ -558,19 +565,33 @@ fn skinned_primitives(g: &Glb, skin: usize) -> Vec<(usize, String, usize, Value)
     out
 }
 
-fn item_joint_map(item: &Glb, skin: usize, source: &Skel) -> Result<Vec<usize>, String> {
+fn item_joint_map(item: &Glb, skin: usize, source: &Skel, extra: &[String]) -> Result<(Vec<usize>, Vec<M4>), String> {
     let s = Skel::read(item, skin, "item")?;
     let mut map = Vec::with_capacity(s.names.len());
+    let mut extra_ibm = vec![identity(); extra.len()];
+    let mut found = vec![false; extra.len()];
     let mut worst = 0.0f64;
     for (k, name) in s.names.iter().enumerate() {
+        if let Some(e) = extra.iter().position(|x| x == name) {
+            if source.by_name.contains_key(name) {
+                return Err(format!("the item's chain bone {name} is also a source joint: chain bones need names of their own"));
+            }
+            extra_ibm[e] = s.ibm[k];
+            found[e] = true;
+            map.push(source.names.len() + e);
+            continue;
+        }
         let &j = source.by_name.get(name).ok_or_else(|| format!("the item's joint {name} is not in the source skeleton"))?;
         worst = worst.max(max_diff(&s.ibm[k], &source.ibm[j]));
         map.push(j);
     }
+    if let Some(e) = found.iter().position(|x| !x) {
+        return Err(format!("item.json names the chain bone {}, but the item's skin has no such joint", extra[e]));
+    }
     if worst > IBM_TOLERANCE {
         return Err(format!("the item's inverse bind matrices differ from the source's by {worst:.2e} (limit {IBM_TOLERANCE:.0e}): the item was not made on the source's rest pose"));
     }
-    Ok(map)
+    Ok((map, extra_ibm))
 }
 
 fn character_skin(g: &Glb, opts: &Options) -> Result<usize, String> {
@@ -828,6 +849,238 @@ fn hash(bytes: &[u8]) -> String {
     gf_core::hash::reference(&gf_core::hash::sha256_hex(bytes))
 }
 
+fn read_capsule(g: &Glb, skin: usize, target: &Skel, spec: &Value) -> Result<(Capsule, Value), String> {
+    let name = spec["name"].as_str().ok_or("a collider has no name")?.to_string();
+    let joint = |k: &str| -> Result<usize, String> {
+        let n = spec[k].as_str().ok_or_else(|| format!("collider {name} has no {k}"))?;
+        target.by_name.get(n).copied().ok_or_else(|| format!("collider {name}: the character has no joint {n}"))
+    };
+    let (ja, jb) = (joint("from")?, joint("to")?);
+    let a: [f64; 3] = std::array::from_fn(|i| target.bind[ja][i][3]);
+    let b: [f64; 3] = std::array::from_fn(|i| target.bind[jb][i][3]);
+    let ab: [f64; 3] = std::array::from_fn(|i| b[i] - a[i]);
+    let ab2: f64 = ab.iter().map(|x| x * x).sum();
+    const BINS: usize = 6;
+    let mut best = [f64::INFINITY; BINS];
+    for (_, _, _, prim) in skinned_primitives(g, skin) {
+        let Some(pa) = prim["attributes"]["POSITION"].as_u64() else { continue };
+        for p in g.vecs::<3>(pa)? {
+            let t = (0..3).map(|i| (p[i] - a[i]) * ab[i]).sum::<f64>() / ab2;
+            if !(0.2..0.8).contains(&t) {
+                continue;
+            }
+            let e: [f64; 3] = std::array::from_fn(|i| p[i] - a[i] - ab[i] * t);
+            let l = e.iter().map(|x| x * x).sum::<f64>().sqrt();
+            if l > 1e-9 && l < 0.2 && e[1] / l > 0.7 {
+                let bin = (((t - 0.2) / 0.6) * BINS as f64) as usize;
+                best[bin.min(BINS - 1)] = best[bin.min(BINS - 1)].min(l);
+            }
+        }
+    }
+    if best.iter().any(|x| !x.is_finite()) {
+        return Err(format!("collider {name}: no body surface above the segment in some of its bins: {best:?}"));
+    }
+    let mut sorted = best;
+    sorted.sort_by(f64::total_cmp);
+    let radius = (sorted[BINS / 2 - 1] + sorted[BINS / 2]) / 2.0;
+    let row = json!({"name": name, "from": spec["from"], "to": spec["to"], "a": a, "b": b, "radius": radius, "length": ab2.sqrt(),
+                     "radius_from": "the median over 6 bins (20-80 % along the segment) of the nearest body surface above the segment (within 45 degrees of +Y)", "bins_m": best});
+    Ok((Capsule { name, a, b, radius }, row))
+}
+
+struct NewJoint {
+    name: String,
+    parent: Result<usize, usize>,
+    bind: M4,
+    extras: Value,
+}
+
+type Fold = (std::ops::Range<usize>, [f64; 3], [f64; 3], f64);
+
+fn rotate(rv: [f64; 3], x: [f64; 3]) -> [f64; 3] {
+    let theta = rv.iter().map(|a| a * a).sum::<f64>().sqrt();
+    if theta < 1e-12 {
+        return x;
+    }
+    let k = rv.map(|a| a / theta);
+    let (s, c) = theta.sin_cos();
+    let kx = [k[1] * x[2] - k[2] * x[1], k[2] * x[0] - k[0] * x[2], k[0] * x[1] - k[1] * x[0]];
+    let kd: f64 = (0..3).map(|i| k[i] * x[i]).sum();
+    std::array::from_fn(|i| x[i] * c + kx[i] * s + k[i] * kd * (1.0 - c))
+}
+
+fn chain_weight(m: &Moved, v: usize, range: &std::ops::Range<usize>) -> f64 {
+    (0..4).filter(|&c| range.contains(&(m.joints[v][c] as usize))).map(|c| m.weights[v][c] as f64).sum()
+}
+
+fn fold_vertices(m: &mut Moved, folds: &[Fold]) {
+    for v in 0..m.positions.len() {
+        let mut rv = [0.0; 3];
+        let mut o = [0.0; 3];
+        let mut wsum = 0.0;
+        for (range, root, axis, theta) in folds {
+            let w = chain_weight(m, v, range);
+            if w > 0.0 {
+                for i in 0..3 {
+                    rv[i] += w * axis[i] * theta;
+                    o[i] += w * root[i];
+                }
+                wsum += w;
+            }
+        }
+        if wsum <= 0.0 {
+            continue;
+        }
+        let o: [f64; 3] = o.map(|x| x / wsum);
+        let p = m.positions[v];
+        let r = rotate(rv, std::array::from_fn(|i| p[i] - o[i]));
+        m.positions[v] = std::array::from_fn(|i| o[i] + r[i]);
+        if let Some(nr) = m.normals.as_mut() {
+            nr[v] = rotate(rv, nr[v]);
+        }
+    }
+}
+
+struct Prepared {
+    name: String,
+    pts: Vec<[f64; 3]>,
+    binds: Vec<M4>,
+    dp: M4,
+    lifted: usize,
+    start: Vec<[f64; 3]>,
+}
+
+fn seg(cap: &Capsule, x: [f64; 3]) -> ([f64; 3], f64) {
+    let ab: [f64; 3] = std::array::from_fn(|i| cap.b[i] - cap.a[i]);
+    let t = ((0..3).map(|i| (x[i] - cap.a[i]) * ab[i]).sum::<f64>() / (0..3).map(|i| ab[i] * ab[i]).sum::<f64>()).clamp(0.0, 1.0);
+    let k: [f64; 3] = std::array::from_fn(|i| cap.a[i] + ab[i] * t);
+    (k, (0..3).map(|i| (x[i] - k[i]).powi(2)).sum::<f64>().sqrt())
+}
+
+fn prepare_chain(chain: &Value, src: &Skel, f: &Fit, extra_ibm: &[M4], first: usize, capsules: &[Capsule], c: &Constants) -> Result<(Prepared, flap_chain::Chain), String> {
+    let name = chain["name"].as_str().ok_or("a chain has no name")?.to_string();
+    let parent = chain["parent"].as_str().ok_or_else(|| format!("chain {name} has no parent"))?;
+    let &ps = src.by_name.get(parent).ok_or_else(|| format!("chain {name}: the source has no joint {parent}"))?;
+    let tp = f.kept_of_source[ps];
+    let pts: Vec<[f64; 3]> = chain["points"].as_array().ok_or_else(|| format!("chain {name} has no points"))?.iter()
+        .map(|v| std::array::from_fn(|i| v[i].as_f64().unwrap_or(f64::NAN))).collect();
+    let lengths: Vec<f64> = chain["lengths"].as_array().ok_or_else(|| format!("chain {name} has no lengths"))?.iter().filter_map(Value::as_f64).collect();
+    let n = lengths.len();
+    if pts.len() != n + 1 || n < 1 {
+        return Err(format!("chain {name}: {} points for {n} lengths", pts.len()));
+    }
+    let binds: Vec<M4> = (0..n).map(|k| invert(&extra_ibm[first + k])).collect::<Result<_, _>>()?;
+    for k in 0..n {
+        let d = (0..3).map(|i| (binds[k][i][3] - pts[k][i]).abs()).fold(0.0, f64::max);
+        if d > IBM_TOLERANCE {
+            return Err(format!("chain {name}: bone {k} stands {d:.2e} m from its point in item.json"));
+        }
+    }
+    let dp = f.delta[tp];
+    let mut p: Vec<[f64; 3]> = pts.iter().map(|x| point(&dp, *x)).collect();
+    let near = capsules.iter().min_by(|a, b| seg(a, p[0]).1.total_cmp(&seg(b, p[0]).1)).ok_or("no capsule")?;
+    let ax: [f64; 3] = std::array::from_fn(|i| near.b[i] - near.a[i]);
+    let axl = (0..3).map(|i| ax[i] * ax[i]).sum::<f64>().sqrt();
+    let mut along = 0.0;
+    let mut lifted = 0;
+    for k in 1..=n {
+        along += lengths[k - 1];
+        let mut x: [f64; 3] = std::array::from_fn(|i| p[0][i] + ax[i] / axl * along);
+        for cap in capsules {
+            let (kp, l) = seg(cap, x);
+            let r = cap.radius + c.point_radius;
+            if l < r {
+                x = if l >= 1e-12 { std::array::from_fn(|i| kp[i] + (x[i] - kp[i]) / l * r) } else { [kp[0], kp[1] + r, kp[2]] };
+                lifted += 1;
+            }
+        }
+        p[k] = x;
+    }
+    let ch = flap_chain::Chain { q: p.clone(), p: p.clone(), lengths };
+    Ok((Prepared { name, pts, binds, dp, lifted, start: p }, ch))
+}
+
+fn finish_chain(pr: &Prepared, ch: &flap_chain::Chain, capsules: &[Capsule], c: &Constants, steps: usize) -> (Vec<(M4, M4)>, Value) {
+    let n = ch.lengths.len();
+    let p = &ch.p;
+    let speed = p.iter().zip(&ch.q).map(|(a, b)| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt() / c.dt).fold(0.0, f64::max);
+    let hung: Vec<[f64; 3]> = pr.pts.iter().map(|x| point(&pr.dp, *x)).collect();
+    let rigid: Vec<M4> = pr.binds.iter().map(|b| mul(&pr.dp, b)).collect();
+    let rest_bases: Vec<[[f64; 3]; 3]> = rigid.iter().map(|m| std::array::from_fn(|i| [m[i][0], m[i][1], m[i][2]])).collect();
+    let bases = flap_chain::bone_bases(&hung, &rest_bases, p);
+    let mut out = Vec::with_capacity(n);
+    let mut turned = Vec::with_capacity(n);
+    for k in 0..n {
+        let mut b = identity();
+        for i in 0..3 {
+            for j in 0..3 {
+                b[i][j] = bases[k][i][j];
+            }
+            b[i][3] = p[k][i];
+        }
+        let cosang = (0..3).map(|i| rest_bases[k][i][1] * bases[k][i][1]).sum::<f64>().clamp(-1.0, 1.0);
+        turned.push(cosang.acos().to_degrees());
+        out.push((b, pr.dp));
+    }
+    let clear = |x: [f64; 3]| capsules.iter().map(|cap| seg(cap, x).1 - cap.radius).fold(f64::INFINITY, f64::min);
+    let len_err = (0..n).map(|k| ((0..3).map(|i| (p[k + 1][i] - p[k][i]).powi(2)).sum::<f64>().sqrt() - ch.lengths[k]).abs()).fold(0.0, f64::max);
+    let dp = &pr.dp;
+    let det = dp[0][0] * (dp[1][1] * dp[2][2] - dp[1][2] * dp[2][1]) - dp[0][1] * (dp[1][0] * dp[2][2] - dp[1][2] * dp[2][0]) + dp[0][2] * (dp[1][0] * dp[2][1] - dp[1][1] * dp[2][0]);
+    let h: [f64; 3] = std::array::from_fn(|i| hung[n][i] - hung[0][i]);
+    let d: [f64; 3] = std::array::from_fn(|i| p[n][i] - p[0][i]);
+    let ax = [h[1] * d[2] - h[2] * d[1], h[2] * d[0] - h[0] * d[2], h[0] * d[1] - h[1] * d[0]];
+    let axl = ax.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let axis: [f64; 3] = if axl > 1e-12 { ax.map(|x| x / axl) } else { [1.0, 0.0, 0.0] };
+    let (hl, dl) = (h.iter().map(|x| x * x).sum::<f64>().sqrt(), d.iter().map(|x| x * x).sum::<f64>().sqrt());
+    let angle = ((0..3).map(|i| h[i] * d[i]).sum::<f64>() / (hl * dl)).clamp(-1.0, 1.0).acos();
+    let row = json!({"name": pr.name, "steps": steps, "start_points_lifted": pr.lifted,
+                     "fold": {"root": p[0], "axis": axis, "angle_deg": angle.to_degrees(),
+                              "what": "the mesh rest: the hung panel turns about the chain root by the shortest turn from the hung root-to-tail direction to the settled one; a vertex turns by that turn times its chain weight, about the weighted mean of its chains' roots"},
+                     "start": "the root hung from its parent joint as made; the other points laid out from it along the axis of the capsule nearest the root, a point inside a capsule pushed out from its axis",
+                     "final_speed_m_s": speed, "start_points": pr.start, "settled": p, "bone_turn_deg": turned,
+                     "root_clearance_m": clear(p[0]), "point_clearance_m": p.iter().skip(1).map(|x| clear(*x)).collect::<Vec<_>>(),
+                     "length_error_max_m": len_err, "parent_move_det": det});
+    (out, row)
+}
+
+type Settled = (Vec<(Vec<(M4, M4)>, Value)>, Value);
+
+fn settle_item(chains: &[Value], links: &Value, spec: &Value, src: &Skel, f: &Fit, extra_ibm: &[M4], capsules: &[Capsule], c: &Constants) -> Result<Settled, String> {
+    let mut preps = Vec::new();
+    let mut rig = Vec::new();
+    let mut first = 0;
+    for ch in chains {
+        let (pr, r) = prepare_chain(ch, src, f, extra_ibm, first, capsules, c)?;
+        first += r.lengths.len();
+        preps.push(pr);
+        rig.push(r);
+    }
+    let mut ln = Vec::new();
+    for l in links.as_array().into_iter().flatten() {
+        let end = |k: &str| -> Result<(usize, usize), String> {
+            let name = l[k][0].as_str().ok_or_else(|| format!("a link's {k} has no chain name"))?;
+            let ci = preps.iter().position(|p| p.name == name).ok_or_else(|| format!("a link names the chain {name}, which the item does not have"))?;
+            let pi = l[k][1].as_u64().ok_or_else(|| format!("a link's {k} has no point index"))? as usize;
+            if pi < 1 || pi >= rig[ci].p.len() {
+                return Err(format!("a link joins point {pi} of {name}: links join moving points (1..{})", rig[ci].p.len() - 1));
+            }
+            Ok((ci, pi))
+        };
+        ln.push(flap_chain::Link { a: end("a")?, b: end("b")?, length: l["length"].as_f64().ok_or("a link has no length")? });
+    }
+    let acc: [f64; 3] = std::array::from_fn(|i| spec["settle_acc"][i].as_f64().unwrap_or(0.0));
+    let steps = spec["settle_steps"].as_u64().ok_or("solver.settle_steps is missing")? as usize;
+    for _ in 0..steps {
+        flap_chain::step(&mut rig, &ln, capsules, acc, c);
+    }
+    let link_err = ln.iter().map(|l| {
+        let (a, b) = (rig[l.a.0].p[l.a.1], rig[l.b.0].p[l.b.1]);
+        (((0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt() - l.length) / l.length).abs()
+    }).fold(0.0, f64::max);
+    let out = preps.iter().zip(&rig).map(|(pr, r)| finish_chain(pr, r, capsules, c, steps)).collect();
+    Ok((out, json!({"links": ln.len(), "link_length_error_max_fraction": link_err})))
+}
+
 pub fn dress(opts: &Options) -> Result<Value, String> {
     let t0 = Instant::now();
     let need = |k: &str| opts.get(k).cloned().ok_or_else(|| format!("dress needs --{k}"));
@@ -860,11 +1113,39 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
     };
     let occ = occluders(&character, skin)?;
     let source_hash = hash(&source_bytes);
+    let mut capsules: Vec<Capsule> = Vec::new();
+    let mut capsule_rows: Vec<Value> = Vec::new();
+    let mut chain_bones_total = 0usize;
+    for dir in &items {
+        let sp = Path::new(dir).join("item.json");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&sp).map_err(|e| format!("{}: {e}", sp.display()))?).map_err(|e| format!("{}: {e}", sp.display()))?;
+        for ch in v["chains"].as_array().into_iter().flatten() {
+            chain_bones_total += ch["bones"].as_array().map_or(0, Vec::len);
+        }
+        for col in v["colliders"].as_array().into_iter().flatten() {
+            let (cap, row) = read_capsule(&character, skin, &target, col).map_err(|e| format!("{dir}: {e}"))?;
+            match capsules.iter().position(|c| c.name == cap.name) {
+                Some(k) if capsule_rows[k]["from"] != row["from"] || capsule_rows[k]["to"] != row["to"] => {
+                    return Err(format!("{dir}: the collider {} is already defined on other joints", cap.name));
+                }
+                Some(_) => {}
+                None => {
+                    if character.doc["nodes"].as_array().into_iter().flatten().any(|n| n["name"] == json!(cap.name)) {
+                        return Err(format!("the character already has a node named {}", cap.name));
+                    }
+                    capsules.push(cap);
+                    capsule_rows.push(row);
+                }
+            }
+        }
+    }
+    let mut delta_ext = f.delta.clone();
+    let mut new_joints: Vec<NewJoint> = Vec::new();
     let mut rows = Vec::new();
     let mut new_nodes = Vec::new();
     let mut doc = character.doc.clone();
     let mut bin = std::mem::take(&mut character.bin);
-    let wide = target.names.len() > 256;
+    let wide = target.names.len() + chain_bones_total > 256;
     let mut scalp_cards: Vec<HairCards> = Vec::new();
     let mut scalp_covers: Vec<((usize, usize, Vec<u8>), usize)> = Vec::new();
     let mut hair_colour: Option<[f64; 3]> = None;
@@ -889,7 +1170,51 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
         if item.glb.skin_count() != 1 {
             return Err(format!("{dir}: the item glb has {} skins; one is expected", item.glb.skin_count()));
         }
-        let joint_map = item_joint_map(&item.glb, 0, &src)?;
+        let chains: Vec<Value> = item.spec["chains"].as_array().cloned().unwrap_or_default();
+        let extra: Vec<String> = chains.iter().flat_map(|c| c["bones"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from)).collect();
+        for b in &extra {
+            if target.by_name.contains_key(b) || doc["nodes"].as_array().into_iter().flatten().any(|n| n["name"] == json!(b)) {
+                return Err(format!("{dir}: the character already has a node named {b}"));
+            }
+        }
+        let (src_map, extra_ibm) = item_joint_map(&item.glb, 0, &src, &extra)?;
+        let base = delta_ext.len();
+        let mut chain_rows = Vec::new();
+        let mut item_links = Value::Null;
+        let mut folds: Vec<Fold> = Vec::new();
+        if !chains.is_empty() {
+            let c = Constants::read(&item.spec["solver"]).map_err(|e| format!("{dir}: {e}"))?;
+            if capsules.is_empty() {
+                return Err(format!("{dir}: chains need colliders"));
+            }
+            let (settled, links_row) = settle_item(&chains, &item.spec["links"], &item.spec["solver"], &src, &f, &extra_ibm, &capsules, &c).map_err(|e| format!("{dir}: {e}"))?;
+            item_links = links_row;
+            for (ch, (bones, row)) in chains.iter().zip(settled) {
+                let fold = &row["fold"];
+                let v3 = |v: &Value| -> [f64; 3] { std::array::from_fn(|i| v[i].as_f64().unwrap_or(0.0)) };
+                folds.push((delta_ext.len()..delta_ext.len() + bones.len(), v3(&fold["root"]), v3(&fold["axis"]), fold["angle_deg"].as_f64().unwrap_or(0.0).to_radians()));
+                let names: Vec<String> = ch["bones"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+                let parent_t = f.kept_of_source[src.by_name[ch["parent"].as_str().unwrap_or("")]];
+                let last = bones[bones.len() - 1].0;
+                let tail: [f64; 3] = std::array::from_fn(|i| row["settled"][bones.len()][i].as_f64().unwrap_or(f64::NAN));
+                let tail_local = point(&invert(&last)?, tail);
+                let mut solver = c.to_json();
+                solver["settle_steps"] = item.spec["solver"]["settle_steps"].clone();
+                solver["settle_acc"] = item.spec["solver"]["settle_acc"].clone();
+                let extras = json!({"gazeforge_chain": {"chain": ch["name"], "bones": names, "lengths": ch["lengths"], "tail_local": tail_local,
+                                    "links": item.spec["links"], "chains_in_order": chains.iter().map(|x| x["name"].clone()).collect::<Vec<_>>(),
+                                    "colliders": capsules.iter().map(|x| x.name.clone()).collect::<Vec<_>>(), "solver": solver,
+                                    "rest": "the bones' rest is the settled rest: dress settled the chain once with settle_acc for settle_steps steps",
+                                    "spec": "tools/flap_chain_reference.py (GazeForge)"}});
+                for (k, (b, d)) in bones.iter().enumerate() {
+                    delta_ext.push(*d);
+                    let parent = if k == 0 { Ok(parent_t) } else { Err(new_joints.len() - 1) };
+                    new_joints.push(NewJoint { name: names[k].clone(), parent, bind: *b, extras: if k == 0 { extras.clone() } else { Value::Null } });
+                }
+                chain_rows.push(row);
+            }
+        }
+        let joint_map: Vec<usize> = src_map.iter().map(|&s| if s < src.names.len() { f.kept_of_source[s] } else { base + (s - src.names.len()) }).collect();
         let prims = skinned_primitives(&item.glb, 0);
         if prims.is_empty() {
             return Err(format!("{dir}: no mesh uses the item's skin"));
@@ -916,7 +1241,10 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
         let mut materials: BTreeMap<u64, u64> = BTreeMap::new();
         let mut hair_material_index = None;
         for (_, _, _, prim) in &prims {
-            let moved = move_primitive(&item.glb, prim, &joint_map, &f).map_err(|e| format!("{dir}: {e}"))?;
+            let mut moved = move_primitive(&item.glb, prim, &joint_map, &delta_ext).map_err(|e| format!("{dir}: {e}"))?;
+            if !folds.is_empty() {
+                fold_vertices(&mut moved, &folds);
+            }
             triangles += moved.indices.len() / 3;
             let shading = match &hair {
                 Some((cover, channel, ..)) => {
@@ -981,6 +1309,10 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
         if let Some((_, _, h, _)) = &hair {
             row["cover"] = json!(h);
         }
+        if !chain_rows.is_empty() {
+            row["chains"] = json!(chain_rows);
+            row["chain_links"] = item_links;
+        }
         rows.push(row);
     }
     match body_parent {
@@ -994,6 +1326,50 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
             for n in &new_nodes {
                 push(&mut doc["scenes"][scene]["nodes"], json!(n));
             }
+        }
+    }
+    if !new_joints.is_empty() {
+        let col_major = |m: &M4| -> Vec<f64> { (0..4).flat_map(|j| (0..4).map(move |i| m[i][j])).collect() };
+        let skin_joints: Vec<usize> = doc["skins"][skin]["joints"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(|x| x as usize).collect();
+        let mut node_of_new: Vec<usize> = Vec::new();
+        for nj in &new_joints {
+            let (parent_node, local) = match nj.parent {
+                Ok(t) => (skin_joints[t], mul(&target.ibm[t], &nj.bind)),
+                Err(k) => (node_of_new[k], mul(&invert(&new_joints[k].bind)?, &nj.bind)),
+            };
+            let mut node = json!({"name": nj.name, "matrix": col_major(&local)});
+            if !nj.extras.is_null() {
+                node["extras"] = nj.extras.clone();
+            }
+            let id = push(&mut doc["nodes"], node);
+            push(&mut doc["nodes"][parent_node]["children"], json!(id));
+            node_of_new.push(id as usize);
+            push(&mut doc["skins"][skin]["joints"], json!(id));
+        }
+        let mut all: Vec<M4> = target.ibm.clone();
+        for nj in &new_joints {
+            all.push(invert(&nj.bind)?);
+        }
+        let ibm_f: Vec<f32> = all.iter().flat_map(|m| col_major(m)).map(|x| x as f32).collect();
+        let acc = Appender { doc: &mut doc, bin: &mut bin }.mat4s(&ibm_f);
+        doc["skins"][skin]["inverseBindMatrices"] = json!(acc);
+        for (cap, row) in capsules.iter().zip(&capsule_rows) {
+            let t = target.by_name[row["from"].as_str().unwrap_or("")];
+            let ab: [f64; 3] = std::array::from_fn(|i| cap.b[i] - cap.a[i]);
+            let len = ab.iter().map(|x| x * x).sum::<f64>().sqrt();
+            let basis = flap_chain::basis_from(ab, [1.0, 0.0, 0.0]);
+            let mut m = identity();
+            for i in 0..3 {
+                for j in 0..3 {
+                    m[i][j] = basis[i][j];
+                }
+                m[i][3] = cap.a[i];
+            }
+            let node = json!({"name": cap.name, "matrix": col_major(&mul(&target.ibm[t], &m)),
+                              "extras": {"gazeforge_capsule": {"radius": cap.radius, "length": len, "end_local": [0.0, len, 0.0], "from": row["from"], "to": row["to"],
+                                                                "axis": "the node's +Y runs from the capsule's start (the node) to its end"}}});
+            let id = push(&mut doc["nodes"], node);
+            push(&mut doc["nodes"][skin_joints[t]]["children"], json!(id));
         }
     }
     let scalp_row = match opts.get("scalp") {
@@ -1015,7 +1391,7 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
         "command": command.iter().map(|(k, v)| format!("--{k} {v}")).collect::<Vec<_>>().join(" "),
         "inputs": {"character": {"path": character_path, "hash": hash(&character_bytes)}, "source": {"path": source_path, "hash": source_hash}},
         "skin": skin, "joints": {"character": target.names.len(), "source": src.names.len(), "folded": f.dropped.len()},
-        "posed_check": posed, "frames": frames_row, "items": rows, "scalp": scalp_row,
+        "posed_check": posed, "frames": frames_row, "items": rows, "scalp": scalp_row, "colliders": capsule_rows, "chain_joints": new_joints.iter().map(|j| j.name.clone()).collect::<Vec<_>>(),
         "method": "each item vertex's weights move from every source joint to its nearest ancestor that the character keeps; the vertex moves by the weighted sum of B_character * inverse(B_source) of those joints, both from the inverse bind matrices; the four largest weights are kept and made to sum to 1; hair is shaded after the move, with every primitive of the character's skin as an occluder"});
     doc["asset"]["extras"]["gazeforge_dress"] = provenance.clone();
     let bytes = gf_io::gltf::assemble(&doc, &bin)?;
@@ -1135,11 +1511,11 @@ pub fn gate(opts: &Options) -> Result<Value, String> {
     let src = Skel::read(&source, 0, "source")?;
     let (frames, frames_row) = read_frames(opts, &src)?;
     let f = fit(&src, &target, frames.as_ref())?;
-    let ident: Vec<usize> = (0..src.names.len()).collect();
+    let ident: Vec<usize> = f.kept_of_source.clone();
     let mut moved_p = Vec::new();
     let mut moved_t: Vec<[u32; 3]> = Vec::new();
     for (_, _, _, prim) in skinned_primitives(&source, 0) {
-        let m = move_primitive(&source, &prim, &ident, &f)?;
+        let m = move_primitive(&source, &prim, &ident, &f.delta)?;
         let o = moved_p.len() as u32;
         moved_t.extend(m.indices.chunks_exact(3).map(|t| [t[0] + o, t[1] + o, t[2] + o]));
         moved_p.extend(m.positions);
@@ -1275,9 +1651,9 @@ mod tests {
         let j = [[2u16, 0, 0, 0], [2, 0, 0, 0], [0, 2, 0, 0]];
         let w = [[1.0f32, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.5, 0.5, 0.0, 0.0]];
         let item = skinned(&["root", "a", "b"], &src_binds, Some((&p, &j, &w)));
-        let map = item_joint_map(&item, 0, &src).unwrap();
+        let map: Vec<usize> = item_joint_map(&item, 0, &src, &[]).unwrap().0.iter().map(|&s| f.kept_of_source[s]).collect();
         let prim = skinned_primitives(&item, 0)[0].3.clone();
-        let m = move_primitive(&item, &prim, &map, &f).unwrap();
+        let m = move_primitive(&item, &prim, &map, &f.delta).unwrap();
         let close = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-6);
         assert!(close(m.positions[0], [-0.4, 1.0, 0.0]), "{:?}", m.positions[0]);
         assert!(close(m.positions[1], [-0.4, 1.1, 0.0]), "{:?}", m.positions[1]);
@@ -1321,6 +1697,6 @@ mod tests {
         let j = [[1u16, 0, 0, 0]; 3];
         let w = [[1.0f32, 0.0, 0.0, 0.0]; 3];
         let other = skinned(&["root", "a"], &[translate([0.0, 0.0, 0.0]), translate([0.0, 1.05, 0.0])], Some((&p, &j, &w)));
-        assert!(item_joint_map(&other, 0, &src).unwrap_err().contains("not made on the source's rest"));
+        assert!(item_joint_map(&other, 0, &src, &[]).unwrap_err().contains("not made on the source's rest"));
     }
 }
