@@ -18,17 +18,17 @@ const CALIBRATION_TOLERANCE: f64 = 1e-4;
 const SCALP_EXTENSION: &str = "GAZEFORGE_scalp";
 const RECORDED_MARGIN_MM: f64 = 0.05;
 
-type M4 = [[f64; 4]; 4];
+pub(crate) type M4 = [[f64; 4]; 4];
 
-fn identity() -> M4 {
+pub(crate) fn identity() -> M4 {
     std::array::from_fn(|i| std::array::from_fn(|j| if i == j { 1.0 } else { 0.0 }))
 }
 
-fn mul(a: &M4, b: &M4) -> M4 {
+pub(crate) fn mul(a: &M4, b: &M4) -> M4 {
     std::array::from_fn(|i| std::array::from_fn(|j| (0..4).map(|k| a[i][k] * b[k][j]).sum()))
 }
 
-fn invert(m: &M4) -> Result<M4, String> {
+pub(crate) fn invert(m: &M4) -> Result<M4, String> {
     let mut a = *m;
     let mut inv = identity();
     for c in 0..4 {
@@ -60,7 +60,7 @@ fn max_diff(a: &M4, b: &M4) -> f64 {
     (0..4).flat_map(|i| (0..4).map(move |j| (i, j))).map(|(i, j)| (a[i][j] - b[i][j]).abs()).fold(0.0, f64::max)
 }
 
-fn point(m: &M4, p: [f64; 3]) -> [f64; 3] {
+pub(crate) fn point(m: &M4, p: [f64; 3]) -> [f64; 3] {
     std::array::from_fn(|i| m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2] + m[i][3])
 }
 
@@ -80,13 +80,13 @@ fn row_major(v: &Value) -> Result<M4, String> {
     Ok(m)
 }
 
-struct Glb {
-    doc: Value,
-    bin: Vec<u8>,
+pub(crate) struct Glb {
+    pub(crate) doc: Value,
+    pub(crate) bin: Vec<u8>,
 }
 
 impl Glb {
-    fn read(path: &str) -> Result<(Glb, Vec<u8>), String> {
+    pub(crate) fn read(path: &str) -> Result<(Glb, Vec<u8>), String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
         let (doc, bin) = gf_io::gltf::chunks(&bytes).map_err(|e| format!("{path}: {e}"))?;
         if doc["buffers"].as_array().is_some_and(|b| b.len() > 1 || b.iter().any(|x| x.get("uri").is_some())) {
@@ -95,7 +95,7 @@ impl Glb {
         Ok((Glb { doc, bin: bin.to_vec() }, bytes))
     }
 
-    fn accessor(&self, index: u64) -> Result<(usize, Vec<f64>), String> {
+    pub(crate) fn accessor(&self, index: u64) -> Result<(usize, Vec<f64>), String> {
         let a = &self.doc["accessors"][index as usize];
         if a.get("sparse").is_some() {
             return Err(format!("accessor {index} is sparse; dress reads plain accessors only"));
@@ -139,7 +139,7 @@ impl Glb {
         Ok((width, out))
     }
 
-    fn vecs<const N: usize>(&self, index: u64) -> Result<Vec<[f64; N]>, String> {
+    pub(crate) fn vecs<const N: usize>(&self, index: u64) -> Result<Vec<[f64; N]>, String> {
         let (w, v) = self.accessor(index)?;
         if w != N {
             return Err(format!("accessor {index} has {w} components, {N} expected"));
@@ -161,7 +161,7 @@ impl Glb {
         }
     }
 
-    fn parents(&self) -> Vec<Option<usize>> {
+    pub(crate) fn parents(&self) -> Vec<Option<usize>> {
         let n = self.doc["nodes"].as_array().map_or(0, Vec::len);
         let mut parent = vec![None; n];
         for (i, node) in self.doc["nodes"].as_array().into_iter().flatten().enumerate() {

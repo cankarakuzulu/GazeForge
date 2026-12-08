@@ -19,6 +19,7 @@ pub mod garment;
 pub mod groom;
 pub mod hair_shading;
 pub mod mesh;
+pub mod pose;
 pub mod rig;
 pub mod strands;
 pub mod topology;

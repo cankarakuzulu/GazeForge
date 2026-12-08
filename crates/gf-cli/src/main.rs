@@ -74,6 +74,11 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
               the source frames come from the posed bones' rest_global; --repaint gives the character's primitives that use
               material FROM the character's material TO, e.g. Shirt=Skin for the bare forearms below a garment's sleeves;
               the record goes to OUT.glb.dress.json)
+  pose-apply --character CHARACTER.glb --pose POSE.json --out OUT.glb
+              bake a pose (gazeforge-pose/1: per node q_local xyzw, optional t_local) into the character: skinned
+              positions, normals and tangents, the inverse bind matrices of the posed joints, and the node rotations
+  pose-world --character CHARACTER.glb --pose POSE.json
+              the scene-global matrix of every named node under the pose (row-major, metres)
   dress-gate --character BUILD.glb --source SOURCE.glb (--posed POSED_BONES.json | --frames FRAMES.glb) [--build-info BUILD_INFO.json]
              [--limit-mm 1] [--neck-band-m 0.06] [--neck-joints neck_01,head] [--out REPORT.json]
               (the source's own body moved as an item and measured to the character per surface)
@@ -125,6 +130,8 @@ fn run(args: &[String]) -> Result<Value, String> {
         Some("hair-shade") => options(&args[1..]).and_then(|o| gf_api::tasks::hair_shading::shade_cards(&o)),
         Some("dress") => options(&args[1..]).and_then(|o| gf_api::tasks::dress::dress(&o)),
         Some("dress-gate") => options(&args[1..]).and_then(|o| gf_api::tasks::dress::gate(&o)),
+        Some("pose-apply") => options(&args[1..]).and_then(|o| gf_api::tasks::pose::apply(&o)),
+        Some("pose-world") => options(&args[1..]).and_then(|o| gf_api::tasks::pose::world_command(&o)),
         Some("gates") => match args.get(1).map(String::as_str) {
             Some("shell") => options(&args[2..]).and_then(|o| mesh::gates_shell(&o)),
             Some("game") => options(&args[2..]).and_then(|o| mesh::gates_game(&o)),
