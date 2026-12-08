@@ -243,7 +243,7 @@ fn nominal_rotation(role: &str, side: &str) -> Option<[Point; 3]> {
 fn refine_pose(cam: &mut PerspectiveCamera, obs: &[(Point, Ob, f64)], iterations: usize, prior: Option<(&[Point; 3], f64)>, lock_rotation: bool) {
     for _ in 0..iterations {
         let mut h = vec![0.0; 36];
-        let mut g = vec![0.0; 6];
+        let mut g = [0.0; 6];
         for (x, ob, wt) in obs {
             let c = cam.camera_space(*x);
             if c[2] <= 1e-6 {

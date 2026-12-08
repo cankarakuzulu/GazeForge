@@ -4,6 +4,7 @@ render_mode cull_disabled, depth_draw_opaque;
 #include "res://addons/gazeforge_skin/gazeforge_hair.gdshaderinc"
 
 void vertex() {
+	VERTEX += hair_sway_offset(CUSTOM3.w);
 	HairVertex o = hair_vertex(CUSTOM2, CUSTOM3, NORMAL, BINORMAL, MODELVIEW_MATRIX);
 	sh_a = CUSTOM0;
 	sh_b = CUSTOM1;

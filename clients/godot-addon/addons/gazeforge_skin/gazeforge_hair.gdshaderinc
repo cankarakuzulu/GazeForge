@@ -11,6 +11,8 @@ uniform float scatter_floor : hint_range(0.0, 1.0) = 0.25;
 uniform float shadow_bias : hint_range(0.0, 0.9) = 0.1;
 uniform bool use_baked_shadow = true;
 uniform int debug_view = 0;
+instance uniform vec3 hair_sway = vec3(0.0);
+uniform float sway_max_angle : hint_range(0.0, 1.2) = 0.5;
 
 varying vec4 sh_a;
 varying vec4 sh_b;
@@ -29,6 +31,14 @@ vec3 hair_rotate_min(vec3 from_n, vec3 to_n, vec3 x) {
 		return -x;
 	}
 	return x * c + cross(v, x) + v * (dot(v, x) / (1.0 + c));
+}
+
+vec3 hair_sway_offset(float strand_w) {
+	float r = max(strand_w - 1.0, 0.0);
+	vec3 off = hair_sway * (r * r);
+	float lim = tan(sway_max_angle) * r;
+	float l = length(off);
+	return l > lim ? off * (lim / max(l, 1e-9)) : off;
 }
 
 struct HairVertex {

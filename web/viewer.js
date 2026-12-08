@@ -628,6 +628,18 @@ export class Viewer {
     this.overlayKey = "";
   }
 
+  updateExtra(id, positions, normals) {
+    const m = this.meshes.get(id);
+    if (!m || m.kind === "head" || positions.length !== m.n * 3) return false;
+    const n = normals && normals.length === positions.length ? normals : vertexNormals(positions, m.lods[0].idxCPU, m.n);
+    this.upload(m.pos, positions);
+    this.upload(m.nrm, n);
+    m.nrmCPU = n;
+    m.cpuPos = positions;
+    m.poseVersion = (m.poseVersion || 0) + 1;
+    return true;
+  }
+
   updateHead(positions, normals) {
     const m = this.meshes.get("head");
     if (!m) return false;
@@ -840,7 +852,7 @@ export class Viewer {
 
   visibleMeshes() {
     const hideEyes = this.opts.faceGrid && this.chartDef && this.opts.eyesGrid === "hide";
-    return [...this.meshes.values()].filter((m) => m.visible && m.cpuPos && !(hideEyes && m.kind === "eyes"));
+    return [...this.meshes.values()].filter((m) => m.visible && m.cpuPos && !(hideEyes && m.kind === "eyes") && !(this.solo && !m.id.startsWith(this.solo)));
   }
 
   render(dt) {
@@ -947,6 +959,13 @@ export class Viewer {
     const nx = x / w, ny = y / w;
     if (Math.abs(nx) > 1 || Math.abs(ny) > 1) return null;
     return { x: r.x + ((nx + 1) / 2) * r.w, y: r.y + ((1 - ny) / 2) * r.h };
+  }
+
+  toClient(p, clientX, clientY) {
+    const r = this.rectAt(clientX, clientY), b = this.canvas.getBoundingClientRect();
+    const M = this.cams[r.cam].matrices(r.w / r.h);
+    const s = this.project(M, r, p);
+    return s ? { x: b.left + s.x, y: b.top + s.y, eye: M.eye, f: M.f, ortho: M.ortho } : null;
   }
 
   facing(M, p, n) {
@@ -1069,7 +1088,7 @@ export class Viewer {
     if (!this.gridLayer) return false;
     const o = this.opts, head = this.meshes.get("head"), marks = this.markerList(), now = performance.now();
     const viewKey = JSON.stringify([rects.map((r) => [r.x, r.y, r.w, r.h, this.cams[r.cam].cur, this.vp[r.slot].lod]), o.hiddenRegions, this.planes().map((q) => [q.n, q.d]), o.box,
-      head?.poseVersion, o.faceGrid, o.eyesGrid, [...this.meshes.values()].map((m) => [m.id, m.visible, m.cpuPos?.length])]);
+      head?.poseVersion, o.faceGrid, o.eyesGrid, this.solo || null, [...this.meshes.values()].map((m) => [m.id, m.visible, m.cpuPos?.length])]);
     if (viewKey !== this.viewKey) { this.viewKey = viewKey; this.viewAt = now; this.zbufs = null; }
     const resting = now - (this.viewAt || 0) >= 120;
     const obstacles = this.overlayObstacles();
@@ -1392,7 +1411,7 @@ export class Viewer {
       this.drawLines(M, t, [1, 0.25 + 0.6 * k, 0.1], gl.POINTS, -1, 11 * dpr);
     }
     for (const ov of this.overlays.values()) {
-      if (!ov.visible) continue;
+      if (!ov.visible || (this.solo && !ov.id.startsWith(this.solo))) continue;
       if (ov.lines && ov.lines.length >= 6) this.drawLines(M, ov.lines, ov.color, gl.LINES);
       if (ov.points && ov.points.length >= 3) this.drawLines(M, ov.points, ov.color, gl.POINTS, -1, 7 * dpr);
     }
@@ -1458,7 +1477,7 @@ export class Viewer {
     }
   }
 
-  pick(clientX, clientY) {
+  pick(clientX, clientY, only = null) {
     const r = this.rectAt(clientX, clientY), b = this.canvas.getBoundingClientRect();
     const nx = ((clientX - b.left - r.x) / r.w) * 2 - 1, ny = 1 - ((clientY - b.top - r.y) / r.h) * 2;
     const cam = this.cams[r.cam], { o, d } = cam.ray(nx, ny, r.w / r.h), st = this.vp[r.slot];
@@ -1467,6 +1486,7 @@ export class Viewer {
     const hid = this.opts.hiddenRegions >>> 0;
     let best = null;
     for (const m of this.visibleMeshes()) {
+      if (only && !only(m.id)) continue;
       const pos = m.cpuPos, idx = this.lodOf(m, st).idxCPU, reg = hid && m.regionCPU ? m.regionCPU : null;
       for (let t = 0; t < idx.length; t += 3) {
         if (reg && ((hid >>> reg[idx[t]]) & 1) + ((hid >>> reg[idx[t + 1]]) & 1) + ((hid >>> reg[idx[t + 2]]) & 1) >= 2) continue;

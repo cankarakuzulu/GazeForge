@@ -20,7 +20,7 @@ fn item_name(lod: &str) -> Option<(&str, usize)> {
 }
 
 fn indices_ok(lod: &Lod) -> bool {
-    lod.indices.len() % 3 == 0 && lod.indices.iter().all(|&i| (i as usize) < lod.positions.len()) && lod.uvs.len() == lod.positions.len() && lod.normals.len() == lod.positions.len()
+    lod.indices.len().is_multiple_of(3) && lod.indices.iter().all(|&i| (i as usize) < lod.positions.len()) && lod.uvs.len() == lod.positions.len() && lod.normals.len() == lod.positions.len()
 }
 
 pub fn apply(opts: &Options, head: &mut [Lod], body: &mut [Lod], materials: &mut [Material]) -> Result<Value, String> {
@@ -59,12 +59,14 @@ pub fn apply(opts: &Options, head: &mut [Lod], body: &mut [Lod], materials: &mut
     let grid_row = json!({"dims": grid.dims, "voxel_m": grid.voxel_m, "lo": grid.lo, "samples": grid.samples, "occluders": solid_names, "baked_cells": field.baked_cells()});
     
     drop(cards);
+    let scalp: Vec<[f32; 3]> = head.iter().filter(|l| l.name == "Head_LOD0").flat_map(|l| l.positions.iter().copied()).collect();
     let mut rows = Vec::new();
     let mut marked: Vec<usize> = Vec::new();
     for &i in &cards_at {
         let l = &body[i];
         let (sh, own_walk) = field.sample(&grid, &l.positions, &p);
         let strand = hair_shadow::strand_directions(&l.positions, &l.normals, &l.uvs, &l.indices);
+        let roots = hair_shadow::root_distances(&l.positions, &l.uvs, &l.indices, &scalp);
         let n = l.positions.len();
         let mut v = [Vec::with_capacity(n * 4), Vec::with_capacity(n * 4), Vec::with_capacity(n * 4), Vec::with_capacity(n * 4)];
         let mut mean = Vec::with_capacity(n);
@@ -75,14 +77,16 @@ pub fn apply(opts: &Options, head: &mut [Lod], body: &mut [Lod], materials: &mut
             v[0].extend_from_slice(&[c[0], c[1], c[2], c[3]]);
             v[1].extend_from_slice(&[c[4], c[5], c[6], c[7]]);
             v[2].extend_from_slice(&[c[8], nr[0], nr[1], nr[2]]);
-            v[3].extend_from_slice(&[s[0], s[1], s[2], if s == [0.0; 3] { 0.0 } else { 1.0 }]);
+            v[3].extend_from_slice(&[s[0], s[1], s[2], if s == [0.0; 3] { 0.0 } else { 1.0 + roots.metres[k] }]);
             mean.push(c[0] as f64 * 0.282095);
         }
         mean.sort_by(f64::total_cmp);
         let q = |f: f64| mean.get(((mean.len() as f64 - 1.0) * f) as usize).copied().unwrap_or(0.0);
         rows.push(json!({"lod": l.name, "vertices": n, "mean_transmittance_p10_p50_p90": [q(0.1), q(0.5), q(0.9)],
                          "no_strand_direction": strand.iter().filter(|s| **s == [0.0; 3]).count(),
-                         "own_walk_vertices": own_walk}));
+                         "own_walk_vertices": own_walk,
+                         "root_distance": {"cards": roots.cards, "root_by_scalp": roots.root_by_scalp, "root_by_v": roots.root_by_v, "flat_cards": roots.flat,
+                                           "tip_m_p50_p90_max": tip_quantiles(&roots.metres)}}));
         let lod = &mut body[i];
         lod.custom.retain(|(name, _)| !ATTRIBUTES.contains(&name.as_str()));
         for (name, values) in ATTRIBUTES.iter().zip(v) {
@@ -101,6 +105,13 @@ pub fn apply(opts: &Options, head: &mut [Lod], body: &mut [Lod], materials: &mut
               "samples_per_mm2": p.samples_per_mm2, "start_voxels": p.start_voxels, "margin_m": p.margin_m},
               "method": "the level 0 cards of every double-sided alpha-tested item are splatted into a voxel grid as optical depth (-ln(1 - alpha) per sheet, alpha capped), Head_LOD0 and Body_LOD0 as opaque sheets; from the centre of every grid cell at or next to a hair cell an exact voxel walk in 64 directions gives the transmittance, projected to 9 spherical harmonics (bands 1 and 2 damped against ringing), in the bind pose; each vertex of each card level takes the trilinear mix of the baked cells around it (a vertex with none walks from itself)",
               "limits": "occluders farther than the margin outside the cards' box do not shadow; the shadow is of the bind pose, carried by the skinning (a strand that moves against its neighbours keeps its rest shadow); one directional quantity per vertex, so detail finer than a card's vertex spacing is lost"}))
+}
+
+fn tip_quantiles(m: &[f32]) -> [f32; 3] {
+    let mut s = m.to_vec();
+    s.sort_by(f32::total_cmp);
+    let q = |f: f64| s.get(((s.len() as f64 - 1.0) * f) as usize).copied().unwrap_or(0.0);
+    [q(0.5), q(0.9), q(1.0)]
 }
 
 fn scene_lod(path: &str) -> Result<(Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u32>), String> {
@@ -204,11 +215,15 @@ pub fn shade_cards(opts: &Options) -> Result<Value, String> {
               "limits": "the cards are taken as one rigid shape (no skin is written; vertex order is kept so that weights made for the cards file still fit); occluders farther than the margin outside the cards' box do not shadow"}))
 }
 
-fn extension_value() -> Value {
+pub(crate) fn extension_value() -> Value {
     json!({"version": 1, "model": "karis-2016",
            "attributes": {"sh0_3": ATTRIBUTES[0], "sh4_7": ATTRIBUTES[1], "sh8_normal": ATTRIBUTES[2], "strand": ATTRIBUTES[3]},
            "basis": "real spherical harmonics, bands 0 to 2, in the order y00, y1-1(y), y10(z), y11(x), y2-2(xy), y2-1(yz), y20(3z2-1), y21(xz), y22(x2-y2), of the bind-pose mesh space",
            "frame": "the bind-pose normal and the unit strand direction (dP/dv projected off the normal) of each vertex, to rotate a light into the bind pose",
+           "strand_w": "the fourth value of the strand attribute: 0 when the vertex has no strand direction; otherwise 1 plus the vertex's distance in metres from its card's root (the card end nearer Head_LOD0; 1 alone, no distance, from hair-shade)",
+           "sway": {"instance_uniform": "hair_sway", "type": "vec3, mesh model space, metres of offset per square metre of root distance",
+                     "cap": "sway_max_angle (shader uniform, radians): no vertex moves farther than tan(cap) times its root distance",
+                     "driver": "the addon's GazeForgeHairSway node: the apparent acceleration in the head bone's frame each physics step, minus gravity in that frame at the bind pose, through a damped spring, times gain"},
            "defaults": {"roughness": 0.4, "shift": 0.05, "specular": 1.0, "scatter": 0.35}})
 }
 

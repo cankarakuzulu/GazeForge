@@ -67,6 +67,22 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
   groom cards --store DIR --spec FILE [--macro MACRO_JSON] --base BASE_OBJ [--groom GROOM.json] [--name N] [--cards 600] [--atlas 1024]
               (a groom grown on the character, made into hair cards and stored as a wearable)
               (the spring-bone chains simulated offline against the clip; export-glb takes the same --bake options)
+  dress --character BUILD.glb --source SOURCE.glb --items DIR[;DIR...] --out OUT.glb
+        (--posed POSED_BONES.json | --posed-check skip) [--frames FRAMES.glb] [--scalp HEAD_NODE [--scalp-material HeadSkin]] [--skin N]
+        [--repaint FROM[,FROM]=TO] [--pose POSE.json]
+              (items skinned on the source skeleton, moved onto a character that another tool posed and cut; without --frames
+              the source frames come from the posed bones' rest_global; --repaint gives the character's primitives that use
+              material FROM the character's material TO, e.g. Shirt=Skin for the bare forearms below a garment's sleeves;
+              --pose bakes a gazeforge-pose/1 file into the character first, as pose-apply does, and dresses it posed;
+              the record goes to OUT.glb.dress.json)
+  pose-apply --character CHARACTER.glb --pose POSE.json --out OUT.glb
+              bake a pose (gazeforge-pose/1: per node q_local xyzw, optional t_local) into the character: skinned
+              positions, normals and tangents, the inverse bind matrices of the posed joints, and the node rotations
+  pose-world --character CHARACTER.glb --pose POSE.json
+              the scene-global matrix of every named node under the pose (row-major, metres)
+  dress-gate --character BUILD.glb --source SOURCE.glb (--posed POSED_BONES.json | --frames FRAMES.glb) [--build-info BUILD_INFO.json]
+             [--limit-mm 1] [--neck-band-m 0.06] [--neck-joints neck_01,head] [--out REPORT.json]
+              (the source's own body moved as an item and measured to the character per surface)
   export-glb  --store DIR --spec FILE --out FILE.glb [--macro MACRO_JSON] [--morphs ID,ID|@FILE.json] [--sparse auto|always|never]
               [--lod-screen 0.25,0.1] [--wear-texture-max 2048] [the options of the spec's placement, e.g. --eyes EYES.json]
               [--eye-pairs default|none|NAME+NAME[+NAME],... (seated eye rigs: morph groups whose sum is kept out of the eyes)]
@@ -113,6 +129,10 @@ fn run(args: &[String]) -> Result<Value, String> {
         Some("collide-lids") => options(&args[1..]).and_then(|o| tasks::collide_lids(&o)),
         Some("export-glb") => options(&args[1..]).and_then(|o| mesh::export_glb(&o)),
         Some("hair-shade") => options(&args[1..]).and_then(|o| gf_api::tasks::hair_shading::shade_cards(&o)),
+        Some("dress") => options(&args[1..]).and_then(|o| gf_api::tasks::dress::dress(&o)),
+        Some("dress-gate") => options(&args[1..]).and_then(|o| gf_api::tasks::dress::gate(&o)),
+        Some("pose-apply") => options(&args[1..]).and_then(|o| gf_api::tasks::pose::apply(&o)),
+        Some("pose-world") => options(&args[1..]).and_then(|o| gf_api::tasks::pose::world_command(&o)),
         Some("gates") => match args.get(1).map(String::as_str) {
             Some("shell") => options(&args[2..]).and_then(|o| mesh::gates_shell(&o)),
             Some("game") => options(&args[2..]).and_then(|o| mesh::gates_game(&o)),

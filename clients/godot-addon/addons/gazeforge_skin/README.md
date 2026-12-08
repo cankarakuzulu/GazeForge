@@ -113,7 +113,37 @@ of the imported mesh is the order of the glTF file, and refuses the attributes w
   and from 23 to 6 in a far view. MSAA alone does not remove them.
 - The shadow is the one of the bind pose. It turns with the head (each light is rotated into the bind pose by the
   vertex's normal and strand direction), but a card that moves against its neighbours keeps its rest shadow.
-- Parameters on the material: `roughness`, `shift`, `specular`, `scatter`, `tint`, `use_baked_shadow`.
+- Parameters on the material: `roughness`, `shift`, `specular`, `scatter`, `tint`, `use_baked_shadow`,
+  `sway_max_angle`.
+
+### Hair tip sway
+
+The hair moves its tips with the head's acceleration, with no per-strand simulation. `gazeforge dress` and
+`gazeforge hair-shade` write each vertex's distance from its card's root (the card end nearer the head mesh) into
+the fourth value of the strand attribute (`CUSTOM3.w` = 1 + distance in metres). Both hair passes move each vertex
+by `hair_sway * distance²`, limited to `tan(sway_max_angle) * distance`. `hair_sway` is an instance uniform (a
+`vec3` in the hair mesh's model space), so each character has its own.
+
+`GazeForgeHairSway` (a `Node`) drives it. Set `hair` (the hair `MeshInstance3D`) and `skeleton`; `head_bone` is
+`head` by default. Each physics step it runs a damped spring (`frequency_hz`, `damping_ratio`) toward the
+apparent acceleration in the head bone's frame minus gravity in that frame at the rest pose, multiplies it by
+`gain`, and writes the result to the uniform. Call `set_apparent_acceleration(a)` each physics step with
+`a = R⁻¹ (g − a_body)`: R is the head's world rotation, g is gravity and a_body is the acceleration of the body
+that carries the character. Without that call the node uses gravity alone, so the hair follows the head's tilt.
+
+- On a test head (22,479 vertices, the longest card 62 mm), braking at 6 m/s² moved the longest tips 8.0 mm and a
+  5 m/s² turn moved them 6.6 mm, with the default gain 0.35. The sway added about 0.03 ms of GPU time at 5120x1369
+  on an RTX 4090 (the whole hair: about 0.25 ms), in a close view of the head.
+- A card that starts away from the scalp moves from its own root, not from the scalp, so cards layered on top of
+  others move a little less than a real strand would.
+
+## Scalp tint (GAZEFORGE_scalp)
+
+`gazeforge dress --scalp HEAD_NODE` writes a `COLOR_0` on the named mesh that darkens its skin toward the hair colour
+where hair covers it, and gives that mesh its own copy of the skin material, marked with `GAZEFORGE_scalp`. Godot's
+glTF importer does not use `COLOR_0` for the base colour by itself; the importer of this addon turns on
+`vertex_color_use_as_albedo` (linear) for a marked material only. Other materials, such as a body that shares the
+original skin material, are not changed.
 
 ## Tests
 

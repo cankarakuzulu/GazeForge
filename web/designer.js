@@ -56,7 +56,7 @@ const D = {
   base: {}, kernel: 0, wasm: null, n: 0, tri: 0, settled: null, preview: null, settleCount: 0, settling: false,
   stats: { frames: [], used: [], intervals: [], settles: [], errors: [], flips: [] }, measure: params.get("measure") === "1",
   dirty: false, pendingSettle: 0, lastSent: null, hooks: { beforeFrame: null },
-  history: { done: [], undone: [], limit: 300 }, poses: new Map(), listeners: [], panelDefs: [], panels: [], optWriters: [],
+  history: { done: [], undone: [], limit: 300 }, pickHandlers: [], poses: new Map(), listeners: [], panelDefs: [], panels: [], optWriters: [],
   link: true, refSource: "start", extraStart: new Map(), extraSnap: new Map(), extraNeutral: new Map(), neutralQueued: false, lastTarget: -1, lastPick: null, tab: "shape", preset: "studio", theme: "dark",
   panelHooks: new Map(),
   grid: null, gridPromise: null, probe: null, probeMode: false, probeListeners: [], pinListeners: [], eyeListeners: [], eyeLooks: new Map(), eyeBaseKey: null,
@@ -65,6 +65,7 @@ const D = {
   project: { name: null, doc: null, active: 0, savedSig: null, dirty: false, autosaved: false, saving: false, leaving: false, autosaves: 0, recovered: false, slotShared: false, slotLock: null },
 };
 window.gfDesigner = D;
+D.visibleMeshIds = () => (V ? V.visibleMeshes().map((m) => m.id) : []);
 let V = null;
 let gl = null;
 
@@ -1596,6 +1597,11 @@ function makeApi(panelId) {
     },
     materialTexture: (width, height, rgba, repeat) => V.materialTexture(width, height, rgba, repeat),
     dropTexture: (t) => { if (t) V.gl.deleteTexture(t); },
+    updateExtraMesh: (id, positions, normals) => { const ok = V.updateExtra(String(id), positions, normals || null); request(false); return ok; },
+    onPick: (cb, prefix) => { if (typeof cb === "function") D.pickHandlers.push({ cb, only: prefix ? (id) => id.startsWith(prefix) : null }); },
+    toClient: (p, clientX, clientY) => V.toClient(p, clientX, clientY),
+    soloMeshes: (prefix) => { V.solo = prefix || null; request(false); },
+    frameMeshes: (positions) => { if (positions && positions.length >= 3) { V.frameBox(V.computeBounds(positions)); request(false); } },
     poseExtraMesh: (id, rotation, centre) => { const ok = V.poseExtra(String(id), rotation || null, centre || null); request(false); return ok; },
     setOverlay: (id, spec) => { V.setOverlay(String(id), spec || null); renderVisibility(); request(false); },
     pushUndo,
@@ -1655,9 +1661,13 @@ function gridControls() {
   view.addEventListener("pointerup", (e) => {
     const d = down;
     down = null;
-    if (!d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 4 || !(d.alt || D.probeMode)) return;
+    if (!d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 4) return;
     const b = c.getBoundingClientRect();
     if (e.clientX < b.left || e.clientX >= b.right || e.clientY < b.top || e.clientY >= b.bottom) return;
+    if (!(d.alt || D.probeMode)) {
+      for (const h of D.pickHandlers) h.cb(V.pick(e.clientX, e.clientY, h.only));
+      return;
+    }
     probeAt(e.clientX, e.clientY).catch((err) => toast(tr("designer.err.probe", { error: err.message })));
   }, true);
   let hoverAt = 0, hoverT = 0;
