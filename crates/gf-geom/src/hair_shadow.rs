@@ -390,9 +390,114 @@ pub fn strand_directions(positions: &[[f32; 3]], normals: &[[f32; 3]], uvs: &[[f
         .collect()
 }
 
+pub struct RootDistances {
+    pub metres: Vec<f32>,
+    pub cards: usize,
+    pub root_by_scalp: usize,
+    pub root_by_v: usize,
+    pub flat: usize,
+}
+
+pub fn root_distances(positions: &[[f32; 3]], uvs: &[[f32; 2]], indices: &[u32], scalp: &[[f32; 3]]) -> RootDistances {
+    let n = positions.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    for t in indices.chunks_exact(3) {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2])] {
+            let (ra, rb) = (find(&mut parent, a as usize), find(&mut parent, b as usize));
+            if ra != rb {
+                parent[ra] = rb;
+            }
+        }
+    }
+    let mut members: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+    for v in 0..n {
+        let r = find(&mut parent, v);
+        members.entry(r).or_default().push(v);
+    }
+    let scalp_step = (scalp.len() / 20000).max(1);
+    let scalp: Vec<[f64; 3]> = scalp.iter().step_by(scalp_step).map(|p| f64x3(*p)).collect();
+    let nearest = |p: [f64; 3]| scalp.iter().map(|q| norm(sub(p, *q))).fold(f64::INFINITY, f64::min);
+    let mut out = RootDistances { metres: vec![0.0; n], cards: members.len(), root_by_scalp: 0, root_by_v: 0, flat: 0 };
+    for vs in members.values() {
+        let (lo, hi) = vs.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &v| (lo.min(uvs[v][1]), hi.max(uvs[v][1])));
+        if !(hi - lo > 1e-6) {
+            out.flat += 1;
+            continue;
+        }
+        let end = |near: f32| {
+            let pick: Vec<usize> = vs.iter().copied().filter(|&v| (uvs[v][1] - near).abs() <= 0.15 * (hi - lo)).collect();
+            let mut c = [0.0f64; 3];
+            for &v in &pick {
+                for k in 0..3 {
+                    c[k] += positions[v][k] as f64 / pick.len() as f64;
+                }
+            }
+            c
+        };
+        let (low_end, high_end) = (end(lo), end(hi));
+        let root = if scalp.is_empty() {
+            out.root_by_v += 1;
+            low_end
+        } else {
+            out.root_by_scalp += 1;
+            if nearest(high_end) < nearest(low_end) { high_end } else { low_end }
+        };
+        for &v in vs {
+            out.metres[v] = norm(sub(f64x3(positions[v]), root)) as f32;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_distance_starts_at_the_card_end_nearest_the_scalp() {
+        let strip = |x: f32, flip: bool| -> (Vec<[f32; 3]>, Vec<[f32; 2]>) {
+            let mut p = Vec::new();
+            let mut uv = Vec::new();
+            for k in 0..5 {
+                let y = -0.02 * k as f32;
+                let v = if flip { 1.0 - 0.25 * k as f32 } else { 0.25 * k as f32 };
+                p.extend([[x, y, 0.0], [x + 0.01, y, 0.0]]);
+                uv.extend([[0.0, v], [0.1, v]]);
+            }
+            (p, uv)
+        };
+        let (mut p, mut uv) = strip(0.0, false);
+        let (p2, uv2) = strip(0.05, true);
+        p.extend(p2);
+        uv.extend(uv2);
+        let mut idx = Vec::new();
+        for base in [0u32, 10] {
+            for k in 0..4u32 {
+                let a = base + 2 * k;
+                idx.extend([a, a + 1, a + 2, a + 1, a + 3, a + 2]);
+            }
+        }
+        let scalp = [[0.0, 0.01, 0.0], [0.06, 0.01, 0.0]];
+        let r = root_distances(&p, &uv, &idx, &scalp);
+        assert_eq!((r.cards, r.root_by_scalp, r.flat), (2, 2, 0));
+        for card in [0usize, 10] {
+            assert!(r.metres[card] < 0.006 && r.metres[card + 1] < 0.006, "the top row is the root: {:?}", &r.metres[card..card + 2]);
+            assert!((r.metres[card + 8] - 0.08).abs() < 0.006, "the tip is 8 cm from the root: {}", r.metres[card + 8]);
+            for k in 0..4 {
+                assert!(r.metres[card + 2 * (k + 1)] > r.metres[card + 2 * k], "the distance grows toward the tip");
+            }
+        }
+        let none = root_distances(&p, &uv, &idx, &[]);
+        assert_eq!(none.root_by_v, 2);
+        assert!(none.metres[18] < 0.006, "without a scalp the low-v end is the root, so the flipped card's root is its bottom row");
+    }
 
     fn opaque() -> Vec<u8> {
         vec![255; 4]

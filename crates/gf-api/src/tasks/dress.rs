@@ -633,6 +633,8 @@ fn hair_attributes(moved: &Moved, cover: &(usize, usize, Vec<u8>), channel: usiz
     let field = hair_shadow::Field::bake(&grid, &p);
     let (sh, own_walk) = field.sample(&grid, &positions, &p);
     let strand = hair_shadow::strand_directions(&positions, &normals, &uvs, &moved.indices);
+    let scalp: Vec<[f32; 3]> = occ.names.iter().zip(&occ.positions).filter(|(name, _)| name.starts_with("Head#")).flat_map(|(_, p)| p.iter().copied()).collect();
+    let roots = hair_shadow::root_distances(&positions, &uvs, &moved.indices, &scalp);
     let n = positions.len();
     let mut v = [Vec::with_capacity(n * 4), Vec::with_capacity(n * 4), Vec::with_capacity(n * 4), Vec::with_capacity(n * 4)];
     for k in 0..n {
@@ -640,14 +642,19 @@ fn hair_attributes(moved: &Moved, cover: &(usize, usize, Vec<u8>), channel: usiz
         v[0].extend_from_slice(&[c[0], c[1], c[2], c[3]]);
         v[1].extend_from_slice(&[c[4], c[5], c[6], c[7]]);
         v[2].extend_from_slice(&[c[8], nr[0], nr[1], nr[2]]);
-        v[3].extend_from_slice(&[s[0], s[1], s[2], if s == [0.0; 3] { 0.0 } else { 1.0 }]);
+        v[3].extend_from_slice(&[s[0], s[1], s[2], if s == [0.0; 3] { 0.0 } else { 1.0 + roots.metres[k] }]);
     }
+    let mut tips = roots.metres.clone();
+    tips.sort_by(f32::total_cmp);
+    let tq = |f: f64| tips.get(((tips.len() as f64 - 1.0) * f) as usize).copied().unwrap_or(0.0);
     let mut mean: Vec<f64> = sh.iter().map(|c| c[0] as f64 * 0.282095).collect();
     mean.sort_by(f64::total_cmp);
     let q = |f: f64| mean.get(((mean.len() as f64 - 1.0) * f) as usize).copied().unwrap_or(0.0);
     let report = json!({"occluders": occ.names, "grid": {"dims": grid.dims, "voxel_m": grid.voxel_m, "samples": grid.samples, "baked_cells": field.baked_cells()},
                         "own_walk_vertices": own_walk, "no_strand_direction": strand.iter().filter(|s| **s == [0.0; 3]).count(),
-                        "mean_transmittance_p10_p50_p90": [q(0.1), q(0.5), q(0.9)]});
+                        "mean_transmittance_p10_p50_p90": [q(0.1), q(0.5), q(0.9)],
+                        "root_distance": {"cards": roots.cards, "root_by_scalp": roots.root_by_scalp, "root_by_v": roots.root_by_v, "flat_cards": roots.flat,
+                                          "scalp_vertices": scalp.len(), "m_p50_p90_max": [tq(0.5), tq(0.9), tq(1.0)]}});
     Ok((ATTRIBUTES.iter().zip(v).map(|(a, x)| (a.to_string(), x)).collect(), report))
 }
 
