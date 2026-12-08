@@ -144,14 +144,14 @@ export class Rig {
     return out;
   }
 
-  skinned(pose, only = null) {
+  skinned(pose, only = null, world = false) {
     const G = this.globals(pose);
     const res = [];
     for (const [index, m] of this.meshes.entries()) {
       if (only && !only.has(index)) continue;
       const sk = this.skins.get(m.skin);
-      const meshInv = inv4(G[m.node]);
-      const S = sk.joints.map((j, k) => mul4(meshInv, mul4(G[j], sk.ibm[k])));
+      const meshInv = world ? null : inv4(G[m.node]);
+      const S = sk.joints.map((j, k) => (world ? mul4(G[j], sk.ibm[k]) : mul4(meshInv, mul4(G[j], sk.ibm[k]))));
       const n = m.positions.length / 3;
       const P = new Float32Array(n * 3), N = m.normals ? new Float32Array(n * 3) : null;
       const acc = new Float64Array(12);
@@ -220,4 +220,82 @@ export class Rig {
     }
     return { degrees, rootOffset };
   }
+
+  chainTo(end) {
+    const up = (i) => { let p = this.parent[i]; while (p >= 0 && /twist/i.test(this.nodes[p].name || "")) p = this.parent[p]; return p; };
+    const mid = up(end), root = mid >= 0 ? up(mid) : -1;
+    return root >= 0 && this.jointSet.has(mid) && this.jointSet.has(root) ? [root, mid, end] : null;
+  }
+
+  solveTwoBone(degrees, rootOffset, chain, target, opts = {}) {
+    const deg = JSON.parse(JSON.stringify(degrees));
+    let G = this.globals(this.poseFromDegrees(deg, rootOffset));
+    const pos = (i) => [G[i][3], G[i][7], G[i][11]];
+    const turn = (i, dq) => {
+      const name = this.nodes[i].name, p = this.parent[i];
+      const pq = p >= 0 ? matQ(G[p]) : [0, 0, 0, 1];
+      const prev = deg[name] || [0, 0, 0];
+      const q = qnorm(qmul(this.rest[i].q, eulerQ(prev)));
+      const next = qnorm(qmul(qmul(qconj(pq), qmul(dq, pq)), q));
+      const d = qEulerNear(qmul(qconj(this.rest[i].q), next), prev);
+      if (d.every((x) => x === 0)) delete deg[name]; else deg[name] = d;
+      G = this.globals(this.poseFromDegrees(deg, rootOffset));
+    };
+    const [r, m, e] = chain;
+    const keep = opts.keepEnd ? matQ(G[e]) : null;
+    const A = pos(r), B = pos(m), C = pos(e);
+    const a = vlen(vsub(B, A)), b = vlen(vsub(C, B));
+    const toT = vsub(target, A), dist = vlen(toT);
+    if (a < 1e-9 || b < 1e-9 || dist < 1e-9) return { degrees: deg, miss: vlen(vsub(C, target)), pole: opts.pole || null, reachable: false };
+    const u = vscale(toT, 1 / dist);
+    const d = Math.min(Math.max(dist, Math.abs(a - b) + 1e-6), a + b - 1e-6);
+    let pole = opts.pole || vsub(B, A);
+    pole = vsub(pole, vscale(u, vdot(pole, u)));
+    if (vlen(pole) < 1e-9) pole = perpendicular(u);
+    const v = vnorm(rotateAbout(pole, u, opts.swivel || 0));
+    const ca = Math.max(-1, Math.min(1, (a * a + d * d - b * b) / (2 * a * d))), sa = Math.sqrt(1 - ca * ca);
+    const Bn = vadd(A, vadd(vscale(u, a * ca), vscale(v, a * sa)));
+    turn(r, arc(vnorm(vsub(B, A)), vnorm(vsub(Bn, A))));
+    const B2 = pos(m), aim = vadd(A, vscale(u, d));
+    turn(m, arc(vnorm(vsub(pos(e), B2)), vnorm(vsub(aim, B2))));
+    if (keep) turn(e, qmul(keep, qconj(matQ(G[e]))));
+    return { degrees: deg, miss: vlen(vsub(pos(e), target)), pole, reachable: dist <= a + b && dist >= Math.abs(a - b) };
+  }
+}
+
+const vsub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const vadd = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const vscale = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const vdot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const vcross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const vlen = (a) => Math.hypot(a[0], a[1], a[2]);
+const vnorm = (a) => vscale(a, 1 / (vlen(a) || 1));
+
+function perpendicular(u) {
+  const t = Math.abs(u[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  return vnorm(vcross(u, t));
+}
+
+function rotateAbout(p, u, deg) {
+  const t = deg * D2R, c = Math.cos(t), s = Math.sin(t);
+  return vadd(vadd(vscale(p, c), vscale(vcross(u, p), s)), vscale(u, vdot(u, p) * (1 - c)));
+}
+
+export function arc(from, to) {
+  const c = vdot(from, to);
+  if (c < -1 + 1e-12) { const ax = perpendicular(from); return [ax[0], ax[1], ax[2], 0]; }
+  const x = vcross(from, to);
+  return qnorm([x[0], x[1], x[2], 1 + c]);
+}
+
+export function matQ(m) {
+  const col = (k) => vnorm([m[k], m[4 + k], m[8 + k]]);
+  const X = col(0), Y = col(1), Z = col(2);
+  const t = X[0] + Y[1] + Z[2];
+  let q;
+  if (t > 0) { const s = Math.sqrt(t + 1) * 2; q = [(Y[2] - Z[1]) / s, (Z[0] - X[2]) / s, (X[1] - Y[0]) / s, s / 4]; }
+  else if (X[0] > Y[1] && X[0] > Z[2]) { const s = Math.sqrt(1 + X[0] - Y[1] - Z[2]) * 2; q = [s / 4, (Y[0] + X[1]) / s, (Z[0] + X[2]) / s, (Y[2] - Z[1]) / s]; }
+  else if (Y[1] > Z[2]) { const s = Math.sqrt(1 + Y[1] - X[0] - Z[2]) * 2; q = [(Y[0] + X[1]) / s, s / 4, (Z[1] + Y[2]) / s, (Z[0] - X[2]) / s]; }
+  else { const s = Math.sqrt(1 + Z[2] - X[0] - Y[1]) * 2; q = [(Z[0] + X[2]) / s, (Z[1] + Y[2]) / s, s / 4, (X[1] - Y[0]) / s]; }
+  return qnorm(q);
 }

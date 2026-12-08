@@ -7,6 +7,7 @@ const JOINT_COLOR = [1.0, 0.55, 0.1];
 const PICKED_COLOR = [0.2, 0.9, 1.0];
 const RING_COLORS = [[0.95, 0.25, 0.25], [0.3, 0.9, 0.3], [0.3, 0.5, 1.0]];
 const RING_GRABBED = [1.0, 0.95, 0.3];
+const TARGET_COLOR = [1.0, 0.2, 0.9];
 const RING_N = 48;
 const GRAB_PX = 8;
 
@@ -68,7 +69,7 @@ async function imageRgba(gltf, imageIndex) {
 }
 
 function mount(root, api) {
-  const S = { rig: null, name: "", degrees: {}, root: null, bone: "", drawn: 0, textures: [], pending: false, joints: true, turn: 1, shown: new Set(), rings: true, ringR: 0.08, globals: null, grab: null };
+  const S = { rig: null, name: "", degrees: {}, root: null, bone: "", drawn: 0, textures: [], pending: false, joints: true, turn: 1, shown: new Set(), rings: true, ringR: 0.08, globals: null, grab: null, ik: null, ikArm: false, keepEnd: true };
   const status = el("div", { class: "muted" }, tr("pose.status_empty"));
   const glbInput = el("input", { type: "file", accept: ".glb", "aria-label": tr("pose.load_character") });
   const loadRow = el("label", { class: "row" }, `${tr("pose.load_character")} `);
@@ -128,7 +129,20 @@ function mount(root, api) {
   const onlyRow = el("div", { class: "row" });
   onlyRow.append(onlyBtn);
   onlyBtn.addEventListener("click", () => { if (S.rig && api.showOnly) api.showOnly("pose-", tr("pose.show_only")); });
-  root.append(status, loadRow, turnRow, onlyRow, boneRow, hint, sliderBox, tools, fileRow, poseRow);
+  const ikBox = el("details");
+  ikBox.appendChild(el("summary", {}, tr("pose.ik")));
+  const ikChain = el("div", { class: "muted" }, tr("pose.ik_no_chain"));
+  const ikPick = el("button", { title: tr("pose.ik_pick_tip") }, tr("pose.ik_pick"));
+  const keepBox = el("input", { type: "checkbox", "aria-label": tr("pose.ik_keep") });
+  keepBox.checked = true;
+  const keepRow = el("label", { class: "row" });
+  keepRow.append(keepBox, ` ${tr("pose.ik_keep")}`);
+  const swivel = el("input", { type: "range", min: "-180", max: "180", step: "1", value: "0", "aria-label": tr("pose.ik_swivel") });
+  const swivelRow = el("label", { class: "row", title: tr("pose.ik_swivel_tip") }, `${tr("pose.ik_swivel")} `);
+  swivelRow.appendChild(swivel);
+  const ikStatus = el("div", { class: "muted" });
+  ikBox.append(ikChain, ikPick, keepRow, swivelRow, ikStatus);
+  root.append(status, loadRow, turnRow, onlyRow, boneRow, hint, sliderBox, tools, ikBox, fileRow, poseRow);
 
   const current = (bone) => S.degrees[bone] || [0, 0, 0];
   const setAxis = (bone, a, v) => {
@@ -169,7 +183,7 @@ function mount(root, api) {
     if (!S.rig) return;
     let out;
     try {
-      out = S.rig.skinned(S.rig.poseFromDegrees(S.degrees, S.root), S.shown);
+      out = S.rig.skinned(S.rig.poseFromDegrees(S.degrees, S.root), S.shown, true);
     } catch (err) {
       api.toast(message(err));
       return;
@@ -292,6 +306,13 @@ function mount(root, api) {
       return api.toClient(f.c, r.left + r.width / 2, r.top + r.height / 2);
     },
     degrees: (bone) => current(bone).slice(),
+    jointClient: (name) => {
+      const i = S.rig ? S.rig.byName.get(name) : -1, cv = document.querySelector("#view canvas");
+      if (i === undefined || i < 0 || !S.globals || !cv) return null;
+      const m = S.globals[i], r = cv.getBoundingClientRect();
+      return api.toClient([S.turn * m[3], -S.turn * m[11], m[7]], r.left + r.width / 2, r.top + r.height / 2);
+    },
+    ik: () => (S.ik ? { miss: S.ik.miss, reachable: S.ik.reachable, swivel: S.ik.swivel } : null),
   };
 
   const clearMeshes = () => {
@@ -302,7 +323,10 @@ function mount(root, api) {
     api.setOverlay("pose-joints", null);
     api.setOverlay("pose-picked", null);
     for (const a of "xyz") api.setOverlay(`pose-ring-${a}`, null);
+    api.setOverlay("pose-target", null);
     S.globals = null;
+    S.ik = null;
+    S.ikArm = false;
   };
 
   const fillBones = () => {
@@ -313,10 +337,63 @@ function mount(root, api) {
   };
 
   const select = (bone) => {
+    if (bone !== S.bone) { S.ik = null; S.ikArm = false; }
     S.bone = bone;
     boneSel.value = bone;
     syncSliders();
+    syncIk();
     schedule();
+  };
+
+  const chainOfBone = () => {
+    const i = S.rig && S.bone ? S.rig.byName.get(S.bone) : -1;
+    return i !== undefined && i >= 0 ? S.rig.chainTo(i) : null;
+  };
+
+  const syncIk = () => {
+    const chain = chainOfBone();
+    ikChain.textContent = chain ? tr("pose.ik_chain", { chain: chain.map(jointName).join(" > ") }) : tr("pose.ik_no_chain");
+    ikPick.disabled = !chain;
+    ikPick.textContent = S.ikArm ? tr("pose.ik_picking") : tr("pose.ik_pick");
+    swivel.disabled = !S.ik;
+    swivel.value = String(S.ik ? S.ik.swivel : 0);
+    ikStatus.textContent = S.ik ? (S.ik.reachable ? tr("pose.ik_reached", { mm: (S.ik.miss * 1000).toFixed(1) }) : tr("pose.ik_out_of_reach", { mm: (S.ik.miss * 1000).toFixed(1) })) : "";
+    api.setOverlay("pose-target", S.ik ? { points: S.ik.view, color: TARGET_COLOR } : null);
+  };
+
+  const solveIk = (ik, sw) => {
+    const r = S.rig.solveTwoBone(ik.start, S.root, ik.chain, ik.target, { pole: ik.pole, swivel: sw, keepEnd: ik.keepEnd });
+    return { ...ik, swivel: sw, pole: ik.pole || r.pole, degrees: r.degrees, miss: r.miss, reachable: r.reachable };
+  };
+
+  const applyIk = (ik) => {
+    S.ik = ik;
+    S.degrees = JSON.parse(JSON.stringify(ik ? ik.degrees : S.degrees));
+    syncSliders();
+    syncIk();
+    schedule();
+  };
+
+  const setIkState = (degrees, ik) => {
+    S.ik = ik;
+    S.degrees = JSON.parse(JSON.stringify(degrees));
+    syncSliders();
+    syncIk();
+    schedule();
+  };
+
+  const pickTarget = (hit) => {
+    if (!S.ikArm || !S.rig) return;
+    S.ikArm = false;
+    const chain = chainOfBone();
+    if (!hit || !chain) { syncIk(); return; }
+    const v = hit.point, t = S.turn;
+    const target = [t * v[0], v[2], -t * v[1]];
+    const was = JSON.parse(JSON.stringify(S.degrees)), wasIk = S.ik;
+    const ik = solveIk({ chain, target, view: [v[0], v[1], v[2]], start: was, pole: null, keepEnd: S.keepEnd }, 0);
+    applyIk(ik);
+    const to = JSON.parse(JSON.stringify(S.degrees));
+    api.pushUndo({ label: tr("pose.undo_ik", { bone: jointName(chain[2]) }), undo: () => setIkState(was, wasIk), redo: () => setIkState(to, ik) });
   };
 
   const loadCharacter = async (file) => {
@@ -355,10 +432,12 @@ function mount(root, api) {
     let all = [];
     S.shown = finestLods(rig.meshes);
     S.grab = null;
+    const restWorld = new Map(rig.skinned(new Map(), S.shown, true).meshes.map((r) => [r.index, r]));
     rig.meshes.forEach((m, k) => {
       if (!S.shown.has(k)) return;
       const t = textures[k];
-      const spec = { positions: toView(m.positions, S.turn), indices: m.indices, normals: m.normals ? toView(m.normals, S.turn) : null, uvs: m.uvs, color: t.colour.slice(0, 3), label: m.name, key: `pose:${m.name}` };
+      const rw = restWorld.get(k);
+      const spec = { positions: toView(rw.positions, S.turn), indices: m.indices, normals: rw.normals ? toView(rw.normals, S.turn) : null, uvs: m.uvs, color: t.colour.slice(0, 3), label: m.name, key: `pose:${m.name}` };
       if (t.tex && m.uvs) {
         spec.parts = [{ first: 0, count: m.indices.length / 3, look: 0 }];
         spec.look = [{ colour: [1, 1, 1, 1], roughness: 0.8, glass: false, tex: t.tex, cut: t.cut }];
@@ -368,6 +447,7 @@ function mount(root, api) {
     });
     fillBones();
     syncSliders();
+    syncIk();
     status.textContent = tr("pose.status_loaded", { name: file.name, meshes: S.shown.size, all: rig.meshes.length, joints: rig.jointSet.size });
     {
       let lo = Infinity, hi = -Infinity;
@@ -379,7 +459,7 @@ function mount(root, api) {
   };
 
   const pickBone = (hit) => {
-    if (!S.rig || !hit || !String(hit.mesh).startsWith("pose-")) return;
+    if (S.ikArm || !S.rig || !hit || !String(hit.mesh).startsWith("pose-")) return;
     const k = Number(String(hit.mesh).slice(5));
     const m = S.rig.meshes[k];
     if (!m || !S.shown.has(k)) return;
@@ -431,6 +511,24 @@ function mount(root, api) {
     }
   });
   api.onPick(pickBone, "pose-");
+  api.onPick(pickTarget);
+  ikPick.addEventListener("click", () => { if (!chainOfBone()) return; S.ikArm = !S.ikArm; syncIk(); });
+  keepBox.addEventListener("change", () => { S.keepEnd = keepBox.checked; });
+  {
+    let from = null;
+    swivel.addEventListener("input", () => {
+      if (!S.ik) return;
+      if (from === null) from = { degrees: JSON.parse(JSON.stringify(S.degrees)), ik: S.ik };
+      applyIk(solveIk(S.ik, Number(swivel.value)));
+    });
+    swivel.addEventListener("change", () => {
+      if (!S.ik || from === null) return;
+      const was = from, to = { degrees: JSON.parse(JSON.stringify(S.degrees)), ik: S.ik };
+      from = null;
+      if (was.ik.swivel === to.ik.swivel) return;
+      api.pushUndo({ label: tr("pose.undo_swivel", { deg: to.ik.swivel }), undo: () => setIkState(was.degrees, was.ik), redo: () => setIkState(to.degrees, to.ik) });
+    });
+  }
   syncSliders();
 }
 

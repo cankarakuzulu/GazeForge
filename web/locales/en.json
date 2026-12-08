@@ -1820,5 +1820,18 @@
  "pose.show_only": "Show only the posed character",
  "pose.show_only_tip": "Hides every other mesh and overlay (undo, or Show all in the Scene tab, brings them back). A click picks a bone only on the posed character.",
  "pose.rings": "Rotate rings",
- "pose.rings_tip": "Drag a ring around the picked bone to turn it about that axis (red X, green Y, blue Z of the bone). The sliders follow; one drag is one undo step."
+ "pose.rings_tip": "Drag a ring around the picked bone to turn it about that axis (red X, green Y, blue Z of the bone). The sliders follow; one drag is one undo step.",
+ "pose.ik": "Reach (two-bone IK)",
+ "pose.ik_no_chain": "Pick a hand or a foot (a bone with a parent and a grandparent) to reach with it.",
+ "pose.ik_chain": "Chain: {chain}",
+ "pose.ik_pick": "Pick a target point",
+ "pose.ik_picking": "Click a surface... (click here to cancel)",
+ "pose.ik_pick_tip": "The next click on any visible surface (a prop, the body, this character) becomes the target, and the chain reaches it.",
+ "pose.ik_keep": "Keep the hand or foot rotation",
+ "pose.ik_swivel": "Swivel",
+ "pose.ik_swivel_tip": "Turns the elbow or knee around the line from the shoulder or hip to the target. The end stays on the target.",
+ "pose.ik_reached": "On the target ({mm} mm).",
+ "pose.ik_out_of_reach": "Out of reach: the chain points at the target ({mm} mm short).",
+ "pose.undo_ik": "Reach with {bone}",
+ "pose.undo_swivel": "Swivel {deg} degrees"
 }
