@@ -152,7 +152,7 @@ impl Glb {
             Some(i) => {
                 let (_, v) = self.accessor(i)?;
                 let out: Vec<u32> = v.into_iter().map(|x| x as u32).collect();
-                if out.len() % 3 != 0 || out.iter().any(|&i| i as usize >= vertices) {
+                if !out.len().is_multiple_of(3) || out.iter().any(|&i| i as usize >= vertices) {
                     return Err("a primitive's indices are not triangles over its vertices".into());
                 }
                 Ok(out)
@@ -412,7 +412,7 @@ struct Appender<'a> {
 
 impl Appender<'_> {
     fn view(&mut self, bytes: &[u8], target: Option<u64>) -> u64 {
-        while self.bin.len() % 4 != 0 {
+        while !self.bin.len().is_multiple_of(4) {
             self.bin.push(0);
         }
         let mut v = json!({"buffer": 0, "byteOffset": self.bin.len(), "byteLength": bytes.len()});
@@ -622,7 +622,10 @@ struct Occluders {
     names: Vec<String>,
 }
 
-fn hair_attributes(moved: &Moved, cover: &(usize, usize, Vec<u8>), channel: usize, occ: &Occluders) -> Result<(Vec<(String, Vec<f32>)>, Value), String> {
+type Cover = (usize, usize, Vec<u8>);
+type Attributes = Vec<(String, Vec<f32>)>;
+
+fn hair_attributes(moved: &Moved, cover: &Cover, channel: usize, occ: &Occluders) -> Result<(Attributes, Value), String> {
     let positions: Vec<[f32; 3]> = moved.positions.iter().map(|p| p.map(|x| x as f32)).collect();
     let uvs: Vec<[f32; 2]> = moved.uvs.as_ref().ok_or("a hair item needs TEXCOORD_0")?.iter().map(|u| u.map(|x| x as f32)).collect();
     let normals: Vec<[f32; 3]> = moved.normals.as_ref().ok_or("a hair item needs NORMAL")?.iter().map(|n| n.map(|x| x as f32)).collect();
@@ -691,7 +694,8 @@ struct HairCards {
     cover: usize,
 }
 
-fn scalp(doc: &mut Value, bin: &mut Vec<u8>, skin: usize, node_name: &str, material_name: &str, hair: &[HairCards], covers: &[((usize, usize, Vec<u8>), usize)], hair_colour: [f64; 3]) -> Result<Value, String> {
+#[allow(clippy::too_many_arguments)]
+fn scalp(doc: &mut Value, bin: &mut Vec<u8>, skin: usize, node_name: &str, material_name: &str, hair: &[HairCards], covers: &[(Cover, usize)], hair_colour: [f64; 3]) -> Result<Value, String> {
     let p = Params::default();
     let cards: Vec<Cards> = hair.iter().map(|h| {
         let ((w, ht, rgba), channel) = &covers[h.cover];
@@ -1108,6 +1112,7 @@ fn finish_chain(pr: &Prepared, ch: &flap_chain::Chain, capsules: &[Capsule], c: 
 
 type Settled = (Vec<(Vec<(M4, M4)>, Value)>, Value);
 
+#[allow(clippy::too_many_arguments)]
 fn settle_item(chains: &[Value], links: &Value, spec: &Value, src: &Skel, f: &Fit, extra_ibm: &[M4], capsules: &[Capsule], c: &Constants) -> Result<Settled, String> {
     let mut preps = Vec::new();
     let mut rig = Vec::new();
@@ -1237,7 +1242,7 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
     let mut bin = std::mem::take(&mut character.bin);
     let wide = target.names.len() + chain_bones_total > 256;
     let mut scalp_cards: Vec<HairCards> = Vec::new();
-    let mut scalp_covers: Vec<((usize, usize, Vec<u8>), usize)> = Vec::new();
+    let mut scalp_covers: Vec<(Cover, usize)> = Vec::new();
     let mut hair_colour: Option<[f64; 3]> = None;
     for dir in &items {
         let item = read_item(dir)?;
@@ -1444,7 +1449,7 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
         for nj in &new_joints {
             all.push(invert(&nj.bind)?);
         }
-        let ibm_f: Vec<f32> = all.iter().flat_map(|m| col_major(m)).map(|x| x as f32).collect();
+        let ibm_f: Vec<f32> = all.iter().flat_map(col_major).map(|x| x as f32).collect();
         let acc = Appender { doc: &mut doc, bin: &mut bin }.mat4s(&ibm_f);
         doc["skins"][skin]["inverseBindMatrices"] = json!(acc);
         for (cap, row) in capsules.iter().zip(&capsule_rows) {
@@ -1708,7 +1713,9 @@ mod tests {
         m
     }
 
-    fn skinned(names: &[&str], binds: &[M4], mesh: Option<(&[[f32; 3]], &[[u16; 4]], &[[f32; 4]])>) -> Glb {
+    type MeshParts<'a> = (&'a [[f32; 3]], &'a [[u16; 4]], &'a [[f32; 4]]);
+
+    fn skinned(names: &[&str], binds: &[M4], mesh: Option<MeshParts>) -> Glb {
         let mut doc = json!({"asset": {"version": "2.0"}, "nodes": [], "buffers": [{"byteLength": 0}]});
         let mut bin = Vec::new();
         for (k, n) in names.iter().enumerate() {

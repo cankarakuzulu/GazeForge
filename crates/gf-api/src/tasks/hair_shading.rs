@@ -20,7 +20,7 @@ fn item_name(lod: &str) -> Option<(&str, usize)> {
 }
 
 fn indices_ok(lod: &Lod) -> bool {
-    lod.indices.len() % 3 == 0 && lod.indices.iter().all(|&i| (i as usize) < lod.positions.len()) && lod.uvs.len() == lod.positions.len() && lod.normals.len() == lod.positions.len()
+    lod.indices.len().is_multiple_of(3) && lod.indices.iter().all(|&i| (i as usize) < lod.positions.len()) && lod.uvs.len() == lod.positions.len() && lod.normals.len() == lod.positions.len()
 }
 
 pub fn apply(opts: &Options, head: &mut [Lod], body: &mut [Lod], materials: &mut [Material]) -> Result<Value, String> {
