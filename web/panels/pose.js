@@ -1,0 +1,279 @@
+import { tr } from "../i18n.js";
+import { parseGlb, PoseError } from "../gltf.js";
+import { Rig } from "../pose_core.js";
+
+const AXES = ["x", "y", "z"];
+const JOINT_COLOR = [1.0, 0.55, 0.1];
+const PICKED_COLOR = [0.2, 0.9, 1.0];
+
+function el(tag, attrs, text) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function toView(src, out = new Float32Array(src.length)) {
+  for (let i = 0; i < src.length; i += 3) {
+    const x = src[i], y = src[i + 1], z = src[i + 2];
+    out[i] = x; out[i + 1] = -z; out[i + 2] = y;
+  }
+  return out;
+}
+
+function message(err) {
+  return err instanceof PoseError ? tr(err.key, err.vars) : String(err && err.message ? err.message : err);
+}
+
+async function imageRgba(gltf, imageIndex) {
+  const img = gltf.doc.images && gltf.doc.images[imageIndex];
+  if (!img || img.bufferView === undefined) return null;
+  const v = gltf.doc.bufferViews[img.bufferView];
+  const bytes = gltf.bin.slice(v.byteOffset || 0, (v.byteOffset || 0) + v.byteLength);
+  const bmp = await createImageBitmap(new Blob([bytes], { type: img.mimeType || "image/png" }));
+  const c = new OffscreenCanvas(bmp.width, bmp.height);
+  const g = c.getContext("2d");
+  g.drawImage(bmp, 0, 0);
+  return { width: bmp.width, height: bmp.height, rgba: new Uint8Array(g.getImageData(0, 0, bmp.width, bmp.height).data.buffer) };
+}
+
+function mount(root, api) {
+  const S = { rig: null, name: "", degrees: {}, root: null, bone: "", drawn: 0, textures: [], pending: false, joints: true };
+  const status = el("div", { class: "muted" }, tr("pose.status_empty"));
+  const glbInput = el("input", { type: "file", accept: ".glb", "aria-label": tr("pose.load_character") });
+  const loadRow = el("label", { class: "row" }, `${tr("pose.load_character")} `);
+  loadRow.appendChild(glbInput);
+  const boneSel = el("select", { "aria-label": tr("pose.bone") });
+  const boneRow = el("label", { class: "row" }, `${tr("pose.bone")} `);
+  boneRow.appendChild(boneSel);
+  const hint = el("div", { class: "muted" }, tr("pose.pick_hint"));
+  const sliders = {};
+  const sliderBox = el("div");
+  for (const a of AXES) {
+    const row = el("div", { class: "row" });
+    const range = el("input", { type: "range", min: "-180", max: "180", step: "0.5", value: "0", "aria-label": tr(`pose.axis.${a}`) });
+    const num = el("input", { type: "number", min: "-180", max: "180", step: "0.5", value: "0", style: "width:5.5em", "aria-label": tr(`pose.axis.${a}`) });
+    let from = null;
+    const live = (v) => {
+      if (!S.bone) return;
+      if (from === null) from = current(S.bone).slice();
+      setAxis(S.bone, a, v);
+      range.value = String(v);
+      num.value = String(v);
+      schedule();
+    };
+    const commit = () => {
+      if (!S.bone || from === null) return;
+      const bone = S.bone, was = from, to = current(bone).slice();
+      from = null;
+      if (was.every((x, k) => x === to[k])) return;
+      api.pushUndo({ label: tr("pose.undo_bone", { bone }), undo: () => setBone(bone, was), redo: () => setBone(bone, to) });
+    };
+    range.addEventListener("input", () => live(Number(range.value)));
+    range.addEventListener("change", commit);
+    num.addEventListener("input", () => { const v = Number(num.value); if (Number.isFinite(v)) live(Math.max(-180, Math.min(180, v))); });
+    num.addEventListener("change", commit);
+    sliders[a] = { range, num };
+    row.append(el("label", { style: "display:inline-block;min-width:3em" }, tr(`pose.axis.${a}`)), range, num);
+    sliderBox.appendChild(row);
+  }
+  const resetBone = el("button", {}, tr("pose.reset_bone"));
+  const resetAll = el("button", {}, tr("pose.reset_all"));
+  const jointsBox = el("input", { type: "checkbox", "aria-label": tr("pose.show_joints") });
+  jointsBox.checked = true;
+  const tools = el("div", { class: "row" });
+  tools.append(resetBone, resetAll, el("label", {}, ` ${tr("pose.show_joints")} `), jointsBox);
+  const saveBtn = el("button", {}, tr("pose.save"));
+  const poseInput = el("input", { type: "file", accept: ".json", "aria-label": tr("pose.load_pose") });
+  const poseRow = el("label", { class: "row" }, `${tr("pose.load_pose")} `);
+  poseRow.appendChild(poseInput);
+  const fileRow = el("div", { class: "row" });
+  fileRow.append(saveBtn);
+  root.append(status, loadRow, boneRow, hint, sliderBox, tools, fileRow, poseRow);
+
+  const current = (bone) => S.degrees[bone] || [0, 0, 0];
+  const setAxis = (bone, a, v) => {
+    const d = current(bone).slice();
+    d[AXES.indexOf(a)] = v;
+    if (d.every((x) => x === 0)) delete S.degrees[bone]; else S.degrees[bone] = d;
+  };
+  const setBone = (bone, d) => {
+    if (d.every((x) => x === 0)) delete S.degrees[bone]; else S.degrees[bone] = d.slice();
+    if (bone === S.bone) syncSliders();
+    schedule();
+  };
+  const setAll = (degrees) => {
+    S.degrees = JSON.parse(JSON.stringify(degrees));
+    syncSliders();
+    schedule();
+  };
+  const syncSliders = () => {
+    const d = current(S.bone);
+    AXES.forEach((a, k) => {
+      const v = Math.round(d[k] * 100) / 100;
+      sliders[a].range.value = String(v);
+      sliders[a].num.value = String(v);
+      sliders[a].range.disabled = !S.bone;
+      sliders[a].num.disabled = !S.bone;
+    });
+  };
+  const schedule = () => {
+    if (S.pending) return;
+    S.pending = true;
+    requestAnimationFrame(() => { S.pending = false; draw(); });
+  };
+
+  const jointName = (i) => S.rig.nodes[i].name;
+  const posable = () => [...S.rig.jointSet].filter((i) => jointName(i) !== undefined && S.rig.byName.get(jointName(i)) === i).sort((a, b) => a - b);
+
+  const draw = () => {
+    if (!S.rig) return;
+    let out;
+    try {
+      out = S.rig.skinned(S.rig.poseFromDegrees(S.degrees, S.root));
+    } catch (err) {
+      api.toast(message(err));
+      return;
+    }
+    out.meshes.forEach((r, k) => {
+      api.updateExtraMesh(`pose-${k}`, toView(r.positions), r.normals ? toView(r.normals) : null);
+    });
+    if (!S.joints) { api.setOverlay("pose-joints", null); api.setOverlay("pose-picked", null); return; }
+    const pts = [], lines = [];
+    const at = (i) => { const m = out.globals[i]; return [m[3], -m[11], m[7]]; };
+    for (const i of S.rig.jointSet) {
+      pts.push(...at(i));
+      const p = S.rig.parent[i];
+      if (p >= 0 && S.rig.jointSet.has(p)) lines.push(...at(p), ...at(i));
+    }
+    api.setOverlay("pose-joints", { points: pts, lines, color: JOINT_COLOR });
+    const b = S.bone && S.rig.byName.get(S.bone);
+    api.setOverlay("pose-picked", b !== undefined && b !== "" && b >= 0 ? { points: at(b), color: PICKED_COLOR } : null);
+  };
+
+  const clearMeshes = () => {
+    for (let k = 0; k < S.drawn; k++) api.setExtraMesh(`pose-${k}`, null);
+    for (const t of S.textures) if (t && api.dropTexture) api.dropTexture(t);
+    S.drawn = 0;
+    S.textures = [];
+    api.setOverlay("pose-joints", null);
+    api.setOverlay("pose-picked", null);
+  };
+
+  const fillBones = () => {
+    boneSel.textContent = "";
+    boneSel.appendChild(el("option", { value: "" }, tr("pose.bone_none")));
+    for (const i of posable()) boneSel.appendChild(el("option", { value: jointName(i) }, jointName(i)));
+    boneSel.value = S.bone;
+  };
+
+  const select = (bone) => {
+    S.bone = bone;
+    boneSel.value = bone;
+    syncSliders();
+    schedule();
+  };
+
+  const loadCharacter = async (file) => {
+    let rig, textures = [];
+    try {
+      const gltf = parseGlb(await file.arrayBuffer());
+      rig = new Rig(gltf);
+      if (!rig.meshes.length) throw new PoseError("pose.error.no_skin");
+      const cache = new Map();
+      for (const m of rig.meshes) {
+        const mat = m.material !== undefined ? gltf.doc.materials[m.material] : null;
+        const pbr = (mat && mat.pbrMetallicRoughness) || {};
+        const ti = pbr.baseColorTexture ? gltf.doc.textures[pbr.baseColorTexture.index].source : undefined;
+        if (ti !== undefined && !cache.has(ti)) {
+          const img = await imageRgba(gltf, ti).catch(() => null);
+          cache.set(ti, img && api.materialTexture ? api.materialTexture(img.width, img.height, img.rgba, true) : null);
+        }
+        textures.push({ tex: ti !== undefined ? cache.get(ti) : null, colour: pbr.baseColorFactor || [0.75, 0.72, 0.7, 1], cut: mat && mat.alphaMode === "MASK" ? (mat.alphaCutoff ?? 0.5) : 0 });
+      }
+      S.textures = [...cache.values()];
+    } catch (err) {
+      api.toast(message(err));
+      return;
+    }
+    clearMeshes();
+    S.textures = [...new Set(textures.map((t) => t.tex).filter(Boolean))];
+    S.rig = rig;
+    S.name = file.name;
+    S.degrees = {};
+    S.root = null;
+    S.bone = "";
+    let all = [];
+    rig.meshes.forEach((m, k) => {
+      const t = textures[k];
+      const spec = { positions: toView(m.positions), indices: m.indices, normals: m.normals ? toView(m.normals) : null, uvs: m.uvs, color: t.colour.slice(0, 3), label: m.name, key: `pose:${m.name}` };
+      if (t.tex && m.uvs) {
+        spec.parts = [{ first: 0, count: m.indices.length / 3, look: 0 }];
+        spec.look = [{ colour: [1, 1, 1, 1], roughness: 0.8, glass: false, tex: t.tex, cut: t.cut }];
+      }
+      api.setExtraMesh(`pose-${k}`, spec);
+      all = all.concat(Array.from(spec.positions));
+    });
+    S.drawn = rig.meshes.length;
+    fillBones();
+    syncSliders();
+    status.textContent = tr("pose.status_loaded", { name: file.name, meshes: rig.meshes.length, joints: rig.jointSet.size });
+    api.frameMeshes(all);
+    draw();
+  };
+
+  const pickBone = (hit) => {
+    if (!S.rig || !hit || !String(hit.mesh).startsWith("pose-")) return;
+    const k = Number(String(hit.mesh).slice(5));
+    const m = S.rig.meshes[k];
+    if (!m) return;
+    const corner = hit.corners[hit.bary.indexOf(Math.max(...hit.bary))];
+    const sk = S.rig.skins.get(m.skin);
+    let best = -1, bw = 0;
+    for (const [J, W] of m.sets) for (let c = 0; c < 4; c++) if (W[corner * 4 + c] > bw) { bw = W[corner * 4 + c]; best = sk.joints[J[corner * 4 + c]]; }
+    while (best >= 0 && /twist/i.test(jointName(best)) && S.rig.parent[best] >= 0) best = S.rig.parent[best];
+    if (best >= 0) select(jointName(best));
+  };
+
+  glbInput.addEventListener("change", () => { const f = glbInput.files && glbInput.files[0]; if (f) loadCharacter(f); glbInput.value = ""; });
+  boneSel.addEventListener("change", () => select(boneSel.value));
+  resetBone.addEventListener("click", () => {
+    if (!S.bone) return;
+    const bone = S.bone, was = current(bone).slice();
+    if (was.every((x) => x === 0)) return;
+    setBone(bone, [0, 0, 0]);
+    api.pushUndo({ label: tr("pose.undo_reset_bone", { bone }), undo: () => setBone(bone, was), redo: () => setBone(bone, [0, 0, 0]) });
+  });
+  resetAll.addEventListener("click", () => {
+    const was = JSON.parse(JSON.stringify(S.degrees));
+    if (!Object.keys(was).length) return;
+    setAll({});
+    api.pushUndo({ label: tr("pose.undo_reset_all"), undo: () => setAll(was), redo: () => setAll({}) });
+  });
+  jointsBox.addEventListener("change", () => { S.joints = jointsBox.checked; schedule(); });
+  saveBtn.addEventListener("click", () => {
+    if (!S.rig) return;
+    const text = JSON.stringify(S.rig.toFile(S.degrees, S.root), null, 1);
+    const a = el("a", { href: URL.createObjectURL(new Blob([text], { type: "application/json" })), download: `${S.name.replace(/\.glb$/i, "")}.pose.json` });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  poseInput.addEventListener("change", async () => {
+    const f = poseInput.files && poseInput.files[0];
+    poseInput.value = "";
+    if (!f || !S.rig) return;
+    try {
+      const { degrees, rootOffset } = S.rig.fromFile(JSON.parse(await f.text()));
+      const was = JSON.parse(JSON.stringify(S.degrees)), wasRoot = S.root;
+      S.root = rootOffset;
+      setAll(degrees);
+      api.pushUndo({ label: tr("pose.undo_load", { name: f.name }), undo: () => { S.root = wasRoot; setAll(was); }, redo: () => { S.root = rootOffset; setAll(degrees); } });
+    } catch (err) {
+      api.toast(message(err));
+    }
+  });
+  api.onPick(pickBone);
+  syncSliders();
+}
+
+window.GF.registerPanel({ id: "pose", title: "Body pose", order: 35, mount });

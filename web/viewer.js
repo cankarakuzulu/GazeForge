@@ -628,6 +628,18 @@ export class Viewer {
     this.overlayKey = "";
   }
 
+  updateExtra(id, positions, normals) {
+    const m = this.meshes.get(id);
+    if (!m || m.kind === "head" || positions.length !== m.n * 3) return false;
+    const n = normals && normals.length === positions.length ? normals : vertexNormals(positions, m.lods[0].idxCPU, m.n);
+    this.upload(m.pos, positions);
+    this.upload(m.nrm, n);
+    m.nrmCPU = n;
+    m.cpuPos = positions;
+    m.poseVersion = (m.poseVersion || 0) + 1;
+    return true;
+  }
+
   updateHead(positions, normals) {
     const m = this.meshes.get("head");
     if (!m) return false;
