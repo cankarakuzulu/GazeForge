@@ -1,10 +1,20 @@
 import { tr } from "../i18n.js";
 import { parseGlb, PoseError } from "../gltf.js";
-import { Rig } from "../pose_core.js";
+import { Rig, qmul, qconj, qnorm, axisQ, eulerQ, qEulerNear } from "../pose_core.js";
 
 const AXES = ["x", "y", "z"];
 const JOINT_COLOR = [1.0, 0.55, 0.1];
 const PICKED_COLOR = [0.2, 0.9, 1.0];
+const RING_COLORS = [[0.95, 0.25, 0.25], [0.3, 0.9, 0.3], [0.3, 0.5, 1.0]];
+const RING_GRABBED = [1.0, 0.95, 0.3];
+const RING_N = 48;
+const GRAB_PX = 8;
+
+function segDist(px, py, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y, l = dx * dx + dy * dy;
+  const t = l > 0 ? Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / l)) : 0;
+  return Math.hypot(px - a.x - t * dx, py - a.y - t * dy);
+}
 
 function el(tag, attrs, text) {
   const e = document.createElement(tag);
@@ -58,7 +68,7 @@ async function imageRgba(gltf, imageIndex) {
 }
 
 function mount(root, api) {
-  const S = { rig: null, name: "", degrees: {}, root: null, bone: "", drawn: 0, textures: [], pending: false, joints: true, turn: 1, shown: new Set() };
+  const S = { rig: null, name: "", degrees: {}, root: null, bone: "", drawn: 0, textures: [], pending: false, joints: true, turn: 1, shown: new Set(), rings: true, ringR: 0.08, globals: null, grab: null };
   const status = el("div", { class: "muted" }, tr("pose.status_empty"));
   const glbInput = el("input", { type: "file", accept: ".glb", "aria-label": tr("pose.load_character") });
   const loadRow = el("label", { class: "row" }, `${tr("pose.load_character")} `);
@@ -101,11 +111,13 @@ function mount(root, api) {
   const resetAll = el("button", {}, tr("pose.reset_all"));
   const jointsBox = el("input", { type: "checkbox", "aria-label": tr("pose.show_joints") });
   jointsBox.checked = true;
+  const ringsBox = el("input", { type: "checkbox", "aria-label": tr("pose.rings") });
+  ringsBox.checked = true;
   const turnBox = el("input", { type: "checkbox", "aria-label": tr("pose.turn") });
   const turnRow = el("label", { class: "row", title: tr("pose.turn_tip") });
   turnRow.append(turnBox, ` ${tr("pose.turn")}`);
   const tools = el("div", { class: "row" });
-  tools.append(resetBone, resetAll, el("label", {}, ` ${tr("pose.show_joints")} `), jointsBox);
+  tools.append(resetBone, resetAll, el("label", {}, ` ${tr("pose.show_joints")} `), jointsBox, el("label", { title: tr("pose.rings_tip") }, ` ${tr("pose.rings")} `), ringsBox);
   const saveBtn = el("button", {}, tr("pose.save"));
   const poseInput = el("input", { type: "file", accept: ".json", "aria-label": tr("pose.load_pose") });
   const poseRow = el("label", { class: "row" }, `${tr("pose.load_pose")} `);
@@ -165,6 +177,8 @@ function mount(root, api) {
     out.meshes.forEach((r) => {
       api.updateExtraMesh(`pose-${r.index}`, toView(r.positions, S.turn), r.normals ? toView(r.normals, S.turn) : null);
     });
+    S.globals = out.globals;
+    drawRings();
     if (!S.joints) { api.setOverlay("pose-joints", null); api.setOverlay("pose-picked", null); return; }
     const pts = [], lines = [];
     const at = (i) => { const m = out.globals[i]; return [S.turn * m[3], -S.turn * m[11], m[7]]; };
@@ -178,6 +192,108 @@ function mount(root, api) {
     api.setOverlay("pose-picked", b !== undefined && b !== "" && b >= 0 ? { points: at(b), color: PICKED_COLOR } : null);
   };
 
+  const ringFrame = () => {
+    const b = S.bone ? S.rig.byName.get(S.bone) : -1;
+    if (!S.rings || !S.globals || b === undefined || b < 0) return null;
+    const m = S.globals[b];
+    const v = (x, y, z) => [S.turn * x, -S.turn * z, y];
+    const axes = [0, 1, 2].map((k) => { const a = v(m[k], m[4 + k], m[8 + k]); const l = Math.hypot(a[0], a[1], a[2]) || 1; return a.map((x) => x / l); });
+    return { b, c: v(m[3], m[7], m[11]), axes };
+  };
+
+  const ringPoints = (f, k) => {
+    const u = f.axes[(k + 1) % 3], w = f.axes[(k + 2) % 3], pts = [];
+    for (let i = 0; i <= RING_N; i++) {
+      const t = (i / RING_N) * 2 * Math.PI, c = Math.cos(t), sn = Math.sin(t);
+      pts.push([0, 1, 2].map((j) => f.c[j] + S.ringR * (c * u[j] + sn * w[j])));
+    }
+    return pts;
+  };
+
+  const drawRings = () => {
+    const f = ringFrame();
+    for (let k = 0; k < 3; k++) {
+      if (!f) { api.setOverlay(`pose-ring-${"xyz"[k]}`, null); continue; }
+      const pts = ringPoints(f, k), lines = [];
+      for (let i = 0; i < RING_N; i++) lines.push(...pts[i], ...pts[i + 1]);
+      api.setOverlay(`pose-ring-${"xyz"[k]}`, { lines, color: S.grab && S.grab.k === k ? RING_GRABBED : RING_COLORS[k] });
+    }
+  };
+
+  const nearRing = (x, y) => {
+    const f = ringFrame();
+    if (!f || !api.toClient) return null;
+    let best = null;
+    for (let k = 0; k < 3; k++) {
+      const pts = ringPoints(f, k).map((p) => api.toClient(p, x, y));
+      for (let i = 0; i < RING_N; i++) {
+        if (!pts[i] || !pts[i + 1]) continue;
+        const d = segDist(x, y, pts[i], pts[i + 1]);
+        if (d < GRAB_PX && (!best || d < best.d)) best = { k, d };
+      }
+    }
+    return best ? { ...best, f } : null;
+  };
+
+  const onCanvas = (e) => e.target && e.target.tagName === "CANVAS" && !!e.target.closest("#view");
+
+  window.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || e.altKey || !S.rig || !S.bone || !onCanvas(e)) return;
+    const hit = nearRing(e.clientX, e.clientY);
+    if (!hit) return;
+    const c = api.toClient(hit.f.c, e.clientX, e.clientY);
+    if (!c) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const axis = hit.f.axes[hit.k];
+    const toEye = c.ortho ? c.f.map((x) => -x) : c.eye.map((x, j) => x - hit.f.c[j]);
+    const sign = axis[0] * toEye[0] + axis[1] * toEye[1] + axis[2] * toEye[2] >= 0 ? 1 : -1;
+    const bone = S.bone, i = hit.f.b, d0 = current(bone).slice();
+    const a0 = Math.atan2(e.clientY - c.y, e.clientX - c.x);
+    S.grab = { k: hit.k, bone, i, d0, q0: qnorm(qmul(S.rig.rest[i].q, eulerQ(d0))), c, last: a0, total: 0, sign };
+    schedule();
+  }, true);
+
+  window.addEventListener("pointermove", (e) => {
+    const g = S.grab;
+    if (!g) return;
+    e.stopPropagation();
+    const a = Math.atan2(e.clientY - g.c.y, e.clientX - g.c.x);
+    let step = a - g.last;
+    if (step > Math.PI) step -= 2 * Math.PI;
+    if (step < -Math.PI) step += 2 * Math.PI;
+    g.total += step;
+    g.last = a;
+    const q = qnorm(qmul(g.q0, axisQ(g.k, (-g.total * 180 / Math.PI) * g.sign)));
+    setBone(g.bone, qEulerNear(qmul(qconj(S.rig.rest[g.i].q), q), current(g.bone)));
+  }, true);
+
+  window.addEventListener("pointerup", (e) => {
+    const g = S.grab;
+    if (!g) return;
+    e.stopPropagation();
+    S.grab = null;
+    const to = current(g.bone).slice();
+    if (to.some((x, k) => x !== g.d0[k])) api.pushUndo({ label: tr("pose.undo_bone", { bone: g.bone }), undo: () => setBone(g.bone, g.d0), redo: () => setBone(g.bone, to) });
+    schedule();
+  }, true);
+
+  window.gfPoseTest = {
+    ringClient: (k, i) => {
+      const f = ringFrame(), cv = document.querySelector("#view canvas");
+      if (!f || !cv) return null;
+      const r = cv.getBoundingClientRect();
+      return api.toClient(ringPoints(f, k)[i], r.left + r.width / 2, r.top + r.height / 2);
+    },
+    centreClient: () => {
+      const f = ringFrame(), cv = document.querySelector("#view canvas");
+      if (!f || !cv) return null;
+      const r = cv.getBoundingClientRect();
+      return api.toClient(f.c, r.left + r.width / 2, r.top + r.height / 2);
+    },
+    degrees: (bone) => current(bone).slice(),
+  };
+
   const clearMeshes = () => {
     for (const k of S.shown) api.setExtraMesh(`pose-${k}`, null);
     for (const t of S.textures) if (t && api.dropTexture) api.dropTexture(t);
@@ -185,6 +301,8 @@ function mount(root, api) {
     S.textures = [];
     api.setOverlay("pose-joints", null);
     api.setOverlay("pose-picked", null);
+    for (const a of "xyz") api.setOverlay(`pose-ring-${a}`, null);
+    S.globals = null;
   };
 
   const fillBones = () => {
@@ -236,6 +354,7 @@ function mount(root, api) {
     turnBox.checked = S.turn < 0;
     let all = [];
     S.shown = finestLods(rig.meshes);
+    S.grab = null;
     rig.meshes.forEach((m, k) => {
       if (!S.shown.has(k)) return;
       const t = textures[k];
@@ -250,6 +369,11 @@ function mount(root, api) {
     fillBones();
     syncSliders();
     status.textContent = tr("pose.status_loaded", { name: file.name, meshes: S.shown.size, all: rig.meshes.length, joints: rig.jointSet.size });
+    {
+      let lo = Infinity, hi = -Infinity;
+      for (let i = 2; i < all.length; i += 3) { lo = Math.min(lo, all[i]); hi = Math.max(hi, all[i]); }
+      S.ringR = Number.isFinite(hi - lo) && hi > lo ? 0.05 * (hi - lo) : 0.08;
+    }
     api.frameMeshes(all);
     draw();
   };
@@ -283,6 +407,7 @@ function mount(root, api) {
     api.pushUndo({ label: tr("pose.undo_reset_all"), undo: () => setAll(was), redo: () => setAll({}) });
   });
   jointsBox.addEventListener("change", () => { S.joints = jointsBox.checked; schedule(); });
+  ringsBox.addEventListener("change", () => { S.rings = ringsBox.checked; schedule(); });
   turnBox.addEventListener("change", () => { S.turn = turnBox.checked ? -1 : 1; schedule(); });
   saveBtn.addEventListener("click", () => {
     if (!S.rig) return;

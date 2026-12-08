@@ -1598,6 +1598,7 @@ function makeApi(panelId) {
     dropTexture: (t) => { if (t) V.gl.deleteTexture(t); },
     updateExtraMesh: (id, positions, normals) => { const ok = V.updateExtra(String(id), positions, normals || null); request(false); return ok; },
     onPick: (cb, prefix) => { if (typeof cb === "function") D.pickHandlers.push({ cb, only: prefix ? (id) => id.startsWith(prefix) : null }); },
+    toClient: (p, clientX, clientY) => V.toClient(p, clientX, clientY),
     showOnly: (prefix, label) => visEdit(label, () => { for (const m of V.meshes.values()) m.visible = m.id.startsWith(prefix); for (const o of V.overlays.values()) o.visible = o.id.startsWith(prefix); }),
     frameMeshes: (positions) => { if (positions && positions.length >= 3) { V.frameBox(V.computeBounds(positions)); request(false); } },
     poseExtraMesh: (id, rotation, centre) => { const ok = V.poseExtra(String(id), rotation || null, centre || null); request(false); return ok; },

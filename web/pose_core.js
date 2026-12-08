@@ -17,7 +17,7 @@ export function qnorm(q) {
   return q.map((x) => x / l);
 }
 
-function axisQ(axis, deg) {
+export function axisQ(axis, deg) {
   const h = deg * D2R / 2, s = Math.sin(h);
   const q = [0, 0, 0, Math.cos(h)];
   q[axis] = s;
@@ -52,6 +52,13 @@ export function qEuler(q) {
     z = 0;
   }
   return [wrap(x / D2R), wrap(y / D2R), wrap(z / D2R)];
+}
+
+export function qEulerNear(q, prev) {
+  const a = qEuler(q);
+  const b = [wrap(a[0] + 180), wrap(180 - a[1]), wrap(a[2] + 180)];
+  const gap = (d) => d.reduce((s, x, k) => s + Math.abs(wrap(x - prev[k])), 0);
+  return gap(b) < gap(a) ? b : a;
 }
 
 export function mat4(q, t, s) {

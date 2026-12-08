@@ -961,6 +961,13 @@ export class Viewer {
     return { x: r.x + ((nx + 1) / 2) * r.w, y: r.y + ((1 - ny) / 2) * r.h };
   }
 
+  toClient(p, clientX, clientY) {
+    const r = this.rectAt(clientX, clientY), b = this.canvas.getBoundingClientRect();
+    const M = this.cams[r.cam].matrices(r.w / r.h);
+    const s = this.project(M, r, p);
+    return s ? { x: b.left + s.x, y: b.top + s.y, eye: M.eye, f: M.f, ortho: M.ortho } : null;
+  }
+
   facing(M, p, n) {
     const v = M.ortho ? mul(M.f, -1) : norm(sub(M.eye, p));
     return dot(n, v);
