@@ -1157,18 +1157,31 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
     let (mut character, character_bytes) = Glb::read(&character_path)?;
     let (source, source_bytes) = Glb::read(&source_path)?;
     let skin = character_skin(&character, opts)?;
-    let target = Skel::read(&character, skin, "character")?;
+    let mut target = Skel::read(&character, skin, "character")?;
     if source.skin_count() != 1 {
         return Err(format!("the source has {} skins; one is expected", source.skin_count()));
     }
     let src = Skel::read(&source, 0, "source")?;
     let (frames, frames_row) = read_frames(opts, &src)?;
-    let f = fit(&src, &target, frames.as_ref())?;
+    let mut f = fit(&src, &target, frames.as_ref())?;
     let posed = match (opts.get("posed").map(String::as_str), opts.get("posed-check").map(String::as_str)) {
         (Some(p), None) => posed_check(p, &src, &target, &f)?,
         (None, Some("skip")) => json!({"skipped": "--posed-check skip: no posed bones were given, so the dropped joints were NOT checked against their kept ancestors"}),
         (Some(_), Some(_)) => return Err("give --posed or --posed-check skip, not both".into()),
         _ => return Err("dress needs --posed FILE (the build's posed bones), or --posed-check skip to run without that check".into()),
+    };
+    let pose_row = match opts.get("pose") {
+        Some(pose_path) => {
+            let pose = super::pose::Pose::read(pose_path)?;
+            let (baked, report) = super::pose::bake(&character_bytes, &pose).map_err(|e| format!("--pose {pose_path}: {e}"))?;
+            let (doc, bin) = gf_io::gltf::chunks(&baked)?;
+            character = Glb { doc, bin: bin.to_vec() };
+            target = Skel::read(&character, skin, "posed character")?;
+            f = fit(&src, &target, frames.as_ref())?;
+            json!({"from": pose_path, "hash": hash(&std::fs::read(pose_path).map_err(|e| format!("{pose_path}: {e}"))?), "baked": report,
+                   "order": "the dropped-joint check above ran on the character as read; the pose then moved kept joints only, so a dropped joint still follows its kept ancestor"})
+        }
+        None => Value::Null,
     };
     let body_parent = {
         let parents = character.parents();
@@ -1476,7 +1489,7 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
         "command": command.iter().map(|(k, v)| format!("--{k} {v}")).collect::<Vec<_>>().join(" "),
         "inputs": {"character": {"path": character_path, "hash": hash(&character_bytes)}, "source": {"path": source_path, "hash": source_hash}},
         "skin": skin, "joints": {"character": target.names.len(), "source": src.names.len(), "folded": f.dropped.len()},
-        "posed_check": posed, "frames": frames_row, "items": rows, "scalp": scalp_row, "repaint": repaint_row, "colliders": capsule_rows, "chain_joints": new_joints.iter().map(|j| j.name.clone()).collect::<Vec<_>>(),
+        "posed_check": posed, "pose": pose_row, "frames": frames_row, "items": rows, "scalp": scalp_row, "repaint": repaint_row, "colliders": capsule_rows, "chain_joints": new_joints.iter().map(|j| j.name.clone()).collect::<Vec<_>>(),
         "method": "each item vertex's weights move from every source joint to its nearest ancestor that the character keeps; the vertex moves by the weighted sum of B_character * inverse(B_source) of those joints, both from the inverse bind matrices; the four largest weights (eight when the item has two weight sets) are kept and made to sum to 1; hair is shaded after the move, with every primitive of the character's skin as an occluder"});
     doc["asset"]["extras"]["gazeforge_dress"] = provenance.clone();
     let bytes = gf_io::gltf::assemble(&doc, &bin)?;
