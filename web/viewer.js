@@ -852,7 +852,7 @@ export class Viewer {
 
   visibleMeshes() {
     const hideEyes = this.opts.faceGrid && this.chartDef && this.opts.eyesGrid === "hide";
-    return [...this.meshes.values()].filter((m) => m.visible && m.cpuPos && !(hideEyes && m.kind === "eyes"));
+    return [...this.meshes.values()].filter((m) => m.visible && m.cpuPos && !(hideEyes && m.kind === "eyes") && !(this.solo && !m.id.startsWith(this.solo)));
   }
 
   render(dt) {
@@ -1088,7 +1088,7 @@ export class Viewer {
     if (!this.gridLayer) return false;
     const o = this.opts, head = this.meshes.get("head"), marks = this.markerList(), now = performance.now();
     const viewKey = JSON.stringify([rects.map((r) => [r.x, r.y, r.w, r.h, this.cams[r.cam].cur, this.vp[r.slot].lod]), o.hiddenRegions, this.planes().map((q) => [q.n, q.d]), o.box,
-      head?.poseVersion, o.faceGrid, o.eyesGrid, [...this.meshes.values()].map((m) => [m.id, m.visible, m.cpuPos?.length])]);
+      head?.poseVersion, o.faceGrid, o.eyesGrid, this.solo || null, [...this.meshes.values()].map((m) => [m.id, m.visible, m.cpuPos?.length])]);
     if (viewKey !== this.viewKey) { this.viewKey = viewKey; this.viewAt = now; this.zbufs = null; }
     const resting = now - (this.viewAt || 0) >= 120;
     const obstacles = this.overlayObstacles();
@@ -1411,7 +1411,7 @@ export class Viewer {
       this.drawLines(M, t, [1, 0.25 + 0.6 * k, 0.1], gl.POINTS, -1, 11 * dpr);
     }
     for (const ov of this.overlays.values()) {
-      if (!ov.visible) continue;
+      if (!ov.visible || (this.solo && !ov.id.startsWith(this.solo))) continue;
       if (ov.lines && ov.lines.length >= 6) this.drawLines(M, ov.lines, ov.color, gl.LINES);
       if (ov.points && ov.points.length >= 3) this.drawLines(M, ov.points, ov.color, gl.POINTS, -1, 7 * dpr);
     }

@@ -1818,7 +1818,7 @@
  "pose.turn": "Turn to face the front view",
  "pose.turn_tip": "Turns only the drawing 180 degrees about the up axis. Set on load when the left-side joints are at -X (a character that faces -Z). The pose file does not change.",
  "pose.show_only": "Show only the posed character",
- "pose.show_only_tip": "Hides every other mesh and overlay (undo, or Show all in the Scene tab, brings them back). A click picks a bone only on the posed character.",
+ "pose.show_only_tip": "While this is on, the view draws and picks only the posed character, also when other meshes arrive later. It changes only the view (no undo step); the Scene tab still lists every mesh.",
  "pose.rings": "Rotate rings",
  "pose.rings_tip": "Drag a ring around the picked bone to turn it about that axis (red X, green Y, blue Z of the bone). The sliders follow; one drag is one undo step.",
  "pose.ik": "Reach (two-bone IK)",

@@ -1307,8 +1307,8 @@ The Body pose panel (`web/panels/pose.js`) poses any skinned glb in the page, on
 glb, `web/pose_core.js` does the forward kinematics and skinning). Load a character; the panel draws the finest level of
 each `_LODn` group with its base colour texture, and the joints as an overlay. A character whose left-side joints are at
 -X (one that faces -Z) is turned 180 degrees in the drawing only, so it faces the front view; a checkbox changes it.
-"Show only the posed character" hides every other mesh and overlay (undo brings them back; a mesh that arrives later
-is shown). Click the character to pick the bone with the largest weight under the click (a twist bone picks its parent);
+"Show only the posed character" is a checkbox: while it is on, the view draws and picks only the posed character and its
+overlays, also when other meshes arrive later; it changes only the view and adds no undo step. Click the character to pick the bone with the largest weight under the click (a twist bone picks its parent);
 other meshes in front do not stop the click. Each bone has X, Y and Z sliders, in degrees, in its rest frame (the
 rotation is rest * X * Y * Z), and rotate rings around the picked bone: a drag turns the bone about its own axis and
 the sliders follow. "Reach (two-bone IK)": pick a hand or a foot, press "Pick a target point", and click any visible

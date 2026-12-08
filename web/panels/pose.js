@@ -127,10 +127,12 @@ function mount(root, api) {
   poseRow.appendChild(poseInput);
   const fileRow = el("div", { class: "row" });
   fileRow.append(saveBtn);
-  const onlyBtn = el("button", { title: tr("pose.show_only_tip") }, tr("pose.show_only"));
+  const onlyBox = el("input", { type: "checkbox", "aria-label": tr("pose.show_only") });
   const onlyRow = el("div", { class: "row" });
-  onlyRow.append(onlyBtn);
-  onlyBtn.addEventListener("click", () => { if (S.rig && api.showOnly) api.showOnly("pose-", tr("pose.show_only")); });
+  const onlyLabel = el("label", { title: tr("pose.show_only_tip") });
+  onlyLabel.append(onlyBox, ` ${tr("pose.show_only")}`);
+  onlyRow.append(onlyLabel);
+  onlyBox.addEventListener("change", () => { if (api.soloMeshes) api.soloMeshes(onlyBox.checked ? "pose-" : null); });
   const ikBox = el("details");
   ikBox.appendChild(el("summary", {}, tr("pose.ik")));
   const ikChain = el("div", { class: "muted" }, tr("pose.ik_no_chain"));
