@@ -1470,7 +1470,7 @@ export class Viewer {
     }
   }
 
-  pick(clientX, clientY) {
+  pick(clientX, clientY, only = null) {
     const r = this.rectAt(clientX, clientY), b = this.canvas.getBoundingClientRect();
     const nx = ((clientX - b.left - r.x) / r.w) * 2 - 1, ny = 1 - ((clientY - b.top - r.y) / r.h) * 2;
     const cam = this.cams[r.cam], { o, d } = cam.ray(nx, ny, r.w / r.h), st = this.vp[r.slot];
@@ -1479,6 +1479,7 @@ export class Viewer {
     const hid = this.opts.hiddenRegions >>> 0;
     let best = null;
     for (const m of this.visibleMeshes()) {
+      if (only && !only(m.id)) continue;
       const pos = m.cpuPos, idx = this.lodOf(m, st).idxCPU, reg = hid && m.regionCPU ? m.regionCPU : null;
       for (let t = 0; t < idx.length; t += 3) {
         if (reg && ((hid >>> reg[idx[t]]) & 1) + ((hid >>> reg[idx[t + 1]]) & 1) + ((hid >>> reg[idx[t + 2]]) & 1) >= 2) continue;

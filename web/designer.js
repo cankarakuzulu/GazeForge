@@ -1597,7 +1597,8 @@ function makeApi(panelId) {
     materialTexture: (width, height, rgba, repeat) => V.materialTexture(width, height, rgba, repeat),
     dropTexture: (t) => { if (t) V.gl.deleteTexture(t); },
     updateExtraMesh: (id, positions, normals) => { const ok = V.updateExtra(String(id), positions, normals || null); request(false); return ok; },
-    onPick: (cb) => { if (typeof cb === "function") D.pickHandlers.push(cb); },
+    onPick: (cb, prefix) => { if (typeof cb === "function") D.pickHandlers.push({ cb, only: prefix ? (id) => id.startsWith(prefix) : null }); },
+    showOnly: (prefix, label) => visEdit(label, () => { for (const m of V.meshes.values()) m.visible = m.id.startsWith(prefix); for (const o of V.overlays.values()) o.visible = o.id.startsWith(prefix); }),
     frameMeshes: (positions) => { if (positions && positions.length >= 3) { V.frameBox(V.computeBounds(positions)); request(false); } },
     poseExtraMesh: (id, rotation, centre) => { const ok = V.poseExtra(String(id), rotation || null, centre || null); request(false); return ok; },
     setOverlay: (id, spec) => { V.setOverlay(String(id), spec || null); renderVisibility(); request(false); },
@@ -1662,7 +1663,7 @@ function gridControls() {
     const b = c.getBoundingClientRect();
     if (e.clientX < b.left || e.clientX >= b.right || e.clientY < b.top || e.clientY >= b.bottom) return;
     if (!(d.alt || D.probeMode)) {
-      if (D.pickHandlers.length) { const hit = V.pick(e.clientX, e.clientY); for (const h of D.pickHandlers) h(hit); }
+      for (const h of D.pickHandlers) h.cb(V.pick(e.clientX, e.clientY, h.only));
       return;
     }
     probeAt(e.clientX, e.clientY).catch((err) => toast(tr("designer.err.probe", { error: err.message })));

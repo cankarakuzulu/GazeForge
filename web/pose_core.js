@@ -137,10 +137,11 @@ export class Rig {
     return out;
   }
 
-  skinned(pose) {
+  skinned(pose, only = null) {
     const G = this.globals(pose);
     const res = [];
-    for (const m of this.meshes) {
+    for (const [index, m] of this.meshes.entries()) {
+      if (only && !only.has(index)) continue;
       const sk = this.skins.get(m.skin);
       const meshInv = inv4(G[m.node]);
       const S = sk.joints.map((j, k) => mul4(meshInv, mul4(G[j], sk.ibm[k])));
@@ -169,7 +170,7 @@ export class Rig {
           N[v * 3] = nx / l; N[v * 3 + 1] = ny / l; N[v * 3 + 2] = nz / l;
         }
       }
-      res.push({ mesh: m, positions: P, normals: N });
+      res.push({ mesh: m, index, positions: P, normals: N });
     }
     return { globals: G, meshes: res };
   }

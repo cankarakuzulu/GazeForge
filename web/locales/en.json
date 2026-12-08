@@ -1797,7 +1797,7 @@
  "pose.error.no_node": "The character has no single node named {name}.",
  "panel.pose": "Body pose",
  "pose.status_empty": "Load a skinned character (.glb) to pose its bones.",
- "pose.status_loaded": "{name}: {meshes} meshes, {joints} joints.",
+ "pose.status_loaded": "{name}: {meshes} of {all} meshes drawn (the finest LOD of each), {joints} joints.",
  "pose.load_character": "Character (.glb)",
  "pose.bone": "Bone",
  "pose.bone_none": "(none)",
@@ -1814,5 +1814,9 @@
  "pose.undo_reset_bone": "Reset {bone}",
  "pose.undo_reset_all": "Reset the pose",
  "pose.undo_load": "Load pose {name}",
- "pose.error.no_skin": "The file has no skinned mesh."
+ "pose.error.no_skin": "The file has no skinned mesh.",
+ "pose.turn": "Turn to face the front view",
+ "pose.turn_tip": "Turns only the drawing 180 degrees about the up axis. Set on load when the left-side joints are at -X (a character that faces -Z). The pose file does not change.",
+ "pose.show_only": "Show only the posed character",
+ "pose.show_only_tip": "Hides every other mesh and overlay (undo, or Show all in the Scene tab, brings them back). A click picks a bone only on the posed character."
 }

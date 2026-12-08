@@ -13,12 +13,32 @@ function el(tag, attrs, text) {
   return e;
 }
 
-function toView(src, out = new Float32Array(src.length)) {
+function toView(src, turn, out = new Float32Array(src.length)) {
   for (let i = 0; i < src.length; i += 3) {
     const x = src[i], y = src[i + 1], z = src[i + 2];
-    out[i] = x; out[i + 1] = -z; out[i + 2] = y;
+    out[i] = turn * x; out[i + 1] = -turn * z; out[i + 2] = y;
   }
   return out;
+}
+
+function finestLods(meshes) {
+  const best = new Map();
+  meshes.forEach((m, k) => {
+    const hit = /^(.*?)[_.]?LOD(\d+)$/i.exec(m.name || "");
+    const base = hit ? hit[1] : `#${k}`, lod = hit ? Number(hit[2]) : 0;
+    const was = best.get(base);
+    if (!was || lod < was.lod) best.set(base, { k, lod });
+  });
+  return new Set([...best.values()].map((v) => v.k));
+}
+
+function facesBack(rig) {
+  const G = rig.globals(new Map());
+  let sum = 0, n = 0;
+  for (const i of rig.jointSet) {
+    if (/(_l|\.L|Left)$/.test(rig.nodes[i].name || "")) { sum += G[i][3]; n++; }
+  }
+  return n > 0 && sum / n < -1e-3;
 }
 
 function message(err) {
@@ -38,7 +58,7 @@ async function imageRgba(gltf, imageIndex) {
 }
 
 function mount(root, api) {
-  const S = { rig: null, name: "", degrees: {}, root: null, bone: "", drawn: 0, textures: [], pending: false, joints: true };
+  const S = { rig: null, name: "", degrees: {}, root: null, bone: "", drawn: 0, textures: [], pending: false, joints: true, turn: 1, shown: new Set() };
   const status = el("div", { class: "muted" }, tr("pose.status_empty"));
   const glbInput = el("input", { type: "file", accept: ".glb", "aria-label": tr("pose.load_character") });
   const loadRow = el("label", { class: "row" }, `${tr("pose.load_character")} `);
@@ -81,6 +101,9 @@ function mount(root, api) {
   const resetAll = el("button", {}, tr("pose.reset_all"));
   const jointsBox = el("input", { type: "checkbox", "aria-label": tr("pose.show_joints") });
   jointsBox.checked = true;
+  const turnBox = el("input", { type: "checkbox", "aria-label": tr("pose.turn") });
+  const turnRow = el("label", { class: "row", title: tr("pose.turn_tip") });
+  turnRow.append(turnBox, ` ${tr("pose.turn")}`);
   const tools = el("div", { class: "row" });
   tools.append(resetBone, resetAll, el("label", {}, ` ${tr("pose.show_joints")} `), jointsBox);
   const saveBtn = el("button", {}, tr("pose.save"));
@@ -89,7 +112,11 @@ function mount(root, api) {
   poseRow.appendChild(poseInput);
   const fileRow = el("div", { class: "row" });
   fileRow.append(saveBtn);
-  root.append(status, loadRow, boneRow, hint, sliderBox, tools, fileRow, poseRow);
+  const onlyBtn = el("button", { title: tr("pose.show_only_tip") }, tr("pose.show_only"));
+  const onlyRow = el("div", { class: "row" });
+  onlyRow.append(onlyBtn);
+  onlyBtn.addEventListener("click", () => { if (S.rig && api.showOnly) api.showOnly("pose-", tr("pose.show_only")); });
+  root.append(status, loadRow, turnRow, onlyRow, boneRow, hint, sliderBox, tools, fileRow, poseRow);
 
   const current = (bone) => S.degrees[bone] || [0, 0, 0];
   const setAxis = (bone, a, v) => {
@@ -130,17 +157,17 @@ function mount(root, api) {
     if (!S.rig) return;
     let out;
     try {
-      out = S.rig.skinned(S.rig.poseFromDegrees(S.degrees, S.root));
+      out = S.rig.skinned(S.rig.poseFromDegrees(S.degrees, S.root), S.shown);
     } catch (err) {
       api.toast(message(err));
       return;
     }
-    out.meshes.forEach((r, k) => {
-      api.updateExtraMesh(`pose-${k}`, toView(r.positions), r.normals ? toView(r.normals) : null);
+    out.meshes.forEach((r) => {
+      api.updateExtraMesh(`pose-${r.index}`, toView(r.positions, S.turn), r.normals ? toView(r.normals, S.turn) : null);
     });
     if (!S.joints) { api.setOverlay("pose-joints", null); api.setOverlay("pose-picked", null); return; }
     const pts = [], lines = [];
-    const at = (i) => { const m = out.globals[i]; return [m[3], -m[11], m[7]]; };
+    const at = (i) => { const m = out.globals[i]; return [S.turn * m[3], -S.turn * m[11], m[7]]; };
     for (const i of S.rig.jointSet) {
       pts.push(...at(i));
       const p = S.rig.parent[i];
@@ -152,9 +179,9 @@ function mount(root, api) {
   };
 
   const clearMeshes = () => {
-    for (let k = 0; k < S.drawn; k++) api.setExtraMesh(`pose-${k}`, null);
+    for (const k of S.shown) api.setExtraMesh(`pose-${k}`, null);
     for (const t of S.textures) if (t && api.dropTexture) api.dropTexture(t);
-    S.drawn = 0;
+    S.shown = new Set();
     S.textures = [];
     api.setOverlay("pose-joints", null);
     api.setOverlay("pose-picked", null);
@@ -181,7 +208,9 @@ function mount(root, api) {
       rig = new Rig(gltf);
       if (!rig.meshes.length) throw new PoseError("pose.error.no_skin");
       const cache = new Map();
-      for (const m of rig.meshes) {
+      const shown = finestLods(rig.meshes);
+      for (const [k, m] of rig.meshes.entries()) {
+        if (!shown.has(k)) { textures.push(null); continue; }
         const mat = m.material !== undefined ? gltf.doc.materials[m.material] : null;
         const pbr = (mat && mat.pbrMetallicRoughness) || {};
         const ti = pbr.baseColorTexture ? gltf.doc.textures[pbr.baseColorTexture.index].source : undefined;
@@ -191,22 +220,26 @@ function mount(root, api) {
         }
         textures.push({ tex: ti !== undefined ? cache.get(ti) : null, colour: pbr.baseColorFactor || [0.75, 0.72, 0.7, 1], cut: mat && mat.alphaMode === "MASK" ? (mat.alphaCutoff ?? 0.5) : 0 });
       }
-      S.textures = [...cache.values()];
     } catch (err) {
+      for (const t of new Set(textures.map((x) => x && x.tex).filter(Boolean))) if (api.dropTexture) api.dropTexture(t);
       api.toast(message(err));
       return;
     }
     clearMeshes();
-    S.textures = [...new Set(textures.map((t) => t.tex).filter(Boolean))];
+    S.textures = [...new Set(textures.map((t) => t && t.tex).filter(Boolean))];
     S.rig = rig;
     S.name = file.name;
     S.degrees = {};
     S.root = null;
     S.bone = "";
+    S.turn = facesBack(rig) ? -1 : 1;
+    turnBox.checked = S.turn < 0;
     let all = [];
+    S.shown = finestLods(rig.meshes);
     rig.meshes.forEach((m, k) => {
+      if (!S.shown.has(k)) return;
       const t = textures[k];
-      const spec = { positions: toView(m.positions), indices: m.indices, normals: m.normals ? toView(m.normals) : null, uvs: m.uvs, color: t.colour.slice(0, 3), label: m.name, key: `pose:${m.name}` };
+      const spec = { positions: toView(m.positions, S.turn), indices: m.indices, normals: m.normals ? toView(m.normals, S.turn) : null, uvs: m.uvs, color: t.colour.slice(0, 3), label: m.name, key: `pose:${m.name}` };
       if (t.tex && m.uvs) {
         spec.parts = [{ first: 0, count: m.indices.length / 3, look: 0 }];
         spec.look = [{ colour: [1, 1, 1, 1], roughness: 0.8, glass: false, tex: t.tex, cut: t.cut }];
@@ -214,10 +247,9 @@ function mount(root, api) {
       api.setExtraMesh(`pose-${k}`, spec);
       all = all.concat(Array.from(spec.positions));
     });
-    S.drawn = rig.meshes.length;
     fillBones();
     syncSliders();
-    status.textContent = tr("pose.status_loaded", { name: file.name, meshes: rig.meshes.length, joints: rig.jointSet.size });
+    status.textContent = tr("pose.status_loaded", { name: file.name, meshes: S.shown.size, all: rig.meshes.length, joints: rig.jointSet.size });
     api.frameMeshes(all);
     draw();
   };
@@ -226,7 +258,7 @@ function mount(root, api) {
     if (!S.rig || !hit || !String(hit.mesh).startsWith("pose-")) return;
     const k = Number(String(hit.mesh).slice(5));
     const m = S.rig.meshes[k];
-    if (!m) return;
+    if (!m || !S.shown.has(k)) return;
     const corner = hit.corners[hit.bary.indexOf(Math.max(...hit.bary))];
     const sk = S.rig.skins.get(m.skin);
     let best = -1, bw = 0;
@@ -251,6 +283,7 @@ function mount(root, api) {
     api.pushUndo({ label: tr("pose.undo_reset_all"), undo: () => setAll(was), redo: () => setAll({}) });
   });
   jointsBox.addEventListener("change", () => { S.joints = jointsBox.checked; schedule(); });
+  turnBox.addEventListener("change", () => { S.turn = turnBox.checked ? -1 : 1; schedule(); });
   saveBtn.addEventListener("click", () => {
     if (!S.rig) return;
     const text = JSON.stringify(S.rig.toFile(S.degrees, S.root), null, 1);
@@ -272,7 +305,7 @@ function mount(root, api) {
       api.toast(message(err));
     }
   });
-  api.onPick(pickBone);
+  api.onPick(pickBone, "pose-");
   syncSliders();
 }
 
