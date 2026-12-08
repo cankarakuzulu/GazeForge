@@ -929,6 +929,31 @@ capsules within 0.2 mm, and turning the head 60 degrees the capsules keep the ha
 reaches without them; the folded avatar is the same in the world to 0.0001 mm, morphs included. Not carried: the
 coarser levels, cloth. three.js reads four joints per vertex; with `--body-influences 8` it renormalises the first four.
 
+#### Body pose
+
+A pose file (`gazeforge-pose/1`) names bones and gives each one its glTF local rotation, and the root bone also its
+local translation:
+
+```json
+{"format": "gazeforge-pose/1", "bones": {"lowerarm_l": {"q_local": [0.34, 0.0, 0.0, 0.94]}, "pelvis": {"q_local": [0, 0, 0, 1], "t_local": [0, 0.92, 0.05]}}}
+```
+
+A bone the file does not name keeps its rest rotation. `character` (with `glb_sha256`) is optional and records the
+glb the pose was made on.
+
+```
+gazeforge pose-apply --character CHARACTER.glb --pose POSE.json --out POSED.glb
+gazeforge pose-world --character CHARACTER.glb --pose POSE.json
+```
+
+`pose-apply` bakes the pose into the character: it skins the positions, normals and tangents with the pose, sets the
+posed node rotations, and writes new inverse bind matrices, so the posed shape is the file's new bind pose. It refuses a
+glb whose skinned accessors are shared with another primitive or whose bones store a matrix instead of rotation and
+translation. The report counts the posed bones and moved vertices and names the primitives that carry morph targets
+(their targets are not re-skinned). `pose-world` prints the posed world matrix of every named node (4x4, row-major, translation in the last column, metres).
+`dress --pose POSE.json` bakes the pose into the character before the items are fitted (the dropped-joint check runs on
+the character as read).
+
 #### Gates
 
 ```
@@ -1277,6 +1302,20 @@ head at the seam as in the export, and both clients draw the stitched body with 
 studio, and the page in the lit render modes). The body is repainted when the look changes, not for layer edits
 (measured: a first preview with the body took 9.7 s, 4.7 s without it; repainting the body took 2.7 s at 1024).
 The preview has no normal or roughness map.
+
+The Body pose panel (`web/panels/pose.js`) poses any skinned glb in the page, on the CPU (`web/gltf.js` reads the
+glb, `web/pose_core.js` does the forward kinematics and skinning). Load a character; the panel draws the finest level of
+each `_LODn` group with its base colour texture, and the joints as an overlay. A character whose left-side joints are at
+-X (one that faces -Z) is turned 180 degrees in the drawing only, so it faces the front view; a checkbox changes it.
+"Show only the posed character" hides every other mesh and overlay (undo brings them back; a mesh that arrives later
+is shown). Click the character to pick the bone with the largest weight under the click (a twist bone picks its parent);
+other meshes in front do not stop the click. Each bone has X, Y and Z sliders, in degrees, in its rest frame (the
+rotation is rest * X * Y * Z), and rotate rings around the picked bone: a drag turns the bone about its own axis and
+the sliders follow. "Reach (two-bone IK)": pick a hand or a foot, press "Pick a target point", and click any visible
+surface (a prop, the body, the character itself); the bone and its parent and grandparent turn so that the end
+reaches the point (or points at it when it is out of reach). "Swivel" turns the elbow or knee around the line to the
+target, and "Keep the hand or foot rotation" holds the end bone's world rotation. Every edit joins undo and redo. Save
+pose writes a `gazeforge-pose/1` file; Load pose reads one back into the sliders.
 
 ### Grid and addresses
 
