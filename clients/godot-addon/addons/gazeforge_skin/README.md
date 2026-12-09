@@ -145,6 +145,20 @@ glTF importer does not use `COLOR_0` for the base colour by itself; the importer
 `vertex_color_use_as_albedo` (linear) for a marked material only. Other materials, such as a body that shares the
 original skin material, are not changed.
 
+## Subsurface scattering (GAZEFORGE_subsurface)
+
+A material that carries `GAZEFORGE_subsurface` gets Godot's screen-space subsurface scattering:
+
+```json
+"extensions": {"GAZEFORGE_subsurface": {"version": 1, "strength": 0.5, "skin": true}}
+```
+
+`strength` (0 to 1, default 0.5) becomes `subsurf_scatter_strength`; `skin` (default true) becomes
+`subsurf_scatter_skin_mode`. The material must import as a `BaseMaterial3D`; on a material another extension turned
+into a `ShaderMaterial` the addon reports an error and changes nothing. The scattering is a screen pass: it costs GPU
+time in every frame that shows such a material, and it needs the Forward+ renderer. For a glb loaded at run time,
+register `GazeForgeSubsurfaceExtension` as above.
+
 ## Tests
 
 `tests/` runs against the fixtures in `tests/assets`:
