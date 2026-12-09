@@ -106,9 +106,9 @@ frame, the counts).
 
 Things to know (measured on Godot 4.7.2, Forward+, D3D12, RTX 4090):
 
-- GPU time of the cloth kernel for a 354-point proxy, 4 substeps x 10 iterations: 0.297 ms median, 0.308 ms at most.
-  After one frame the GPU result equals a CPU reference of the same steps within 0.002 mm.
-- Start: the node is ready to draw about 0.45-0.5 s after `_ready` when the shaders compile at run time; about 0.2 s of
+- GPU time of the cloth kernel for a 354-point proxy, 4 substeps x 10 iterations: 0.297-0.301 ms median, 0.309 ms at
+  most over the runs. After one frame the GPU result equals a CPU reference of the same steps within 0.002 mm.
+- Start: the node is ready to draw 0.45-0.70 s after `_ready` when the shaders compile at run time; about 0.2 s of
   that is the CPU setup, mostly the vertex match below.
 - The glTF import drops and reorders vertices (14,390 in the file, 14,320 in Godot for one jacket), so `VERTEX_ID` is
   not the glTF vertex index. The node matches Godot's vertices to the file's by position and normal once, at load, and
@@ -116,6 +116,10 @@ Things to know (measured on Godot 4.7.2, Forward+, D3D12, RTX 4090):
 - `Material.get_shader_rid()` is not available to scripts, so a `StandardMaterial3D` cannot be turned into its own
   shader code at run time; the node uses its own surface shader instead. With the cloth off, a render with that shader
   had 0 pixels different from the original material.
+- Each colliding point may stay as deep in the trouser surface as it was when settled, but no deeper (flags bit 4;
+  the limit is in the point's record). Without that, the live collision pushed points that the offline settle had left
+  up to 5.7 mm inside, and the cloth still moved 2 mm a frame 50 frames after a braking. Points more than 10 mm from the trousers do not collide: the
+  smooth surface is only an extrapolation there, and it threw one point 11 mm in a frame.
 - The cloth assumes that Godot draws the garment's rest pose through one transform (every skin matrix the same at the
   rest). The node checks this at load and stops if it is not so.
 - The node frees its GPU resources when it leaves the tree; it first takes its shader off the garment, because a

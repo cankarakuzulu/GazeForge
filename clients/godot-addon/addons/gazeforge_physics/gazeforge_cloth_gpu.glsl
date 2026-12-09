@@ -371,8 +371,9 @@ void main() {
 				}
 				if (dme.coll >= 0) {
 					float sd = dot(x - csp, csn);
-					if (sd < P.margin && cnear) {
-						x += (P.margin - sd) * csn;
+					float mg = (P.flags & 4u) != 0u ? intBitsToFloat(dme.pad0) : P.margin;
+					if (sd < mg && cnear) {
+						x += (mg - sd) * csn;
 						hits++;
 					}
 				}
