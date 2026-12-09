@@ -77,6 +77,50 @@ is restored afterwards, so a read at any other time sees the pose without the sp
 - The editor import hands `_import_post` `ImporterMeshInstance3D` nodes; a run-time `GLTFDocument` scene has
   `MeshInstance3D`. The addon reads either.
 
+## GPU cloth (`GazeForgeClothGPU`)
+
+`GazeForgeClothGPU` moves one garment (for example the free hem of a jacket) on the GPU every physics frame, in reply
+to the character's own bones and to an acceleration you give it (braking, turns). It is for characters that sit or
+stand in one rest pose, such as a driver: the cloth is settled offline on that pose, and the GPU computes only the live
+response from the settled shape.
+
+How it works: a coarse proxy cloth (a few hundred points with links, bend and far links, shape-matching clusters,
+tethers and a smooth collision against the trouser surface) runs in one compute workgroup
+(`gazeforge_cloth_gpu.glsl`). A second pass (`gazeforge_cloth_embed.glsl`) moves each garment vertex with its 4 nearest
+proxy points and their rotations, and writes the positions and normals into two float textures. The garment's surface
+gets a shader that reads those textures by `VERTEX_ID`; vertices that the cloth does not move keep Godot's skinning.
+The node builds that shader from the garment's `StandardMaterial3D` (albedo, metallic and roughness channels, normal
+map, UV scale and offset, cull mode). Other material features are not copied.
+
+Set `mesh_instance` (the garment), `skeleton` and `data_dir` (the cloth's data folder), then add the node to the scene.
+`cloth_on` switches the cloth off (the garment is then drawn skinned, with the same look) and on again (the cloth
+restarts from its settled shape). `set_apparent_acceleration(v)` gives the felt acceleration (gravity plus the
+vehicle's acceleration, in m/s²) in the pelvis bone's frame; `clear_apparent_acceleration()` goes back to world
+gravity. The cloth is tuned for 60 Hz physics (4 substeps of 1/240 s); at another rate the node reports it.
+
+The data folder holds the compute kernel's buffers (`manifest.json`, `b00..b23`), the embedding (`embed.bin`, 160 bytes
+a glTF vertex: 4 proxy indices, 4 weights, 4 offsets and 4 normals in the cloth's frame), the cluster of each proxy
+point (`clus_of.bin`), the glTF positions and normals of the garment (`check_pos.bin`, `check_nrm.bin`) and `node.json`
+(bone names, the cloth frame `Dp`, each bone's skin matrix `Dm` on the settled pose, the rest gravity in the cloth
+frame, the counts).
+
+Things to know (measured on Godot 4.7.2, Forward+, D3D12, RTX 4090):
+
+- GPU time of the cloth kernel for a 354-point proxy, 4 substeps x 10 iterations: 0.297 ms median, 0.308 ms at most.
+  After one frame the GPU result equals a CPU reference of the same steps within 0.002 mm.
+- Start: the node is ready to draw about 0.45-0.5 s after `_ready` when the shaders compile at run time; about 0.2 s of
+  that is the CPU setup, mostly the vertex match below.
+- The glTF import drops and reorders vertices (14,390 in the file, 14,320 in Godot for one jacket), so `VERTEX_ID` is
+  not the glTF vertex index. The node matches Godot's vertices to the file's by position and normal once, at load, and
+  stops with an error if any vertex has no match.
+- `Material.get_shader_rid()` is not available to scripts, so a `StandardMaterial3D` cannot be turned into its own
+  shader code at run time; the node uses its own surface shader instead. With the cloth off, a render with that shader
+  had 0 pixels different from the original material.
+- The cloth assumes that Godot draws the garment's rest pose through one transform (every skin matrix the same at the
+  rest). The node checks this at load and stops if it is not so.
+- The node frees its GPU resources when it leaves the tree; it first takes its shader off the garment, because a
+  material that still points at a freed texture makes the renderer log errors.
+
 ## Tests
 
 `tests/physics_test.gd` checks an exported character (made by `gazeforge export-glb --body-rig ...` with a spring-bone
