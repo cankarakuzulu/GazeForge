@@ -6,6 +6,7 @@ pub mod decimate;
 pub mod eye_seat;
 pub mod eyeball;
 pub mod face_chart;
+pub mod follow;
 pub mod hair_shadow;
 pub mod lids;
 pub mod placement;

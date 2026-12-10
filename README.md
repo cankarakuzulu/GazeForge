@@ -1901,7 +1901,11 @@ the sculpt mode (see the roadmap). One folder per source holds the files and a `
 `file` name, `bytes` and `sha256`; the keys of `maps` and `cards` are free names (`base_color`, `normal`, ...).
 An optional `parts` list says how the studio shows each primitive of the head: `primitive` (its number in file order),
 `role` (a free name; the one with `skin` takes the brushes, primitive 0 when none says so), `map` (a key of `maps`
-for its base colour), `hidden` (it starts hidden) and `alpha_cut` (the map's alpha cuts the surface, for lashes).
+for its base colour), `hidden` (it starts hidden), `alpha_cut` (the map's alpha cuts the surface, for lashes),
+`follow` and `eyeball`. `follow` makes a part move with a sculpt stroke on the skin: `"surface"` binds each vertex to
+the nearest point of the skin (eye shells, lid edge meshes), `"pieces"` moves each connected piece as one rigid piece
+with the skin under its nearest vertex (lash cards). `eyeball: true` marks an eyeball: no brush moves it, the eye tool
+moves it whole.
 The folder of sources is `--sources`, then the `GAZEFORGE_SOURCES` environment variable, then `data/sources`.
 
 ```
@@ -1929,9 +1933,18 @@ so the mirror reflects the brush, not single vertices. One stroke is one step of
 and so are Load and Clear. Save writes the layer file, Write head the source's head glb with the layer applied (the
 same bytes as `gazeforge sculpt apply`). Measured on one head (24,414 skin vertices, one machine): a brush step took
 3.4 to 4.5 ms with a radius of 10 to 25 mm and 8.1 ms at most with a radius of 80 mm and the mirror on.
-Limits of this first version: the brushes move the skin only, so the eyeballs, lashes and brow cards do not follow a
-stroke (a layer made by `from-head` does carry them); the layer is a file of its own and is not part of a studio
-project; scripted steps
+A part with `follow` keeps its place on the skin during a stroke, and its moves are in the same undo step. The eye
+tool (the fourth brush) moves an eyeball with its lids as one piece: press near an eye and drag. The skin inside the
+eyeball's radius plus 4 mm and within 3 mm of a follower's root (the lid edges) moves in full, the move fades over the
+radius setting, and the middle of the face between the eyes stays (nothing inside 0.29 of the eye's distance from the
+middle plane, full from 0.49). With the mirror on the other eye moves the mirrored way. After every brush step a guard
+moves a touched skin vertex back out when it went more than 0.05 mm deeper into an eyeball than it was at rest.
+Measured on the same head: an eye move of 5 mm moved both eyeballs, 1,061 lid vertices per eye, the eye shells and
+the lid edge meshes by 5.002 mm and the lash cards by 5.002 to 5.016 mm; a lid pulled 5.4 mm down over the eye went
+0.043 mm into the eyeball at most; an eye tool step took 13.9 ms at most.
+Limits of this version: the brow cards of a source (its `cards` files) do not follow a stroke yet; no tool moves the
+teeth; a lash card turns with the skin triangle under its root, so a steep stroke can swing it; the guard acts only on
+vertices that a stroke touches; the layer is a file of its own and is not part of a studio project; scripted steps
 (`{"op": "sculpt", "do": "open" | "brush" | "stroke" | "pick" | "load" | "save" | "export" | "clear" | "close"}`)
 drive the same code without a window.
 
@@ -1965,7 +1978,7 @@ Each milestone ends on a measured gate, not a declaration.
 | 0.2.0 | Facial animation: a video or a face-capture take to an expression clip on the character (per-frame gate, calibration, smoothing, retarget to the blend shapes and the face rig) | jitter on a still segment, reprojection onto the source landmarks, eyelid and facing gates per frame | experimental in 0.2.0: works end to end; reprojection, eyelid and head-pitch gates open |
 | Next | Wearables: MakeHuman clothes, any garment bound to a character, rigid items on bones, then physics (cloth and spring-bone data for any engine, Godot and VRM readers, baked animation) | every item fitted, layered and skinned on every LOD; a physics item moving in Godot | in progress: clothes, any garment, rigid items, the physics data and the Godot reader (spring bones and cloth) done; VRM done (T-pose, humanoid, expressions, spring bones); spring and cloth bakes done |
 | Next | Native studio: a native client over the in-process core, with a scripted offscreen mode for every check | the viewport matches the browser viewer's pixels; settles equal the registry's byte for byte | in progress: viewport, render modes, layouts, in-process loading, the shape input layer, live preview, worker-thread settles, undo, save and a Godot render mode done |
-| Next | Sculpt a face: a brush in the native studio on a head source (a finished rigged head kept on your machine), saved as a layer of offsets on the source's vertices | a stroke updates inside one frame; undo returns every offset exactly; the sculpted head goes through the game build | started: the local store of head sources, sculpt layers (`gazeforge sculpt from-head / apply`) and the first studio mode (grab, inflate, smooth, mirror, undo); eyes, lashes and brow cards do not follow a stroke yet |
+| Next | Sculpt a face: a brush in the native studio on a head source (a finished rigged head kept on your machine), saved as a layer of offsets on the source's vertices | a stroke updates inside one frame; undo returns every offset exactly; the sculpted head goes through the game build | started: the local store of head sources, sculpt layers (`gazeforge sculpt from-head / apply`) and the studio mode (grab, inflate, smooth, mirror, undo; lashes and lid meshes follow a stroke; an eye tool moves an eyeball with its lids); brow cards do not follow yet |
 
 ## Development
 

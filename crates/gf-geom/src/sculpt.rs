@@ -4,6 +4,7 @@ use std::collections::{BinaryHeap, HashMap};
 const MM: f32 = 1000.0;
 const WALK_SLACK: f32 = 1.1;
 const WALK_FAR: f32 = 1.3;
+const KEEP_OUT_SLACK: f32 = 0.00005;
 
 pub type Region = Vec<(u32, f32)>;
 
@@ -220,7 +221,7 @@ impl Surface {
         [p[0] + o[0] / MM, p[1] + o[1] / MM, p[2] + o[2] / MM]
     }
 
-    fn normal(&self, offsets_mm: &[[f32; 3]], id: u32) -> [f32; 3] {
+    pub fn normal(&self, offsets_mm: &[[f32; 3]], id: u32) -> [f32; 3] {
         let mut sum = [0.0f32; 3];
         for &t in self.around(id) {
             let [a, b, c] = self.triangles[t as usize].map(|v| self.at(offsets_mm, self.weld[v as usize]));
@@ -296,6 +297,48 @@ impl Surface {
         let mut seeds = vec![id];
         seeds.extend_from_slice(self.neighbours(id));
         self.walk(offsets_mm, &seeds, across, radius_m)
+    }
+
+    pub fn zone(&self, centre: [f32; 3], inner_m: f32, points: &[[f32; 3]], reach_m: f32) -> Vec<f32> {
+        (0..self.welded() as u32)
+            .map(|id| {
+                let p = self.rest[self.members(id)[0] as usize];
+                let ball = length(sub(p, centre)) - inner_m;
+                points.iter().map(|q| length(sub(p, *q)) - reach_m).fold(ball, f32::min)
+            })
+            .collect()
+    }
+
+    pub fn faded(&self, zone: &[f32], fade_m: f32, keep: impl Fn([f32; 3]) -> f32) -> Region {
+        zone.iter()
+            .enumerate()
+            .filter_map(|(id, &d)| {
+                let w = if d <= 0.0 { 1.0 } else { falloff(d, fade_m) };
+                let w = if w > 0.0 { w * keep(self.rest[self.members(id as u32)[0] as usize]) } else { 0.0 };
+                (w > 0.0).then_some((id as u32, w))
+            })
+            .collect()
+    }
+
+    pub fn keep_out(&self, offsets_mm: &mut [[f32; 3]], stroke: &mut Stroke, ids: impl IntoIterator<Item = u32>, rest_centre: [f32; 3], centre: [f32; 3], radius_m: f32) -> usize {
+        let mut pushed = 0;
+        for id in ids {
+            let first = self.members(id)[0] as usize;
+            let floor = length(sub(self.rest[first], rest_centre)).min(radius_m);
+            let out = sub(self.at(offsets_mm, id), centre);
+            let d = length(out);
+            if d >= floor - KEEP_OUT_SLACK || !(d > 0.0) {
+                continue;
+            }
+            let k = floor / d;
+            for &v in self.members(id) {
+                let (o, r) = (&mut offsets_mm[v as usize], self.rest[v as usize]);
+                stroke.touch(v, *o);
+                *o = [0, 1, 2].map(|a| (centre[a] + out[a] * k - r[a]) * MM);
+            }
+            pushed += 1;
+        }
+        pushed
     }
 
     fn moves(&self, offsets_mm: &[[f32; 3]], region: &[(u32, f32)], dab: &Dab) -> Vec<[f32; 3]> {
@@ -494,6 +537,38 @@ mod tests {
         step.redo(&mut offsets);
         assert!(offsets.iter().zip(&after).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
         assert!(Stroke::default().finish(&offsets).is_empty());
+    }
+
+    #[test]
+    fn a_zone_is_full_inside_and_fades_out_and_keep_out_holds_the_skin_off_the_ball() {
+        let s = plane(12);
+        let mut offsets = vec![[0.0f32; 3]; s.rest.len()];
+        let centre = [0.0, 0.0, -0.010];
+        let zone = s.zone(centre, 0.012, &[[-0.011, 0.0, 0.0]], 0.002);
+        let region = s.faded(&zone, 0.003, |p| if p[1] > 0.0045 { 0.0 } else { 1.0 });
+        let weight = |v: usize| region.iter().find(|r| r.0 == s.weld[v]).map_or(0.0, |r| r.1);
+        assert_eq!(weight(vertex(12, 0, 0)), 1.0);
+        assert_eq!(weight(vertex(12, 3, 0)), 1.0);
+        let fade = weight(vertex(12, 10, 0));
+        assert!(fade > 0.0 && fade < 1.0, "{fade}");
+        assert_eq!(weight(vertex(12, 12, 0)), 0.0);
+        assert_eq!(weight(vertex(12, -12, 0)), 1.0);
+        assert_eq!(weight(vertex(12, -12, 6)), 0.0);
+        assert_eq!(weight(vertex(12, 0, 5)), 0.0);
+        assert!((zone[s.weld[vertex(12, 12, 0)] as usize] - (0.000244f32.sqrt() - 0.012)).abs() < 1e-6);
+        let mut stroke = Stroke::default();
+        let middle = vertex(12, 0, 0);
+        offsets[middle] = [0.0, 0.0, -4.0];
+        offsets[vertex(12, 12, 0)] = [0.0, 0.0, -4.0];
+        let all: Vec<u32> = (0..s.welded() as u32).collect();
+        assert_eq!(s.keep_out(&mut offsets, &mut stroke, all.iter().copied(), centre, centre, 0.0125), 1);
+        assert!((offsets[middle][2] + 0.0).abs() < 1e-3, "{:?}", offsets[middle]);
+        assert_eq!(offsets[vertex(12, 12, 0)], [0.0, 0.0, -4.0]);
+        let step = stroke.finish(&offsets);
+        assert_eq!(step.vertices, vec![middle as u32]);
+        let raised = [0.0, 0.0, -0.007];
+        assert!(s.keep_out(&mut offsets, &mut Stroke::default(), all.iter().copied(), centre, raised, 0.0125) >= 1);
+        assert!((offsets[middle][2] - 3.0).abs() < 1e-3, "{:?}", offsets[middle]);
     }
 
     #[test]

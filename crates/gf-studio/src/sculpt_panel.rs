@@ -55,7 +55,7 @@ impl Studio<'_> {
             if ui.checkbox(&mut self.world.sculpt.on, tr("sculpt.on")).on_hover_text(tr("sculpt.on_tip")).changed() && self.world.sculpt.on {
                 self.world.skin.tool = crate::skin::Tool::None;
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(tr("sculpt.brush"));
                 for b in Brush::ALL {
                     ui.selectable_value(&mut self.world.sculpt.brush, b, tr(&format!("sculpt.brush.{}", b.name()))).on_hover_text(tr(&format!("sculpt.brush.{}_tip", b.name())));
@@ -104,10 +104,16 @@ impl Studio<'_> {
 
     pub fn sculpt_overlay(&self, painter: &egui::Painter, rect: egui::Rect, ppp: f32, w: u32, h: u32) {
         let s = &self.world.sculpt;
-        let (Some(at), true, Some(open)) = (s.hover, s.on, &s.open) else { return };
-        let radius_m = s.radius_mm as f64 / 1000.0;
-        let hit = crate::sculpt::into_view(at);
-        let across = [2.0 * open.plane_x() as f64 - hit[0], hit[1], hit[2]];
+        let (true, Some(open)) = (s.on, &s.open) else { return };
+        let (bright, dim) = (egui::Color32::from_rgb(255, 200, 70), egui::Color32::from_rgba_unmultiplied(255, 200, 70, 110));
+        let marks: Vec<([f64; 3], f64, egui::Color32)> = if s.brush == Brush::Eye {
+            open.eye_rings().into_iter().map(|(centre, radius)| (centre, radius, dim)).collect()
+        } else {
+            let Some(at) = s.hover else { return };
+            let (hit, radius_m) = (crate::sculpt::into_view(at), s.radius_mm as f64 / 1000.0);
+            let across = [2.0 * open.plane_x() as f64 - hit[0], hit[1], hit[2]];
+            std::iter::once((hit, radius_m, bright)).chain(s.mirror.then_some((across, radius_m, dim))).collect()
+        };
         for r in viewer::rects(self.world.state.layout, w, h) {
             let cam = &self.world.state.cams[r.cam];
             let m = cam.matrices(r.w as f64 / r.h.max(1) as f64);
@@ -122,15 +128,11 @@ impl Studio<'_> {
             };
             let side = m.s;
             let clip = egui::Rect::from_min_size(rect.min + egui::vec2(r.x as f32 / ppp, r.y as f32 / ppp), egui::vec2(r.w as f32 / ppp, r.h as f32 / ppp));
-            let ring = |centre: [f64; 3], colour: egui::Color32| {
+            for &(centre, radius_m, colour) in &marks {
                 let edge = [centre[0] + side[0] * radius_m, centre[1] + side[1] * radius_m, centre[2] + side[2] * radius_m];
                 if let (Some(c), Some(e)) = (to(centre), to(edge)) {
                     painter.with_clip_rect(clip).circle_stroke(c, (e - c).length().max(2.0), egui::Stroke::new(1.5, colour));
                 }
-            };
-            ring(hit, egui::Color32::from_rgb(255, 200, 70));
-            if s.mirror {
-                ring(across, egui::Color32::from_rgba_unmultiplied(255, 200, 70, 110));
             }
         }
     }

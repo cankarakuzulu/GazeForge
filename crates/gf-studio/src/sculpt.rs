@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use gf_api::tasks::sculpt::{Shaper, apply_layer, open_source};
 use gf_core::hash::sha256_hex;
+use gf_geom::follow::{Follow, Follower};
 use gf_geom::sculpt::{Dab, Region, Step, Stroke};
 use gf_io::sculpt_file::{self, SculptLayer};
 use serde_json::{Value, json};
@@ -19,22 +20,30 @@ const SPACING: f64 = 0.25;
 const INFLATE_STEP: f32 = 0.04;
 const SKIN_COLOUR: [f32; 3] = [0.74, 0.60, 0.52];
 const PART_COLOUR: [f32; 3] = [0.70, 0.70, 0.72];
+const LID_MM: f32 = 4.0;
+const LID_EDGE_MM: f32 = 3.0;
+const EYE_ZONE_MM: f32 = 40.0;
+const NOSE_KEEP: f32 = 0.29;
+const NOSE_FULL: f32 = 0.49;
+const EYE_REACH_MM: f64 = 25.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Brush {
     Grab,
     Inflate,
     Smooth,
+    Eye,
 }
 
 impl Brush {
-    pub const ALL: [Brush; 3] = [Brush::Grab, Brush::Inflate, Brush::Smooth];
+    pub const ALL: [Brush; 4] = [Brush::Grab, Brush::Inflate, Brush::Smooth, Brush::Eye];
 
     pub fn name(self) -> &'static str {
         match self {
             Brush::Grab => "grab",
             Brush::Inflate => "inflate",
             Brush::Smooth => "smooth",
+            Brush::Eye => "eye",
         }
     }
 
@@ -48,6 +57,7 @@ pub struct Part {
     pub id: String,
     pub role: String,
     pub hidden: bool,
+    follower: Option<Follower>,
     shaper: Shaper,
     indices: Vec<u32>,
     corner_uvs: Vec<f32>,
@@ -56,12 +66,37 @@ pub struct Part {
 
 type MapResult = (usize, Result<ExtraMaterial, String>);
 
+pub struct Eye {
+    pub part: usize,
+    pub centre: [f32; 3],
+    pub radius: f32,
+    zone: Vec<f32>,
+}
+
+fn eye_now(eye: &Eye, offsets_mm: &[[f32; 3]]) -> [f32; 3] {
+    let n = offsets_mm.len().max(1) as f64;
+    let mean = [0, 1, 2].map(|a| offsets_mm.iter().map(|o| o[a] as f64).sum::<f64>() / n);
+    [0, 1, 2].map(|a| eye.centre[a] + (mean[a] / 1000.0) as f32)
+}
+
+fn stroke_of(list: &mut Vec<(usize, Stroke)>, part: usize) -> &mut Stroke {
+    let at = match list.iter().position(|s| s.0 == part) {
+        Some(at) => at,
+        None => {
+            list.push((part, Stroke::default()));
+            list.len() - 1
+        }
+    };
+    &mut list[at].1
+}
+
 pub struct Open {
     pub name: String,
     pub head_sha256: String,
     head: Vec<u8>,
     pub skin: usize,
     pub parts: Vec<Part>,
+    pub eyes: Vec<Eye>,
     pub offsets: Vec<Vec<[f32; 3]>>,
     now: Vec<[f32; 3]>,
     maps: Option<Receiver<MapResult>>,
@@ -86,6 +121,10 @@ impl Open {
     pub fn plane_x(&self) -> f32 {
         self.parts[self.skin].shaper.surface.plane_x
     }
+
+    pub fn eye_rings(&self) -> Vec<(V3, f64)> {
+        self.eyes.iter().map(|e| (into_view(wide(eye_now(e, &self.offsets[e.part]))), (e.radius + LID_MM / 1000.0) as f64)).collect()
+    }
 }
 
 struct Grab {
@@ -98,6 +137,8 @@ struct Grab {
 
 struct Active {
     stroke: Stroke,
+    followers: Vec<(usize, Stroke)>,
+    eyes: Vec<(usize, bool)>,
     brush: Brush,
     invert: bool,
     grab: Option<Grab>,
@@ -266,7 +307,28 @@ impl World {
                 wanted.push((primitive, source.folder.join(&source.manifest.maps[map].file), view.is_some_and(|v| v.alpha_cut)));
             }
             let role = view.map_or_else(|| if primitive == skin { gf_io::source_store::SKIN_ROLE.to_string() } else { String::new() }, |v| v.role.clone());
-            parts.push(Part { primitive, id: format!("sculpt-{primitive}"), role, hidden: view.is_some_and(|v| v.hidden), shaper, indices, corner_uvs, material: None });
+            parts.push(Part { primitive, id: format!("sculpt-{primitive}"), role, hidden: view.is_some_and(|v| v.hidden), follower: None, shaper, indices, corner_uvs, material: None });
+        }
+        for primitive in 0..count {
+            let Some(kind) = source.manifest.part(primitive).and_then(|v| v.follow.as_deref()).and_then(Follow::parse) else { continue };
+            let follower = Follower::bind(&parts[skin].shaper.surface, &parts[primitive].shaper.surface.rest, &parts[primitive].shaper.surface.triangles, kind)?;
+            parts[primitive].follower = Some(follower);
+        }
+        let mut eyes: Vec<Eye> = (0..count)
+            .filter(|&p| source.manifest.part(p).is_some_and(|v| v.eyeball))
+            .map(|part| {
+                let rest = &parts[part].shaper.surface.rest;
+                let (lo, hi) = rest.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| ([0, 1, 2].map(|a| lo[a].min(p[a])), [0, 1, 2].map(|a| hi[a].max(p[a]))));
+                Eye { part, centre: [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a])), radius: (0..3).map(|a| 0.5 * (hi[a] - lo[a])).sum::<f32>() / 3.0, zone: Vec::new() }
+            })
+            .collect();
+        let surface = &parts[skin].shaper.surface;
+        let roots: Vec<[f32; 3]> = parts.iter().filter_map(|p| p.follower.as_ref()).flat_map(|f| f.roots(surface)).collect();
+        let gap = |c: [f32; 3], p: &[f32; 3]| (0..3).map(|a| (c[a] - p[a]).powi(2)).sum::<f32>().sqrt();
+        let centres: Vec<[f32; 3]> = eyes.iter().map(|e| e.centre).collect();
+        for (i, eye) in eyes.iter_mut().enumerate() {
+            let mine: Vec<[f32; 3]> = roots.iter().filter(|p| gap(eye.centre, p) <= EYE_ZONE_MM / 1000.0 && centres.iter().enumerate().all(|(j, c)| j == i || gap(*c, p) >= gap(eye.centre, p))).copied().collect();
+            eye.zone = surface.zone(eye.centre, eye.radius + LID_MM / 1000.0, &mine, LID_EDGE_MM / 1000.0);
         }
         self.sculpt_close();
         let offsets: Vec<Vec<[f32; 3]>> = parts.iter().map(|p| vec![[0.0; 3]; p.shaper.surface.rest.len()]).collect();
@@ -282,7 +344,7 @@ impl World {
                 wake();
             }
         });
-        self.sculpt.open = Some(Open { name: name.to_string(), head_sha256: source.manifest.head.sha256.clone(), head: source.head, skin, parts, offsets, now, maps: Some(rx), maps_waiting, map_problems: Vec::new() });
+        self.sculpt.open = Some(Open { name: name.to_string(), head_sha256: source.manifest.head.sha256.clone(), head: source.head, skin, parts, eyes, offsets, now, maps: Some(rx), maps_waiting, map_problems: Vec::new() });
         self.sculpt.source_name = name.to_string();
         self.journal_flush();
         let hidden: Vec<String> = self.sculpt.open.as_ref().map_or_else(Vec::new, |o| o.parts.iter().filter(|p| p.hidden).map(|p| p.id.clone()).collect());
@@ -428,8 +490,45 @@ impl World {
         let t = Instant::now();
         let Some(open) = self.sculpt.open.as_mut() else { return };
         let skin = open.skin;
-        open.parts[skin].shaper.surface.dab(&mut open.offsets[skin], &mut active.stroke, region, mirrored, &dab);
+        let surface = &open.parts[skin].shaper.surface;
+        let ids = || region.iter().chain(mirrored.unwrap_or_default()).map(|r| r.0);
+        let held: Vec<(usize, Vec<u32>, Vec<[f64; 3]>)> = open
+            .parts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                let reach = p.follower.as_ref()?.reach(surface, ids());
+                (!reach.is_empty()).then(|| (i, p.follower.as_ref().map_or_else(Vec::new, |f| f.places(surface, &open.offsets[skin], &reach)), reach))
+            })
+            .map(|(i, was, reach)| (i, reach, was))
+            .collect();
+        surface.dab(&mut open.offsets[skin], &mut active.stroke, region, mirrored, &dab);
+        let mut carried = Vec::new();
+        if let Dab::Grab { delta_m } = dab {
+            for &(eye, flipped) in &active.eyes {
+                let part = open.eyes[eye].part;
+                let by = [if flipped { -delta_m[0] } else { delta_m[0] }, delta_m[1], delta_m[2]].map(|x| x * 1000.0);
+                let stroke = stroke_of(&mut active.followers, part);
+                for (v, o) in open.offsets[part].iter_mut().enumerate() {
+                    stroke.touch(v as u32, *o);
+                    *o = [o[0] + by[0], o[1] + by[1], o[2] + by[2]];
+                }
+                carried.push(part);
+            }
+        }
+        for eye in &open.eyes {
+            let centre = eye_now(eye, &open.offsets[eye.part]);
+            surface.keep_out(&mut open.offsets[skin], &mut active.stroke, ids(), eye.centre, centre, eye.radius);
+        }
+        for (part, reach, was) in &held {
+            let Some(f) = &open.parts[*part].follower else { continue };
+            let now = f.places(surface, &open.offsets[skin], reach);
+            Follower::shift(reach, was, &now, &mut open.offsets[*part], stroke_of(&mut active.followers, *part));
+        }
         self.sculpt_move(skin);
+        for part in held.into_iter().map(|h| h.0).chain(carried) {
+            self.sculpt_move(part);
+        }
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         self.sculpt.dabs += 1;
         self.sculpt.last_dab_ms = ms;
@@ -457,14 +556,51 @@ impl World {
         if !self.sculpt.on || self.sculpt.stroke.is_some() {
             return false;
         }
-        let Some((triangle, point)) = self.sculpt_pick(r, px, py) else { return false };
         let normal = from_view(self.state.cams[r.cam].matrices(r.w as f64 / r.h as f64).f);
+        if self.sculpt.brush == Brush::Eye {
+            let (o, d) = ray(&self.state, r, px, py);
+            let Some(open) = self.sculpt.open.as_ref() else { return false };
+            let off = |e: &Eye| {
+                let to = sub(wide(eye_now(e, &open.offsets[e.part])), o);
+                let across = sub(to, mul(d, dot(to, d) / dot(d, d)));
+                dot(across, across).sqrt()
+            };
+            let Some((eye, _)) = open.eyes.iter().enumerate().map(|(i, e)| (i, off(e))).filter(|e| e.1 <= EYE_REACH_MM / 1000.0).min_by(|a, b| a.1.total_cmp(&b.1)) else { return false };
+            let centre = wide(eye_now(&open.eyes[eye], &open.offsets[open.eyes[eye].part]));
+            let denom = dot(d, normal);
+            let press = if denom.abs() > 1e-9 { add(o, mul(d, dot(sub(centre, o), normal) / denom)) } else { centre };
+            return self.sculpt_start_eye(eye, normal, press, invert);
+        }
+        let Some((triangle, point)) = self.sculpt_pick(r, px, py) else { return false };
         self.sculpt_start(triangle, point, normal, invert)
+    }
+
+    fn sculpt_start_eye(&mut self, eye: usize, normal: V3, press: V3, invert: bool) -> bool {
+        let (fade_m, mirror) = (self.sculpt.radius_mm / 1000.0, self.sculpt.mirror);
+        let Some(open) = self.sculpt.open.as_ref() else { return false };
+        let Some(e) = open.eyes.get(eye) else { return false };
+        let surface = &open.parts[open.skin].shaper.surface;
+        let plane = surface.plane_x;
+        let ball = |e: &Eye| {
+            let side = (e.centre[0] - plane).abs();
+            surface.faded(&e.zone, fade_m, |p| {
+                let t = (((p[0] - plane).abs() - NOSE_KEEP * side) / ((NOSE_FULL - NOSE_KEEP) * side).max(1e-6)).clamp(0.0, 1.0);
+                t * t * (3.0 - 2.0 * t)
+            })
+        };
+        let across = surface.mirror_point(e.centre);
+        let gap = |o: &Eye| (0..3).map(|a| (o.centre[a] - across[a]).powi(2)).sum::<f32>();
+        let other = open.eyes.iter().enumerate().filter(|o| o.0 != eye).min_by(|a, b| gap(a.1).total_cmp(&gap(b.1))).map(|o| o.0).filter(|_| mirror);
+        let anchor = wide(eye_now(e, &open.offsets[e.part]));
+        let grab = Grab { region: ball(e), mirrored: other.map(|o| ball(&open.eyes[o])), anchor, normal, last: press };
+        let eyes = std::iter::once((eye, false)).chain(other.map(|o| (o, true))).collect();
+        self.sculpt.stroke = Some(Active { stroke: Stroke::default(), followers: Vec::new(), eyes, brush: Brush::Eye, invert, grab: Some(grab), last: press });
+        true
     }
 
     fn sculpt_start(&mut self, triangle: usize, point: V3, normal: V3, invert: bool) -> bool {
         let brush = self.sculpt.brush;
-        let mut active = Active { stroke: Stroke::default(), brush, invert, grab: None, last: point };
+        let mut active = Active { stroke: Stroke::default(), followers: Vec::new(), eyes: Vec::new(), brush, invert, grab: None, last: point };
         if brush == Brush::Grab {
             let radius_m = self.sculpt.radius_mm / 1000.0;
             let Some(open) = self.sculpt.open.as_ref() else { return false };
@@ -495,13 +631,24 @@ impl World {
         let open = self.sculpt.open.as_ref().ok_or_else(|| tr("sculpt.no_source").to_string())?;
         let point = wide(*open.now.get(vertex).ok_or_else(|| format!("the skin has no vertex {vertex}"))?);
         let triangle = open.parts[open.skin].shaper.surface.triangles.iter().position(|t| t.contains(&(vertex as u32))).ok_or_else(|| format!("vertex {vertex} is in no triangle"))?;
-        if !self.sculpt_start(triangle, point, [0.0, 0.0, 1.0], invert) {
+        let started = if self.sculpt.brush == Brush::Eye {
+            let gap = |e: &Eye| {
+                let d = sub(wide(eye_now(e, &open.offsets[e.part])), point);
+                dot(d, d)
+            };
+            let Some((eye, e)) = open.eyes.iter().enumerate().min_by(|a, b| gap(a.1).total_cmp(&gap(b.1))) else { return Err(tr("sculpt.no_eyeball").to_string()) };
+            let centre = wide(eye_now(e, &open.offsets[e.part]));
+            self.sculpt_start_eye(eye, [0.0, 0.0, 1.0], centre, invert)
+        } else {
+            self.sculpt_start(triangle, point, [0.0, 0.0, 1.0], invert)
+        };
+        if !started {
             return Ok(false);
         }
         for k in 1..=steps {
             let Some(mut active) = self.sculpt.stroke.take() else { break };
-            if active.grab.is_some() {
-                self.sculpt_grab_to(&mut active, add(point, mul(move_mm, k as f64 / steps as f64 / 1000.0)));
+            if let Some(from) = active.grab.as_ref().map(|g| if active.eyes.is_empty() { point } else { g.anchor }) {
+                self.sculpt_grab_to(&mut active, add(from, mul(move_mm, k as f64 / steps as f64 / 1000.0)));
             } else if k < steps {
                 self.sculpt_dab_at(&mut active, triangle, point);
             }
@@ -533,14 +680,18 @@ impl World {
         let skin = open.skin;
         let step = active.stroke.finish(&open.offsets[skin]);
         let moved = step.vertices.len();
-        if moved > 0 {
+        let mut steps = vec![(skin, step)];
+        steps.extend(active.followers.into_iter().map(|(part, s)| (part, s.finish(&open.offsets[part]))));
+        steps.retain(|s| !s.1.is_empty());
+        if !steps.is_empty() {
             let label = match active.brush {
                 Brush::Grab => tr("sculpt.undo.grab"),
                 Brush::Inflate => tr("sculpt.undo.inflate"),
                 Brush::Smooth => tr("sculpt.undo.smooth"),
+                Brush::Eye => tr("sculpt.undo.eye"),
             }
             .to_string();
-            self.sculpt_push(SculptStep { parts: vec![(skin, step)], label });
+            self.sculpt_push(SculptStep { parts: steps, label });
         }
         moved
     }
@@ -635,10 +786,12 @@ impl World {
             .map(|(p, o)| {
                 json!({"primitive": p.primitive, "role": p.role, "vertices": o.len(), "moved_vertices": o.iter().filter(|x| **x != [0.0; 3]).count(),
                        "largest_offset_mm": o.iter().map(length).fold(0.0, f64::max), "textured": p.material.is_some(), "hidden": p.hidden,
+                       "follows": p.follower.as_ref().map(|f| json!({"pieces": f.pieces, "farthest_mm": f.farthest_m * 1000.0})),
                        "shown": self.extras.iter().any(|e| e.id == p.id && e.visible)})
             })
             .collect();
         json!({"open": true, "source": open.name, "head_sha256": open.head_sha256, "skin": open.parts[open.skin].primitive, "parts": parts, "digest": open.digest(),
+               "eyes": open.eyes.iter().map(|e| json!({"primitive": open.parts[e.part].primitive, "radius_mm": e.radius as f64 * 1000.0, "centre": eye_now(e, &open.offsets[e.part])})).collect::<Vec<_>>(),
                "maps_waiting": open.maps_waiting, "map_problems": open.map_problems, "plane_x_mm": open.plane_x() as f64 * 1000.0,
                "on": s.on, "brush": s.brush.name(), "radius_mm": s.radius_mm, "strength": s.strength, "mirror": s.mirror,
                "undo": s.done.len(), "redo": s.undone.len(), "dabs": s.dabs, "last_dab_ms": s.last_dab_ms, "worst_dab_ms": s.worst_dab_ms})
@@ -662,7 +815,7 @@ impl World {
             "close" => self.sculpt_close(),
             "brush" => {
                 if let Some(k) = text("kind") {
-                    self.sculpt.brush = Brush::parse(&k).ok_or_else(|| format!("no brush {k}; brushes: grab, inflate, smooth"))?;
+                    self.sculpt.brush = Brush::parse(&k).ok_or_else(|| format!("no brush {k}; brushes: grab, inflate, smooth, eye"))?;
                 }
                 if let Some(r) = num("radius_mm") {
                     self.sculpt.radius_mm = (r as f32).clamp(0.5, 200.0);

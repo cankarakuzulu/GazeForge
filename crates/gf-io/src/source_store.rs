@@ -49,6 +49,10 @@ pub struct SourcePart {
     pub hidden: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub alpha_cut: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub eyeball: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -140,6 +144,17 @@ impl SourceManifest {
             }
             if p.role == SKIN_ROLE && self.parts[..i].iter().any(|q| q.role == SKIN_ROLE) {
                 return Err("parts: two primitives have the role \"skin\"".into());
+            }
+            if p.eyeball && (p.follow.is_some() || p.primitive == self.skin()) {
+                return Err(format!("parts: primitive {} is an eyeball; an eyeball is not the skin and follows nothing", p.primitive));
+            }
+            if let Some(follow) = &p.follow {
+                if gf_geom::follow::Follow::parse(follow).is_none() {
+                    return Err(format!("parts: primitive {} has follow {follow:?}; it is one of {:?}", p.primitive, gf_geom::follow::Follow::NAMES));
+                }
+                if p.primitive == self.skin() {
+                    return Err(format!("parts: primitive {} is the skin, which follows nothing", p.primitive));
+                }
             }
             if let Some(map) = p.map.as_ref().filter(|m| !self.maps.contains_key(*m)) {
                 return Err(format!("parts: primitive {} names the map {map:?}, which is not in maps", p.primitive));
@@ -381,6 +396,13 @@ mod tests {
         assert!(with(json!([{"primitive": 0, "role": "skin"}, {"primitive": 1, "role": "skin"}])).unwrap_err().contains("two primitives"));
         assert!(with(json!([{"primitive": 0, "map": "absent"}])).unwrap_err().contains("not in maps"));
         assert!(with(json!([{"primitive": 0, "colour": "red"}])).unwrap_err().contains("colour"));
+        let moved = with(json!([{"primitive": 1, "follow": "pieces"}, {"primitive": 2, "follow": "surface"}, {"primitive": 3, "eyeball": true}])).unwrap();
+        assert_eq!((moved.part(1).unwrap().follow.as_deref(), moved.part(2).unwrap().follow.as_deref(), moved.part(3).unwrap().eyeball), (Some("pieces"), Some("surface"), true));
+        assert!(with(json!([{"primitive": 1, "follow": "glue"}])).unwrap_err().contains("it is one of"));
+        assert!(with(json!([{"primitive": 0, "follow": "surface"}])).unwrap_err().contains("follows nothing"));
+        assert!(with(json!([{"primitive": 1, "role": "skin", "follow": "surface"}])).unwrap_err().contains("follows nothing"));
+        assert!(with(json!([{"primitive": 1, "eyeball": true, "follow": "surface"}])).unwrap_err().contains("an eyeball is not the skin"));
+        assert!(with(json!([{"primitive": 0, "eyeball": true}])).unwrap_err().contains("an eyeball is not the skin"));
         write(&good);
         for name in ["", "..", "a/b", "a\\b", ".hidden", "c:x"] {
             assert!(load(&root, name).is_err(), "{name:?} accepted");

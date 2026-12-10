@@ -33,8 +33,17 @@ open, with its last measurement, rather than left out.
   primitive); a reader older than this change refuses a manifest that has it. Script steps `{"op": "sculpt", ...}`
   and `ui_drag` drive it without a window. Measured on one head of 24,414 skin vertices on one machine: a brush step
   3.4 to 4.5 ms at 10 to 25 mm radius, 8.1 ms at most at 80 mm with the mirror on; a window run of 3 s drew 354
-  frames. Limits: the brushes move the skin only (eyeballs, lashes and brow cards do not follow a stroke) and the
-  layer is not part of a studio project.
+  frames. The layer is not part of a studio project.
+- **Sculpt mode: followers, the eye tool and the eyeball guard.** A part of a source with `follow` in the manifest
+  keeps its place on the skin during a stroke (`"surface"`: vertex by vertex, for eye shells and lid edge meshes;
+  `"pieces"`: each connected piece rigid, for lash cards), in the same undo step (`gf_geom::follow`). The eye tool
+  moves an eyeball marked `eyeball: true` with its lids as one piece, fades the move over the radius setting and keeps
+  the middle of the face between the eyes; with the mirror on the other eye moves the mirrored way. A guard moves a
+  touched skin vertex back out when it went deeper into an eyeball than at rest. Measured on one head: an eye move of
+  5 mm moved the eyeballs, the lid zone, the eye shells and the lid edge meshes by 5.002 mm and the lash cards by 5.002
+  to 5.016 mm; a rigid test move of the skin carried every follower vertex within 0.002 mm; a lid pulled 5.4 mm over
+  the eye entered the eyeball by 0.043 mm at most. Limits: the brow cards of a source do not follow yet, no tool moves
+  the teeth, and a lash card turns with the skin triangle under its root.
 - **Fixed: the studio stopped at the first frame when a mesh without a material was drawn and no character was
   loaded.** The default material was made only with a character's head. Found by the first window run of the sculpt
   mode; an offscreen script reproduces the old stop and passes now.
