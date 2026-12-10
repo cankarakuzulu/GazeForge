@@ -55,6 +55,15 @@ open, with its last measurement, rather than left out.
   distance to the skin by 0.17 mm at most; cards placed by another tool came back from their layer within 0.001 mm.
   Limits: a stroke that stretches the skin makes the band of hairs taller, and the studio draws the cards in one
   colour with a hard cut.
+- **Sculpt mode: the neck edge lock, a mask brush and a stretch view.** "Lock the neck edge" (on at the start) holds
+  the lowest open edge of the skin and fades the brushes over the 10 mm above it, so a sculpted head still fits its
+  body. The mask brush paints a lock that no brush moves (Ctrl removes it, "Clear mask" removes all of it; both are
+  undo steps), shown in blue while the brush is chosen. "Stretch view" colours each skin triangle by its stretch
+  against the source (`gf_geom::sculpt::stretch`: the two stretch factors of a triangle), and the panel names a new
+  bake of the face map when a factor passes 1.5. Measured on one head: the 92 edge vertices stayed exactly in place
+  under a grab that moved them 4.1 mm with the lock off; skin under a full mask stayed exactly in place under a grab
+  of 6 mm; a brush step in the stretch view took 8.4 to 14.3 ms. Limits: the mask is not saved in the layer, Load
+  and Clear do not look at the locks, and the eye tool still moves an eyeball whose lids are locked.
 - **Fixed: the studio stopped at the first frame when a mesh without a material was drawn and no character was
   loaded.** The default material was made only with a character's head. Found by the first window run of the sculpt
   mode; an offscreen script reproduces the old stop and passes now.

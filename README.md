@@ -1960,12 +1960,25 @@ the same undo step. Save keeps their offsets in the layer; Write head writes the
 vertices: a brow pulled up 4.8 mm moved the cards by 4.5 mm at most, and their distance to the skin (median 1.0 mm)
 changed by 0.17 mm at most; a layer made with `--cards` from cards that another tool had placed gave those cards back
 within 0.001 mm.
-Limits of this version: a brow card follows the skin under each of its vertices, so a stroke that stretches the skin
+Locks: "Lock the neck edge" (on at the start) holds the lowest open edge of the skin where it is and lets the skin
+within 10 mm of it move less, so the head still fits its body. The mask brush (the fifth brush) paints a lock on the
+skin: no brush moves locked skin, Ctrl removes the lock, "Clear mask" removes all of it; while the mask brush is
+chosen the view shows locked skin in blue. A mask stroke and "Clear mask" are steps of the undo history.
+"Stretch view" colours the skin by how far each triangle is stretched against the source (the larger of its two
+stretch factors; red is stretched, blue is squeezed); the panel shows the largest and smallest factor and names a new
+bake of the face map as a separate step when a factor passes 1.5. Measured on the same head: a grab of 8 mm with a
+radius of 40 mm next to the neck edge left the 92 edge vertices where they were (they moved 4.1 mm with the lock off)
+and changed nothing beyond the 10 mm band; under a full mask the skin stayed exactly in place while the same grab moved
+it 6 mm without the mask; a brush step in the stretch view took 8.4 to 14.3 ms.
+Limits of this version: the mask lasts while the source is open and is not saved in the layer; Load and Clear replace
+the sculpt and do not look at the locks; the eye tool still moves an eyeball whose lids are locked; the edge of a lock
+can leave a steep step in the skin (the stretch view shows it); the stretch view takes the place of the face map while
+it is on; a brow card follows the skin under each of its vertices, so a stroke that stretches the skin
 makes the band of hairs taller; the studio draws the cards in one colour with a hard cut, not as hair, and draws the
 source's own face map, so a brow painted for a reshaped head is not shown; no tool moves the
 teeth; a lash card turns with the skin triangle under its root, so a steep stroke can swing it; the guard acts only on
 vertices that a stroke touches; the layer is a file of its own and is not part of a studio project; scripted steps
-(`{"op": "sculpt", "do": "open" | "brush" | "stroke" | "pick" | "load" | "save" | "export" | "clear" | "close"}`)
+(`{"op": "sculpt", "do": "open" | "brush" | "stroke" | "pick" | "load" | "save" | "export" | "clear" | "mask_clear" | "close"}`)
 drive the same code without a window.
 
 `sources.list` and `sources.show` are the same reads through the registry (`show` takes `verify: true`). `show`

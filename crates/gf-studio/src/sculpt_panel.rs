@@ -64,6 +64,20 @@ impl Studio<'_> {
             ui.add(egui::Slider::new(&mut self.world.sculpt.radius_mm, 1.0..=80.0).text(tr("sculpt.radius")).logarithmic(true));
             ui.add(egui::Slider::new(&mut self.world.sculpt.strength, 0.0..=1.0).text(tr("sculpt.strength")));
             ui.checkbox(&mut self.world.sculpt.mirror, tr("sculpt.mirror")).on_hover_text(tr("sculpt.mirror_tip"));
+            ui.checkbox(&mut self.world.sculpt.lock_rim, tr("sculpt.lock_rim")).on_hover_text(tr("sculpt.lock_rim_tip"));
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.world.sculpt.stretch_view, tr("sculpt.stretch_view")).on_hover_text(tr("sculpt.stretch_view_tip"));
+                if ui.button(tr("sculpt.mask_clear")).on_hover_text(tr("sculpt.mask_clear_tip")).clicked() {
+                    let n = self.world.sculpt_mask_clear();
+                    self.world.sculpt.status = trf("sculpt.mask_cleared", &[("changed", &n)]);
+                }
+            });
+            if let Some(s) = self.world.sculpt_stretch() {
+                ui.label(trf("sculpt.stretch", &[("largest", &format!("{:.2}", s.largest)), ("smallest", &format!("{:.2}", s.smallest)), ("over", &s.over)]));
+                if s.largest > crate::sculpt::STRETCH_NOTE {
+                    ui.colored_label(egui::Color32::from_rgb(230, 120, 60), tr("sculpt.stretch_note"));
+                }
+            }
             ui.separator();
             egui::Grid::new("sculpt_files").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
                 ui.label(tr("sculpt.layer"));

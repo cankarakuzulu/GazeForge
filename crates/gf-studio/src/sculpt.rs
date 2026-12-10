@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use gf_api::tasks::sculpt::{Shaper, Source, apply_cards, apply_layer, cards_path, open_cards, open_source};
 use gf_core::hash::sha256_hex;
 use gf_geom::follow::{Follow, Follower};
-use gf_geom::sculpt::{Dab, Region, Step, Stroke};
+use gf_geom::sculpt::{Dab, Region, Step, Stroke, stretch};
 use gf_io::sculpt_file::{self, SculptLayer};
 use serde_json::{Value, json};
 
@@ -28,6 +28,12 @@ const EYE_ZONE_MM: f32 = 40.0;
 const NOSE_KEEP: f32 = 0.29;
 const NOSE_FULL: f32 = 0.49;
 const EYE_REACH_MM: f64 = 25.0;
+const RIM_BAND_MM: f32 = 10.0;
+const MASK_PART: usize = usize::MAX;
+pub const STRETCH_NOTE: f32 = 1.5;
+const RAMP_WIDTH: usize = 256;
+const LOCK_RAMP: [(f32, [u8; 3]); 2] = [(0.0, [184, 184, 188]), (1.0, [40, 96, 214])];
+const STRETCH_RAMP: [(f32, [u8; 3]); 5] = [(0.0, [38, 84, 204]), (0.25, [120, 160, 220]), (0.5, [184, 184, 188]), (0.75, [232, 150, 70]), (1.0, [214, 40, 40])];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Brush {
@@ -35,10 +41,11 @@ pub enum Brush {
     Inflate,
     Smooth,
     Eye,
+    Mask,
 }
 
 impl Brush {
-    pub const ALL: [Brush; 4] = [Brush::Grab, Brush::Inflate, Brush::Smooth, Brush::Eye];
+    pub const ALL: [Brush; 5] = [Brush::Grab, Brush::Inflate, Brush::Smooth, Brush::Eye, Brush::Mask];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -46,6 +53,7 @@ impl Brush {
             Brush::Inflate => "inflate",
             Brush::Smooth => "smooth",
             Brush::Eye => "eye",
+            Brush::Mask => "mask",
         }
     }
 
@@ -76,6 +84,35 @@ pub struct Eye {
     zone: Vec<f32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkinView {
+    Map,
+    Stretch,
+    Locks,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stretched {
+    pub largest: f32,
+    pub smallest: f32,
+    pub over: usize,
+}
+
+fn ramp(stops: &[(f32, [u8; 3])]) -> ExtraMaterial {
+    let mut rgba = Vec::with_capacity(RAMP_WIDTH * 16);
+    for _ in 0..4 {
+        for x in 0..RAMP_WIDTH {
+            let t = x as f32 / (RAMP_WIDTH - 1) as f32;
+            let next = stops.iter().position(|s| s.0 >= t).unwrap_or(stops.len() - 1).max(1);
+            let (a, b) = (stops[next - 1], stops[next]);
+            let k = ((t - a.0) / (b.0 - a.0).max(1e-6)).clamp(0.0, 1.0);
+            rgba.extend([0, 1, 2].map(|c| (a.1[c] as f32 + (b.1[c] as f32 - a.1[c] as f32) * k).round() as u8));
+            rgba.push(255);
+        }
+    }
+    ExtraMaterial { width: RAMP_WIDTH, height: 4, rgba: Arc::new(rgba), roughness: 0.6, cut: 0.0, repeat: false }
+}
+
 fn eye_now(eye: &Eye, offsets_mm: &[[f32; 3]]) -> [f32; 3] {
     let n = offsets_mm.len().max(1) as f64;
     let mean = [0, 1, 2].map(|a| offsets_mm.iter().map(|o| o[a] as f64).sum::<f64>() / n);
@@ -102,6 +139,12 @@ pub struct Open {
     pub eyes: Vec<Eye>,
     pub offsets: Vec<Vec<[f32; 3]>>,
     now: Vec<[f32; 3]>,
+    rim: Vec<u32>,
+    rim_free: Vec<f32>,
+    mask: Vec<[f32; 3]>,
+    shown: (SkinView, bool),
+    revision: u64,
+    stretch: Option<(u64, Stretched)>,
     maps: Option<Receiver<MapResult>>,
     pub maps_waiting: usize,
     pub map_problems: Vec<String>,
@@ -118,8 +161,43 @@ impl Open {
     }
 
     pub fn digest(&self) -> String {
-        let bytes: Vec<u8> = self.offsets.iter().flatten().flatten().flat_map(|x| (x + 0.0).to_le_bytes()).collect();
+        let bytes: Vec<u8> = self.offsets.iter().flatten().flatten().chain(self.mask.iter().map(|m| &m[0])).flat_map(|x| (x + 0.0).to_le_bytes()).collect();
         sha256_hex(&bytes)
+    }
+
+    fn free(&self, lock_rim: bool, id: u32) -> f32 {
+        (1.0 - self.mask[id as usize][0]) * if lock_rim { self.rim_free[id as usize] } else { 1.0 }
+    }
+
+    pub fn stretched(&self) -> Stretched {
+        let surface = &self.parts[self.skin].shaper.surface;
+        let mut out = Stretched { largest: 1.0, smallest: 1.0, over: 0 };
+        for t in &surface.triangles {
+            let (low, high) = stretch(t.map(|v| surface.rest[v as usize]), t.map(|v| self.now[v as usize]));
+            out.largest = out.largest.max(high);
+            out.smallest = out.smallest.min(low);
+            out.over += usize::from(high > STRETCH_NOTE);
+        }
+        out
+    }
+
+    fn view_uvs(&self, view: SkinView, lock_rim: bool) -> Vec<f32> {
+        let surface = &self.parts[self.skin].shaper.surface;
+        let at = |t: f32| [(0.5 + t.clamp(0.0, 1.0) * (RAMP_WIDTH - 1) as f32) / RAMP_WIDTH as f32, 0.5];
+        match view {
+            SkinView::Map => self.parts[self.skin].corner_uvs.clone(),
+            SkinView::Locks => surface.triangles.iter().flatten().flat_map(|&v| at(1.0 - self.free(lock_rim, surface.weld[v as usize]))).collect(),
+            SkinView::Stretch => surface
+                .triangles
+                .iter()
+                .flat_map(|t| {
+                    let (low, high) = stretch(t.map(|v| surface.rest[v as usize]), t.map(|v| self.now[v as usize]));
+                    let worst = if high * low >= 1.0 { high } else { low };
+                    let uv = at(0.5 + 0.5 * worst.max(1e-6).log2());
+                    [uv, uv, uv].into_iter().flatten()
+                })
+                .collect(),
+        }
     }
 
     pub fn skin_vertices(&self) -> usize {
@@ -145,6 +223,7 @@ struct Grab {
 
 struct Active {
     stroke: Stroke,
+    mask: Stroke,
     followers: Vec<(usize, Stroke)>,
     eyes: Vec<(usize, bool)>,
     brush: Brush,
@@ -165,6 +244,8 @@ pub struct SculptUi {
     pub radius_mm: f32,
     pub strength: f32,
     pub mirror: bool,
+    pub lock_rim: bool,
+    pub stretch_view: bool,
     pub source_name: String,
     pub sources_dir: String,
     pub layer_path: String,
@@ -188,6 +269,8 @@ impl Default for SculptUi {
             radius_mm: 15.0,
             strength: 0.5,
             mirror: true,
+            lock_rim: true,
+            stretch_view: false,
             source_name: String::new(),
             sources_dir: String::new(),
             layer_path: String::new(),
@@ -362,6 +445,22 @@ impl World {
         self.sculpt_close();
         let offsets: Vec<Vec<[f32; 3]>> = parts.iter().map(|p| vec![[0.0; 3]; p.shaper.surface.rest.len()]).collect();
         let now = parts[skin].shaper.surface.rest.clone();
+        let (rim, rim_free) = {
+            let surface = &parts[skin].shaper.surface;
+            let height = |ids: &Vec<u32>| ids.iter().map(|&id| surface.rest[surface.members(id)[0] as usize][1] as f64).sum::<f64>() / ids.len().max(1) as f64;
+            let rim = surface.rims().into_iter().min_by(|a, b| height(a).total_cmp(&height(b))).unwrap_or_default();
+            let points: Vec<[f32; 3]> = rim.iter().map(|&id| surface.rest[surface.members(id)[0] as usize]).collect();
+            let free: Vec<f32> = surface
+                .zone([0.0; 3], -1.0e6, &points, 0.0)
+                .into_iter()
+                .map(|d| {
+                    let t = (d * 1000.0 / RIM_BAND_MM).clamp(0.0, 1.0);
+                    t * t * (3.0 - 2.0 * t)
+                })
+                .collect();
+            (rim, free)
+        };
+        let mask = vec![[0.0f32; 3]; rim_free.len()];
         let (tx, rx) = channel::<MapResult>();
         let maps_waiting = wanted.len() + covers.len();
         let wake = self.jobs_wake();
@@ -378,7 +477,7 @@ impl World {
                 wake();
             }
         });
-        self.sculpt.open = Some(Open { name: name.to_string(), head_sha256: source.manifest.head.sha256.clone(), source, skin, parts, eyes, offsets, now, maps: Some(rx), maps_waiting, map_problems: Vec::new() });
+        self.sculpt.open = Some(Open { name: name.to_string(), head_sha256: source.manifest.head.sha256.clone(), source, skin, parts, eyes, offsets, now, maps: Some(rx), maps_waiting, map_problems: Vec::new(), rim, rim_free, mask, shown: (SkinView::Map, true), revision: 0, stretch: None });
         self.sculpt.source_name = name.to_string();
         self.journal_flush();
         let hidden: Vec<String> = self.sculpt.open.as_ref().map_or_else(Vec::new, |o| o.parts.iter().filter(|p| p.hidden).map(|p| p.id.clone()).collect());
@@ -413,12 +512,19 @@ impl World {
 
     fn sculpt_show(&mut self, part: usize) {
         let Some((id, positions, shown, normals)) = self.sculpt_mesh(part) else { return };
+        let view = (self.sculpt_view_wanted(), self.sculpt.lock_rim);
         let Some(open) = self.sculpt.open.as_mut() else { return };
+        let p = &open.parts[part];
+        let (indices, mut uvs, mut material) = (p.indices.clone(), p.corner_uvs.clone(), p.material.clone());
         if part == open.skin {
             open.now = positions;
+            open.revision += 1;
+            open.shown = view;
+            if view.0 != SkinView::Map {
+                uvs = open.view_uvs(view.0, view.1);
+                material = Some(ramp(if view.0 == SkinView::Locks { &LOCK_RAMP[..] } else { &STRETCH_RAMP[..] }));
+            }
         }
-        let p = &open.parts[part];
-        let (indices, uvs, material) = (p.indices.clone(), p.corner_uvs.clone(), p.material.clone());
         let colour = if part == open.skin { SKIN_COLOUR } else { PART_COLOUR };
         self.set_extra(&id, Some((shown, normals, indices, colour)));
         if !uvs.is_empty() {
@@ -428,9 +534,14 @@ impl World {
     }
 
     fn sculpt_move(&mut self, part: usize) {
+        if self.sculpt.open.as_ref().is_some_and(|o| o.skin == part && o.shown.0 == SkinView::Stretch) {
+            self.sculpt_show(part);
+            return;
+        }
         let Some((id, positions, shown, normals)) = self.sculpt_mesh(part) else { return };
         if let Some(open) = self.sculpt.open.as_mut().filter(|o| o.skin == part) {
             open.now = positions;
+            open.revision += 1;
         }
         if !self.move_extra(&id, shown, normals) {
             self.sculpt_show(part);
@@ -463,6 +574,77 @@ impl World {
         for part in missing {
             self.sculpt_show(part);
         }
+        self.sculpt_sync_view();
+    }
+
+    fn sculpt_view_wanted(&self) -> SkinView {
+        if self.sculpt.on && self.sculpt.brush == Brush::Mask {
+            SkinView::Locks
+        } else if self.sculpt.stretch_view {
+            SkinView::Stretch
+        } else {
+            SkinView::Map
+        }
+    }
+
+    pub fn sculpt_sync_view(&mut self) {
+        let want = (self.sculpt_view_wanted(), self.sculpt.lock_rim);
+        let Some(open) = self.sculpt.open.as_ref() else { return };
+        if open.shown.0 != want.0 || (want.0 == SkinView::Locks && open.shown.1 != want.1) {
+            let skin = open.skin;
+            self.sculpt_show(skin);
+        }
+    }
+
+    fn sculpt_remask(&mut self) {
+        if let Some(skin) = self.sculpt.open.as_ref().filter(|o| o.shown.0 == SkinView::Locks).map(|o| o.skin) {
+            self.sculpt_show(skin);
+        }
+    }
+
+    pub fn sculpt_stretch(&mut self) -> Option<Stretched> {
+        let open = self.sculpt.open.as_mut()?;
+        if open.stretch.is_none_or(|s| s.0 != open.revision) {
+            open.stretch = Some((open.revision, open.stretched()));
+        }
+        open.stretch.map(|s| s.1)
+    }
+
+    fn sculpt_mask(&mut self, active: &mut Active, region: &[(u32, f32)], mirrored: Option<&[(u32, f32)]>, by: f32) {
+        let t = Instant::now();
+        let Some(open) = self.sculpt.open.as_mut() else { return };
+        let mut all: Vec<(u32, f32)> = region.iter().chain(mirrored.unwrap_or_default()).copied().collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
+        all.dedup_by_key(|r| r.0);
+        for (id, w) in all {
+            let m = &mut open.mask[id as usize];
+            let next = (m[0] + by * w).clamp(0.0, 1.0);
+            if next != m[0] {
+                active.mask.touch(id, *m);
+                m[0] = next;
+            }
+        }
+        let skin = open.skin;
+        self.sculpt_show(skin);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        self.sculpt.dabs += 1;
+        self.sculpt.last_dab_ms = ms;
+        self.sculpt.worst_dab_ms = self.sculpt.worst_dab_ms.max(ms);
+    }
+
+    pub fn sculpt_mask_clear(&mut self) -> usize {
+        let Some(open) = self.sculpt.open.as_mut() else { return 0 };
+        let zero = vec![[0.0f32; 3]; open.mask.len()];
+        let step = step_between(&open.mask, &zero);
+        let changed = step.vertices.len();
+        if changed == 0 {
+            return 0;
+        }
+        open.mask = zero;
+        self.sculpt.stroke = None;
+        self.sculpt_push(SculptStep { parts: vec![(MASK_PART, step)], label: tr("sculpt.undo.mask_clear").to_string() });
+        self.sculpt_remask();
+        changed
     }
 
     pub fn sculpt_wait_maps(&mut self, seconds: f64) -> Result<(), String> {
@@ -522,7 +704,11 @@ impl World {
 
     fn sculpt_apply(&mut self, active: &mut Active, region: &[(u32, f32)], mirrored: Option<&[(u32, f32)]>, dab: Dab) {
         let t = Instant::now();
+        let lock_rim = self.sculpt.lock_rim;
         let Some(open) = self.sculpt.open.as_mut() else { return };
+        let freed = |r: &[(u32, f32)]| -> Region { r.iter().map(|&(id, w)| (id, w * open.free(lock_rim, id))).filter(|r| r.1 > 0.0).collect() };
+        let (region, mirrored) = (freed(region), mirrored.map(&freed));
+        let (region, mirrored) = (region.as_slice(), mirrored.as_deref());
         let skin = open.skin;
         let surface = &open.parts[skin].shaper.surface;
         let ids = || region.iter().chain(mirrored.unwrap_or_default()).map(|r| r.0);
@@ -577,6 +763,11 @@ impl World {
         let offsets = &open.offsets[open.skin];
         let region = surface.region(offsets, triangle, narrow(point), radius_m);
         let mirrored = mirror.then(|| surface.mirrored_region(offsets, narrow(point), radius_m));
+        if active.brush == Brush::Mask {
+            self.sculpt_mask(active, &region, mirrored.as_deref(), if active.invert { -strength } else { strength });
+            active.last = point;
+            return;
+        }
         let sign = if active.invert { -1.0 } else { 1.0 };
         let dab = match active.brush {
             Brush::Inflate => Dab::Inflate { amount_mm: sign * strength * radius_mm * INFLATE_STEP },
@@ -628,13 +819,13 @@ impl World {
         let anchor = wide(eye_now(e, &open.offsets[e.part]));
         let grab = Grab { region: ball(e), mirrored: other.map(|o| ball(&open.eyes[o])), anchor, normal, last: press };
         let eyes = std::iter::once((eye, false)).chain(other.map(|o| (o, true))).collect();
-        self.sculpt.stroke = Some(Active { stroke: Stroke::default(), followers: Vec::new(), eyes, brush: Brush::Eye, invert, grab: Some(grab), last: press });
+        self.sculpt.stroke = Some(Active { stroke: Stroke::default(), mask: Stroke::default(), followers: Vec::new(), eyes, brush: Brush::Eye, invert, grab: Some(grab), last: press });
         true
     }
 
     fn sculpt_start(&mut self, triangle: usize, point: V3, normal: V3, invert: bool) -> bool {
         let brush = self.sculpt.brush;
-        let mut active = Active { stroke: Stroke::default(), followers: Vec::new(), eyes: Vec::new(), brush, invert, grab: None, last: point };
+        let mut active = Active { stroke: Stroke::default(), mask: Stroke::default(), followers: Vec::new(), eyes: Vec::new(), brush, invert, grab: None, last: point };
         if brush == Brush::Grab {
             let radius_m = self.sculpt.radius_mm / 1000.0;
             let Some(open) = self.sculpt.open.as_ref() else { return false };
@@ -713,8 +904,9 @@ impl World {
         let Some(open) = self.sculpt.open.as_ref() else { return 0 };
         let skin = open.skin;
         let step = active.stroke.finish(&open.offsets[skin]);
-        let moved = step.vertices.len();
-        let mut steps = vec![(skin, step)];
+        let mask = active.mask.finish(&open.mask);
+        let moved = step.vertices.len().max(mask.vertices.len());
+        let mut steps = vec![(skin, step), (MASK_PART, mask)];
         steps.extend(active.followers.into_iter().map(|(part, s)| (part, s.finish(&open.offsets[part]))));
         steps.retain(|s| !s.1.is_empty());
         if !steps.is_empty() {
@@ -723,6 +915,7 @@ impl World {
                 Brush::Inflate => tr("sculpt.undo.inflate"),
                 Brush::Smooth => tr("sculpt.undo.smooth"),
                 Brush::Eye => tr("sculpt.undo.eye"),
+                Brush::Mask => tr("sculpt.undo.mask"),
             }
             .to_string();
             self.sculpt_push(SculptStep { parts: steps, label });
@@ -742,14 +935,14 @@ impl World {
         let step = if redo { self.sculpt.undone.pop()? } else { self.sculpt.done.pop()? };
         let open = self.sculpt.open.as_mut()?;
         for (part, s) in &step.parts {
-            let offsets = open.offsets.get_mut(*part)?;
+            let offsets = if *part == MASK_PART { &mut open.mask } else { open.offsets.get_mut(*part)? };
             if redo { s.redo(offsets) } else { s.undo(offsets) }
         }
         let touched: Vec<usize> = step.parts.iter().map(|p| p.0).collect();
         let label = step.label.clone();
         if redo { self.sculpt.done.push(step) } else { self.sculpt.undone.push(step) }
         for part in touched {
-            self.sculpt_move(part);
+            if part == MASK_PART { self.sculpt_remask() } else { self.sculpt_move(part) }
         }
         Some(label)
     }
@@ -849,9 +1042,14 @@ impl World {
                        "shown": self.extras.iter().any(|e| e.id == p.id && e.visible)})
             })
             .collect();
+        let stretched = open.stretched();
         json!({"open": true, "source": open.name, "head_sha256": open.head_sha256, "skin": open.parts[open.skin].primitive, "parts": parts, "digest": open.digest(),
                "eyes": open.eyes.iter().map(|e| json!({"primitive": open.parts[e.part].primitive, "radius_mm": e.radius as f64 * 1000.0, "centre": eye_now(e, &open.offsets[e.part])})).collect::<Vec<_>>(),
                "maps_waiting": open.maps_waiting, "map_problems": open.map_problems, "plane_x_mm": open.plane_x() as f64 * 1000.0,
+               "mask": {"locked_vertices": open.mask.iter().filter(|m| m[0] > 0.0).count(), "sum": open.mask.iter().map(|m| m[0] as f64).sum::<f64>()},
+               "rim": {"vertices": open.rim.len(), "locked": s.lock_rim, "held_vertices": open.rim_free.iter().filter(|f| **f < 1.0).count()},
+               "stretch": {"largest": stretched.largest, "smallest": stretched.smallest, "over": stretched.over, "note_from": STRETCH_NOTE},
+               "view": format!("{:?}", open.shown.0).to_lowercase(), "stretch_view": s.stretch_view,
                "on": s.on, "brush": s.brush.name(), "radius_mm": s.radius_mm, "strength": s.strength, "mirror": s.mirror,
                "undo": s.done.len(), "redo": s.undone.len(), "dabs": s.dabs, "last_dab_ms": s.last_dab_ms, "worst_dab_ms": s.worst_dab_ms})
     }
@@ -874,7 +1072,7 @@ impl World {
             "close" => self.sculpt_close(),
             "brush" => {
                 if let Some(k) = text("kind") {
-                    self.sculpt.brush = Brush::parse(&k).ok_or_else(|| format!("no brush {k}; brushes: grab, inflate, smooth, eye"))?;
+                    self.sculpt.brush = Brush::parse(&k).ok_or_else(|| format!("no brush {k}; brushes: grab, inflate, smooth, eye, mask"))?;
                 }
                 if let Some(r) = num("radius_mm") {
                     self.sculpt.radius_mm = (r as f32).clamp(0.5, 200.0);
@@ -884,6 +1082,12 @@ impl World {
                 }
                 if let Some(m) = flag("mirror") {
                     self.sculpt.mirror = m;
+                }
+                if let Some(l) = flag("lock_rim") {
+                    self.sculpt.lock_rim = l;
+                }
+                if let Some(v) = flag("stretch_view") {
+                    self.sculpt.stretch_view = v;
                 }
                 if let Some(on) = flag("on") {
                     self.sculpt.on = on;
@@ -929,12 +1133,14 @@ impl World {
                 self.sculpt.worst_dab_ms = self.sculpt.worst_dab_ms.max(worst);
             }
             "clear" => out = json!({"moved_vertices": self.sculpt_clear()}),
+            "mask_clear" => out = json!({"changed_vertices": self.sculpt_mask_clear()}),
             "load" => out = json!({"moved_vertices": self.sculpt_load(&text("path").ok_or("sculpt load needs path")?)?}),
             "save" => out = self.sculpt_save(&text("path").ok_or("sculpt save needs path")?)?,
             "export" => out = self.sculpt_export(&text("path").ok_or("sculpt export needs path")?)?,
             "summary" => {}
-            other => return Err(format!("unknown sculpt step {other}; steps: open, close, brush, pick, stroke, clear, load, save, export, summary")),
+            other => return Err(format!("unknown sculpt step {other}; steps: open, close, brush, pick, stroke, clear, mask_clear, load, save, export, summary")),
         }
+        self.sculpt_sync_view();
         out["sculpt"] = self.sculpt_summary();
         Ok(out)
     }
@@ -961,5 +1167,9 @@ mod tests {
         assert_eq!(now, after);
         assert_eq!(Brush::parse("smooth"), Some(Brush::Smooth));
         assert_eq!(Brush::parse("pinch"), None);
+        assert_eq!(Brush::parse("mask"), Some(Brush::Mask));
+        let r = ramp(&STRETCH_RAMP);
+        assert_eq!((r.width, r.height, r.rgba.len()), (256, 4, 4096));
+        assert_eq!((&r.rgba[..4], &r.rgba[255 * 4..256 * 4]), (&[38u8, 84, 204, 255][..], &[214u8, 40, 40, 255][..]));
     }
 }

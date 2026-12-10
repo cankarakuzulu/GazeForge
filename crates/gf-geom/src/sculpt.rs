@@ -124,6 +124,23 @@ fn groups(count: usize, pairs: &mut Vec<(u32, u32)>) -> (Vec<u32>, Vec<u32>) {
     (start, pairs.iter().map(|p| p.1).collect())
 }
 
+pub fn stretch(rest: [[f32; 3]; 3], now: [[f32; 3]; 3]) -> (f32, f32) {
+    let metric = |t: [[f32; 3]; 3]| {
+        let (a, b) = (sub(t[1], t[0]).map(f64::from), sub(t[2], t[0]).map(f64::from));
+        let dot = |p: [f64; 3], q: [f64; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+        (dot(a, a), dot(a, b), dot(b, b))
+    };
+    let ((e, f, g), (p, q, r)) = (metric(rest), metric(now));
+    let det = e * g - f * f;
+    if !(det > 0.0) {
+        return (1.0, 1.0);
+    }
+    let trace = (g * p - 2.0 * f * q + e * r) / det;
+    let ratio = ((p * r - q * q) / det).max(0.0);
+    let root = (trace * trace - 4.0 * ratio).max(0.0).sqrt();
+    ((((trace - root) * 0.5).max(0.0)).sqrt() as f32, (((trace + root) * 0.5).max(0.0)).sqrt() as f32)
+}
+
 pub fn falloff(distance: f32, radius: f32) -> f32 {
     if !(radius > 0.0) || distance >= radius {
         return 0.0;
@@ -297,6 +314,47 @@ impl Surface {
         let mut seeds = vec![id];
         seeds.extend_from_slice(self.neighbours(id));
         self.walk(offsets_mm, &seeds, across, radius_m)
+    }
+
+    pub fn rims(&self) -> Vec<Vec<u32>> {
+        fn find(root: &mut HashMap<u32, u32>, mut x: u32) -> u32 {
+            loop {
+                let up = *root.entry(x).or_insert(x);
+                if up == x {
+                    return x;
+                }
+                let over = root[&up];
+                root.insert(x, over);
+                x = up;
+            }
+        }
+        let mut uses: HashMap<(u32, u32), u32> = HashMap::with_capacity(self.triangles.len() * 2);
+        for tri in &self.triangles {
+            let w = tri.map(|v| self.weld[v as usize]);
+            for k in 0..3 {
+                let (a, b) = (w[k], w[(k + 1) % 3]);
+                if a != b {
+                    *uses.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+                }
+            }
+        }
+        let mut open: Vec<(u32, u32)> = uses.into_iter().filter(|u| u.1 == 1).map(|u| u.0).collect();
+        open.sort_unstable();
+        let mut root: HashMap<u32, u32> = HashMap::new();
+        for &(a, b) in &open {
+            let (ra, rb) = (find(&mut root, a), find(&mut root, b));
+            if ra != rb {
+                root.insert(ra.max(rb), ra.min(rb));
+            }
+        }
+        let mut ids: Vec<u32> = root.keys().copied().collect();
+        ids.sort_unstable();
+        let mut loops: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
+        for id in ids {
+            let r = find(&mut root, id);
+            loops.entry(r).or_default().push(id);
+        }
+        loops.into_values().collect()
     }
 
     pub fn zone(&self, centre: [f32; 3], inner_m: f32, points: &[[f32; 3]], reach_m: f32) -> Vec<f32> {
@@ -537,6 +595,25 @@ mod tests {
         step.redo(&mut offsets);
         assert!(offsets.iter().zip(&after).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
         assert!(Stroke::default().finish(&offsets).is_empty());
+    }
+
+    #[test]
+    fn the_open_edges_form_one_loop_per_sheet_and_a_stretch_is_read_per_triangle() {
+        let rims = plane(3).rims();
+        assert_eq!((rims.len(), rims[0].len()), (1, 24));
+        let (mut rest, mut triangles) = (Vec::new(), Vec::new());
+        sheet(2, 0.0, &mut rest, &mut triangles);
+        sheet(1, 0.01, &mut rest, &mut triangles);
+        let two = Surface::new(rest, triangles).unwrap();
+        let mut sizes: Vec<usize> = two.rims().iter().map(Vec::len).collect();
+        sizes.sort_unstable();
+        assert_eq!(sizes, vec![8, 16]);
+        let rest = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-5 && (a.1 - b.1).abs() < 1e-5;
+        assert!(near(stretch(rest, [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 1.0, 0.0]]), (1.0, 2.0)));
+        assert!(near(stretch(rest, [[5.0, 1.0, 0.0], [5.0, 1.0, 0.5], [5.0, 4.0, 0.0]]), (0.5, 3.0)));
+        assert!(near(stretch(rest, [[0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [-1.0, 0.0, 1.0]]), (1.0, 1.0)));
+        assert_eq!(stretch([[0.0; 3]; 3], rest), (1.0, 1.0));
     }
 
     #[test]
