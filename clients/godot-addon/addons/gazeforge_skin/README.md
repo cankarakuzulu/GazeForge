@@ -137,6 +137,23 @@ that carries the character. Without that call the node uses gravity alone, so th
 - A card that starts away from the scalp moves from its own root, not from the scalp, so cards layered on top of
   others move a little less than a real strand would.
 
+### Near dissolve
+
+A camera that comes close to a head, or goes into it, can make the hair disappear with a dither. Both hair passes
+have the instance uniform `near_dissolve` (a `vec2`, metres from the camera): a fragment nearer than `x` is gone, a
+fragment farther than `y` is whole, and between them a share of the pixels is discarded. `y <= 0` turns it off, and
+that is the default.
+
+```gdscript
+hair.set_instance_shader_parameter("near_dissolve", Vector2(0.18, 0.40))
+```
+
+- The pattern is a screen-space integer hash, so the depth pass and the colour pass discard the same pixels.
+- The uniform is per mesh instance. Brow and lash cards that use the hair shaders need their own call.
+- A shadow pass runs the same test with the distance from the light's shadow camera, not from the view camera. Give
+  a mesh that only casts the shadow the default value, or its shadow dissolves with the wrong distance.
+- `tests/hair_dissolve_render.gd` checks the four cases (off, whole, gone, partly gone) on a dressed character.
+
 ## Scalp tint (GAZEFORGE_scalp)
 
 `gazeforge dress --scalp HEAD_NODE` writes a `COLOR_0` on the named mesh that darkens its skin toward the hair colour

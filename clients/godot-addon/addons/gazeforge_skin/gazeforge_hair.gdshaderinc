@@ -13,6 +13,7 @@ uniform bool use_baked_shadow = true;
 uniform int debug_view = 0;
 instance uniform vec3 hair_sway = vec3(0.0);
 uniform float sway_max_angle : hint_range(0.0, 1.2) = 0.5;
+instance uniform vec2 near_dissolve = vec2(0.0);
 
 varying vec4 sh_a;
 varying vec4 sh_b;
@@ -39,6 +40,20 @@ vec3 hair_sway_offset(float strand_w) {
 	float lim = tan(sway_max_angle) * r;
 	float l = length(off);
 	return l > lim ? off * (lim / max(l, 1e-9)) : off;
+}
+
+float hair_dissolve_hash(vec2 c) {
+	uvec2 q = uvec2(ivec2(c)) * uvec2(1597334673u, 3812015801u);
+	uint n = (q.x ^ q.y) * 1597334673u;
+	return float(n) * (1.0 / 4294967296.0);
+}
+
+bool hair_near_dissolved(vec3 view_position, vec2 frag_coord) {
+	if (near_dissolve.y <= 0.0) {
+		return false;
+	}
+	float keep = smoothstep(near_dissolve.x, near_dissolve.y, length(view_position));
+	return keep < 1.0 && keep <= hair_dissolve_hash(frag_coord);
 }
 
 struct HairVertex {

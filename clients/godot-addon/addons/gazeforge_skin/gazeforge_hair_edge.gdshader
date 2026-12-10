@@ -15,6 +15,9 @@ void vertex() {
 }
 
 void fragment() {
+	if (hair_near_dissolved(VERTEX, FRAGCOORD.xy)) {
+		discard;
+	}
 	vec4 c = hair_surface(UV);
 	if (c.a >= alpha_cut || c.a < 0.02 || debug_view != 0) {
 		discard;
