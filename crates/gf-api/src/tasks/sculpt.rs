@@ -37,7 +37,7 @@ fn turned(v: [f32; 3], from: [f32; 3], to: [f32; 3]) -> [f32; 3] {
     let axis = [from[1] * to[2] - from[2] * to[1], from[2] * to[0] - from[0] * to[2], from[0] * to[1] - from[1] * to[0]];
     let sine = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
     let cosine = from[0] * to[0] + from[1] * to[1] + from[2] * to[2];
-    if !(sine > 1e-7) {
+    if sine <= 1e-7 || sine.is_nan() {
         return v;
     }
     let k = axis.map(|x| x / sine);
@@ -145,7 +145,9 @@ pub fn cards_path(head_out: &Path, key: &str) -> PathBuf {
     head_out.with_extension(format!("{key}.glb"))
 }
 
-pub fn apply_cards(source: &Source, layer: &SculptLayer) -> Result<Vec<(String, Vec<u8>, Vec<[f32; 3]>)>, String> {
+pub type CardFile = (String, Vec<u8>, Vec<[f32; 3]>);
+
+pub fn apply_cards(source: &Source, layer: &SculptLayer) -> Result<Vec<CardFile>, String> {
     if let Some((key, _)) = layer.cards.iter().find(|c| !source.manifest.card_parts.iter().any(|p| p.cards == c.0)) {
         return Err(format!("the layer has offsets for the cards {key:?}, which source {} does not list in card_parts", source.name));
     }
@@ -275,7 +277,9 @@ mod tests {
 
     const SIDE: usize = 9;
 
-    fn grid() -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[u16; 3]>) {
+    type Points = Vec<[f32; 3]>;
+
+    fn grid() -> (Points, Points, Vec<[u16; 3]>) {
         let mut positions = Vec::new();
         for y in 0..SIDE {
             for x in 0..SIDE {
@@ -298,7 +302,7 @@ mod tests {
         let mut bin: Vec<u8> = positions.iter().chain(normals).flatten().flat_map(|x| x.to_le_bytes()).collect();
         let vertex_bytes = bin.len();
         bin.extend(triangles.iter().flatten().flat_map(|i| i.to_le_bytes()));
-        while bin.len() % 4 != 0 {
+        while !bin.len().is_multiple_of(4) {
             bin.push(0);
         }
         let n = positions.len();
@@ -314,7 +318,7 @@ mod tests {
         gltf::assemble(&doc, &bin).unwrap()
     }
 
-    fn store(tag: &str) -> (PathBuf, Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[u16; 3]>) {
+    fn store(tag: &str) -> (PathBuf, Points, Points, Vec<[u16; 3]>) {
         let root = std::env::temp_dir().join(format!("gf-api-sculpt-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("tester")).unwrap();
@@ -423,8 +427,8 @@ mod tests {
         let beside = root.join("lifted.brows.glb");
         assert_eq!(done["cards"][0]["out"].as_str().map(PathBuf::from), Some(beside.clone()));
         let moved = sculpt_file::read_skin(&std::fs::read(&beside).unwrap(), 0).unwrap();
-        for v in 0..3 {
-            let want = [card_positions[v][0] + 0.0005, card_positions[v][1] - 0.001, card_positions[v][2] + 0.002];
+        for (v, rest) in card_positions.iter().enumerate().take(3) {
+            let want = [rest[0] + 0.0005, rest[1] - 0.001, rest[2] + 0.002];
             assert!((0..3).all(|k| (moved.positions[v][k] - want[k]).abs() < 2e-6), "{:?} {want:?}", moved.positions[v]);
         }
         assert!(moved.positions[3..].iter().zip(&card_positions[3..]).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));

@@ -22,6 +22,8 @@ const SKIN_COLOUR: [f32; 3] = [0.74, 0.60, 0.52];
 const PART_COLOUR: [f32; 3] = [0.70, 0.70, 0.72];
 const CARD_COLOUR: [u8; 3] = [38, 28, 22];
 const CARD_CUT: f32 = 0.25;
+
+type SkinMesh = (String, Vec<[f32; 3]>, Vec<f32>, Vec<f32>);
 const LID_MM: f32 = 4.0;
 const LID_EDGE_MM: f32 = 3.0;
 const EYE_ZONE_MM: f32 = 40.0;
@@ -501,7 +503,7 @@ impl World {
         Ok(())
     }
 
-    fn sculpt_mesh(&self, part: usize) -> Option<(String, Vec<[f32; 3]>, Vec<f32>, Vec<f32>)> {
+    fn sculpt_mesh(&self, part: usize) -> Option<SkinMesh> {
         let open = self.sculpt.open.as_ref()?;
         let p = open.parts.get(part)?;
         let offsets = &open.offsets[part];

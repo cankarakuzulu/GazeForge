@@ -135,7 +135,7 @@ mod tests {
     fn glb() -> Vec<u8> {
         let mut json = serde_json::to_vec(&json!({"asset": {"version": "2.0"}, "accessors": [{"count": 3}],
             "meshes": [{"name": "Skin", "primitives": [{"attributes": {"POSITION": 0}}]}], "skins": [{"joints": [0, 1]}]})).unwrap();
-        while json.len() % 4 != 0 {
+        while !json.len().is_multiple_of(4) {
             json.push(b' ');
         }
         let mut out = Vec::new();

@@ -312,7 +312,7 @@ mod tests {
             "skins": [{"joints": [0, 1, 2, 3, 4]}],
         });
         let mut json = serde_json::to_vec(&doc).unwrap();
-        while json.len() % 4 != 0 {
+        while !json.len().is_multiple_of(4) {
             json.push(b' ');
         }
         let mut out = Vec::new();
