@@ -17,6 +17,10 @@ pub struct PartHeader {
     pub vertices: usize,
 }
 
+fn none(count: &usize) -> bool {
+    *count == 0
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CardHeader {
@@ -34,6 +38,8 @@ pub struct SculptHeader {
     pub parts: Vec<PartHeader>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cards: Vec<CardHeader>,
+    #[serde(default, skip_serializing_if = "none")]
+    pub mask_vertices: usize,
     pub unit: String,
     pub blob: String,
     pub blob_sha256: String,
@@ -44,6 +50,7 @@ pub struct SculptLayer {
     pub skin: usize,
     pub parts: Vec<(usize, Vec<[f32; 3]>)>,
     pub cards: Vec<(String, Vec<[f32; 3]>)>,
+    pub mask: Vec<f32>,
 }
 
 impl SculptLayer {
@@ -75,6 +82,14 @@ impl SculptLayer {
             }
             if let Some(v) = offsets.iter().position(|o| o.iter().any(|x| !x.is_finite())) {
                 return Err(format!("cards {key:?}: the offset of vertex {v} has a NaN or infinite coordinate"));
+            }
+        }
+        if !self.mask.is_empty() {
+            if let Some(skin) = self.part(self.skin).filter(|p| p.len() != self.mask.len()) {
+                return Err(format!("the mask has {} values, the skin has {} vertices", self.mask.len(), skin.len()));
+            }
+            if let Some(v) = self.mask.iter().position(|m| !(0.0..=1.0).contains(m)) {
+                return Err(format!("the mask of vertex {v} is not a number from 0 to 1"));
             }
         }
         Ok(())
@@ -111,7 +126,7 @@ fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
 pub fn save_layer(path: &Path, source: &str, head_sha256: &str, layer: &SculptLayer) -> Result<SculptHeader, String> {
     let blob = blob_path(path)?;
     layer.check()?;
-    let bytes: Vec<u8> = layer.parts.iter().map(|p| &p.1).chain(layer.cards.iter().map(|c| &c.1)).flat_map(|o| o.iter().flatten()).flat_map(|x| (x + 0.0).to_le_bytes()).collect();
+    let bytes: Vec<u8> = layer.parts.iter().map(|p| &p.1).chain(layer.cards.iter().map(|c| &c.1)).flat_map(|o| o.iter().flatten()).chain(&layer.mask).flat_map(|x| (x + 0.0).to_le_bytes()).collect();
     let header = SculptHeader {
         format: FORMAT.into(),
         source: source.into(),
@@ -119,6 +134,7 @@ pub fn save_layer(path: &Path, source: &str, head_sha256: &str, layer: &SculptLa
         skin: layer.skin,
         parts: layer.parts.iter().map(|p| PartHeader { primitive: p.0, vertices: p.1.len() }).collect(),
         cards: layer.cards.iter().map(|c| CardHeader { cards: c.0.clone(), vertices: c.1.len() }).collect(),
+        mask_vertices: layer.mask.len(),
         unit: "mm".into(),
         blob: blob.file_name().unwrap().to_string_lossy().to_string(),
         blob_sha256: sha256_hex(&bytes),
@@ -145,16 +161,18 @@ pub fn load_layer(path: &Path) -> Result<(SculptHeader, SculptLayer), String> {
     }
     let bytes = std::fs::read(&blob).map_err(|e| format!("{}: {e}", blob.display()))?;
     let vertices: usize = header.parts.iter().map(|p| p.vertices).chain(header.cards.iter().map(|c| c.vertices)).sum();
-    if bytes.len() != vertices * 12 {
-        return Err(format!("{}: {} bytes, {vertices} vertices need {}", blob.display(), bytes.len(), vertices * 12));
+    let size = vertices * 12 + header.mask_vertices * 4;
+    if bytes.len() != size {
+        return Err(format!("{}: {} bytes, {vertices} vertices need {size}", blob.display(), bytes.len()));
     }
     if sha256_hex(&bytes) != header.blob_sha256 {
         return Err(format!("{}: its sha256 differs from the one in {}", blob.display(), path.display()));
     }
-    let mut all = bytes.chunks_exact(12).map(|c| [0, 4, 8].map(|o| f32::from_le_bytes(c[o..o + 4].try_into().unwrap())));
+    let mask = bytes[vertices * 12..].chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+    let mut all = bytes[..vertices * 12].chunks_exact(12).map(|c| [0, 4, 8].map(|o| f32::from_le_bytes(c[o..o + 4].try_into().unwrap())));
     let parts = header.parts.iter().map(|p| (p.primitive, all.by_ref().take(p.vertices).collect())).collect();
     let cards = header.cards.iter().map(|c| (c.cards.clone(), all.by_ref().take(c.vertices).collect())).collect();
-    let layer = SculptLayer { skin: header.skin, parts, cards };
+    let layer = SculptLayer { skin: header.skin, parts, cards, mask };
     layer.check().map_err(at)?;
     Ok((header, layer))
 }
@@ -323,7 +341,7 @@ mod tests {
     fn a_layer_round_trips_bit_for_bit_and_a_changed_blob_is_refused() {
         let dir = temp("layer");
         let path = dir.join("brow.gfsculpt.json");
-        let layer = SculptLayer { skin: 0, parts: vec![(0, vec![[0.25f32, -1.5, 0.001], [0.0, -0.0, 3.0e-7], [12.0, 0.1, -0.1]]), (3, vec![[0.0, 2.0, 0.0]; 2])], cards: Vec::new() };
+        let layer = SculptLayer { skin: 0, parts: vec![(0, vec![[0.25f32, -1.5, 0.001], [0.0, -0.0, 3.0e-7], [12.0, 0.1, -0.1]]), (3, vec![[0.0, 2.0, 0.0]; 2])], cards: Vec::new(), mask: Vec::new() };
         let header = save_layer(&path, "tester", &"a".repeat(64), &layer).unwrap();
         assert_eq!((header.parts.len(), header.blob.as_str(), header.unit.as_str(), header.skin), (2, "brow.gfsculpt.bin", "mm", 0));
         let (back, read) = load_layer(&path).unwrap();
@@ -340,6 +358,12 @@ mod tests {
         assert_eq!((read_with.card("brows"), read_with.card("beard"), read_with.part(3)), (Some(&vec![[1.0, -2.0, 0.5]; 4]), None, Some(&vec![[0.0, 2.0, 0.0]; 2])));
         let twice = SculptLayer { cards: vec![("brows".to_string(), Vec::new()), ("brows".to_string(), Vec::new())], ..layer.clone() };
         assert!(save_layer(&carded, "tester", "x", &twice).unwrap_err().contains("listed once"));
+        let masked = SculptLayer { mask: vec![0.0, 0.25, 1.0], ..with.clone() };
+        let header = save_layer(&carded, "tester", &"a".repeat(64), &masked).unwrap();
+        assert_eq!((header.mask_vertices, std::fs::read(dir.join("carded.gfsculpt.bin")).unwrap().len()), (3, 9 * 12 + 3 * 4));
+        assert_eq!(load_layer(&carded).unwrap().1, masked);
+        assert!(save_layer(&carded, "tester", "x", &SculptLayer { mask: vec![0.0; 2], ..with.clone() }).unwrap_err().contains("the skin has 3 vertices"));
+        assert!(save_layer(&carded, "tester", "x", &SculptLayer { mask: vec![0.0, 1.5, 0.0], ..with.clone() }).unwrap_err().contains("from 0 to 1"));
         let blob = dir.join("brow.gfsculpt.bin");
         let mut bytes = std::fs::read(&blob).unwrap();
         bytes[5] ^= 1;
@@ -348,7 +372,7 @@ mod tests {
         std::fs::write(&blob, &bytes[..24]).unwrap();
         assert!(load_layer(&path).unwrap_err().contains("need 60"));
         assert!(save_layer(&dir.join("brow.json"), "tester", "x", &layer).unwrap_err().contains(SUFFIX));
-        let bad = |parts| save_layer(&path, "tester", "x", &SculptLayer { skin: 0, parts, cards: Vec::new() }).unwrap_err();
+        let bad = |parts| save_layer(&path, "tester", "x", &SculptLayer { skin: 0, parts, cards: Vec::new(), mask: Vec::new() }).unwrap_err();
         assert!(bad(vec![(0, vec![[f32::NAN, 0.0, 0.0]])]).contains("NaN"));
         assert!(bad(vec![(1, vec![[0.0; 3]])]).contains("skin"));
         assert!(bad(vec![(0, vec![[0.0; 3]]), (0, vec![[0.0; 3]])]).contains("twice"));

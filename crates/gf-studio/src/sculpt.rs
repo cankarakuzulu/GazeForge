@@ -157,6 +157,7 @@ impl Open {
             skin: self.parts[self.skin].primitive,
             parts: all().filter(|(p, _)| p.cards.is_none()).map(|(p, o)| (p.primitive, o.clone())).collect(),
             cards: all().filter_map(|(p, o)| p.cards.clone().map(|key| (key, o.clone()))).collect(),
+            mask: if self.mask.iter().any(|m| m[0] > 0.0) { self.parts[self.skin].shaper.surface.weld.iter().map(|&id| self.mask[id as usize][0]).collect() } else { Vec::new() },
         }
     }
 
@@ -947,26 +948,32 @@ impl World {
         Some(label)
     }
 
-    fn sculpt_replace(&mut self, offsets: Vec<Vec<[f32; 3]>>, label: &str) -> usize {
+    fn sculpt_replace(&mut self, offsets: Vec<Vec<[f32; 3]>>, mask: Option<Vec<[f32; 3]>>, label: &str) -> usize {
         let Some(open) = self.sculpt.open.as_mut() else { return 0 };
-        let steps: Vec<(usize, Step)> = open.offsets.iter().zip(&offsets).enumerate().map(|(i, (b, a))| (i, step_between(b, a))).filter(|s| !s.1.is_empty()).collect();
+        let mut steps: Vec<(usize, Step)> = open.offsets.iter().zip(&offsets).enumerate().map(|(i, (b, a))| (i, step_between(b, a))).filter(|s| !s.1.is_empty()).collect();
         let moved = steps.iter().map(|s| s.1.vertices.len()).sum();
+        if let Some(step) = mask.as_ref().map(|m| step_between(&open.mask, m)).filter(|s| !s.is_empty()) {
+            steps.push((MASK_PART, step));
+        }
         if steps.is_empty() {
             return 0;
         }
         open.offsets = offsets;
+        if let Some(m) = mask {
+            open.mask = m;
+        }
         let touched: Vec<usize> = steps.iter().map(|s| s.0).collect();
         self.sculpt.stroke = None;
         self.sculpt_push(SculptStep { parts: steps, label: label.to_string() });
         for part in touched {
-            self.sculpt_move(part);
+            if part == MASK_PART { self.sculpt_remask() } else { self.sculpt_move(part) }
         }
         moved
     }
 
     pub fn sculpt_clear(&mut self) -> usize {
         let zero = self.sculpt.open.as_ref().map_or_else(Vec::new, |o| o.offsets.iter().map(|p| vec![[0.0; 3]; p.len()]).collect());
-        self.sculpt_replace(zero, tr("sculpt.undo.clear"))
+        self.sculpt_replace(zero, None, tr("sculpt.undo.clear"))
     }
 
     pub fn sculpt_load(&mut self, path: &str) -> Result<usize, String> {
@@ -1004,7 +1011,12 @@ impl World {
                 offsets[i] = carried;
             }
         }
-        Ok(self.sculpt_replace(offsets, tr("sculpt.undo.load")))
+        let weld = &open.parts[open.skin].shaper.surface;
+        if !layer.mask.is_empty() && layer.mask.len() != weld.rest.len() {
+            return Err(format!("{path}: the mask has {} values, the skin has {} vertices", layer.mask.len(), weld.rest.len()));
+        }
+        let mask = (0..weld.welded() as u32).map(|id| [if layer.mask.is_empty() { 0.0 } else { layer.mask[weld.members(id)[0] as usize] }, 0.0, 0.0]).collect();
+        Ok(self.sculpt_replace(offsets, Some(mask), tr("sculpt.undo.load")))
     }
 
     pub fn sculpt_save(&self, path: &str) -> Result<Value, String> {

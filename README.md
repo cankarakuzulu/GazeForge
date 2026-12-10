@@ -1970,7 +1970,10 @@ bake of the face map as a separate step when a factor passes 1.5. Measured on th
 radius of 40 mm next to the neck edge left the 92 edge vertices where they were (they moved 4.1 mm with the lock off)
 and changed nothing beyond the 10 mm band; under a full mask the skin stayed exactly in place while the same grab moved
 it 6 mm without the mask; a brush step in the stretch view took 8.4 to 14.3 ms.
-Limits of this version: the mask lasts while the source is open and is not saved in the layer; Load and Clear replace
+Save writes the painted mask into the layer (one value per skin vertex after the offsets; a layer without a mask
+keeps the bytes it had), and Load brings the mask of a layer back in the same undo step as its offsets; `gazeforge
+sculpt apply` reports `mask_vertices` and does not use the mask.
+Limits of this version: Load and Clear replace
 the sculpt and do not look at the locks; the eye tool still moves an eyeball whose lids are locked; the edge of a lock
 can leave a steep step in the skin (the stretch view shows it); the stretch view takes the place of the face map while
 it is on; a brow card follows the skin under each of its vertices, so a stroke that stretches the skin

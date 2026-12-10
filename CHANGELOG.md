@@ -62,8 +62,10 @@ open, with its last measurement, rather than left out.
   against the source (`gf_geom::sculpt::stretch`: the two stretch factors of a triangle), and the panel names a new
   bake of the face map when a factor passes 1.5. Measured on one head: the 92 edge vertices stayed exactly in place
   under a grab that moved them 4.1 mm with the lock off; skin under a full mask stayed exactly in place under a grab
-  of 6 mm; a brush step in the stretch view took 8.4 to 14.3 ms. Limits: the mask is not saved in the layer, Load
-  and Clear do not look at the locks, and the eye tool still moves an eyeball whose lids are locked.
+  of 6 mm; a brush step in the stretch view took 8.4 to 14.3 ms. Save writes the mask into the layer
+  (optional `mask_vertices` in the header, one value per skin vertex after the offsets; a layer without a mask keeps
+  its bytes) and Load brings it back in the same undo step. Limits: Load and Clear do not look at the locks, and the
+  eye tool still moves an eyeball whose lids are locked.
 - **Fixed: the studio stopped at the first frame when a mesh without a material was drawn and no character was
   loaded.** The default material was made only with a character's head. Found by the first window run of the sculpt
   mode; an offscreen script reproduces the old stop and passes now.

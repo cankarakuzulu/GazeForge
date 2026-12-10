@@ -217,7 +217,7 @@ pub fn apply(opts: &Options) -> Result<Value, String> {
                           "from": if layer.card(&key).is_some() { "the layer's own offsets" } else { "the skin's offsets" }}));
     }
     Ok(json!({"ok": true, "command": "sculpt apply", "source": name, "sculpt": layer_path, "out": out, "out_sha256": sha256_hex(&bytes),
-              "skin": layer.skin, "parts": parts_report(&layer), "cards": cards}))
+              "skin": layer.skin, "parts": parts_report(&layer), "cards": cards, "mask_vertices": layer.mask.iter().filter(|m| **m > 0.0).count()}))
 }
 
 pub fn layer_from_head(source_head: &[u8], reshaped: &[u8], skin: usize) -> Result<SculptLayer, String> {
@@ -238,7 +238,7 @@ pub fn layer_from_head(source_head: &[u8], reshaped: &[u8], skin: usize) -> Resu
     if skin >= count {
         return Err(format!("--skin {skin}: the head has {count} primitives"));
     }
-    Ok(SculptLayer { skin, parts, cards: Vec::new() })
+    Ok(SculptLayer { skin, parts, cards: Vec::new(), mask: Vec::new() })
 }
 
 pub fn from_head(opts: &Options) -> Result<Value, String> {
@@ -369,7 +369,7 @@ mod tests {
         let (root, positions, normals, _) = store("zero");
         let layer = root.join("zero.gfsculpt.json");
         let head_sha = source_store::load(&root, "tester").unwrap().head.sha256;
-        let zeros = |n: usize| SculptLayer { skin: 0, parts: vec![(0, vec![[0.0; 3]; n])], cards: Vec::new() };
+        let zeros = |n: usize| SculptLayer { skin: 0, parts: vec![(0, vec![[0.0; 3]; n])], cards: Vec::new(), mask: Vec::new() };
         sculpt_file::save_layer(&layer, "tester", &head_sha, &zeros(81)).unwrap();
         let out = root.join("out.glb");
         let call = |layer: &Path| apply(&opts(&[("source", Path::new("tester")), ("sources", &root), ("sculpt", layer), ("out", &out)]));
@@ -384,7 +384,7 @@ mod tests {
         sculpt_file::save_layer(&short, "tester", &head_sha, &zeros(80)).unwrap();
         assert!(call(&short).unwrap_err().contains("80 vertices"));
         let beyond = root.join("beyond.gfsculpt.json");
-        sculpt_file::save_layer(&beyond, "tester", &head_sha, &SculptLayer { skin: 0, parts: vec![(0, vec![[0.0; 3]; 81]), (4, vec![[1.0; 3]; 2])], cards: Vec::new() }).unwrap();
+        sculpt_file::save_layer(&beyond, "tester", &head_sha, &SculptLayer { skin: 0, parts: vec![(0, vec![[0.0; 3]; 81]), (4, vec![[1.0; 3]; 2])], cards: Vec::new(), mask: Vec::new() }).unwrap();
         assert!(call(&beyond).unwrap_err().contains("no primitive 4"));
         let head = root.join("tester").join("head.glb");
         let mut bytes = std::fs::read(&head).unwrap();
@@ -416,7 +416,7 @@ mod tests {
             }
         }
         let layer = root.join("lift.gfsculpt.json");
-        sculpt_file::save_layer(&layer, "tester", &head_sha, &SculptLayer { skin: 0, parts: vec![(0, offsets)], cards: Vec::new() }).unwrap();
+        sculpt_file::save_layer(&layer, "tester", &head_sha, &SculptLayer { skin: 0, parts: vec![(0, offsets)], cards: Vec::new(), mask: Vec::new() }).unwrap();
         let out = root.join("lifted.glb");
         let done = apply(&opts(&[("source", Path::new("tester")), ("sources", &root), ("sculpt", &layer), ("out", &out)])).unwrap();
         assert_eq!((done["cards"][0]["cards"].as_str(), done["cards"][0]["moved_vertices"].as_u64()), (Some("brows"), Some(3)));
@@ -429,7 +429,7 @@ mod tests {
         }
         assert!(moved.positions[3..].iter().zip(&card_positions[3..]).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
         let zero = root.join("zero.gfsculpt.json");
-        sculpt_file::save_layer(&zero, "tester", &head_sha, &SculptLayer { skin: 0, parts: vec![(0, vec![[0.0; 3]; 81])], cards: Vec::new() }).unwrap();
+        sculpt_file::save_layer(&zero, "tester", &head_sha, &SculptLayer { skin: 0, parts: vec![(0, vec![[0.0; 3]; 81])], cards: Vec::new(), mask: Vec::new() }).unwrap();
         apply(&opts(&[("source", Path::new("tester")), ("sources", &root), ("sculpt", &zero), ("out", &out)])).unwrap();
         assert_eq!(std::fs::read(&beside).unwrap(), cards);
         let mut placed = card_positions.clone();
