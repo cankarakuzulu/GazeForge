@@ -44,7 +44,7 @@ pub struct Step {
 }
 
 impl Stroke {
-    fn touch(&mut self, vertex: u32, current: [f32; 3]) {
+    pub fn touch(&mut self, vertex: u32, current: [f32; 3]) {
         if !self.index.contains_key(&vertex) {
             self.index.insert(vertex, self.vertices.len());
             self.vertices.push(vertex);

@@ -1899,6 +1899,9 @@ weights), kept on your machine with its texture maps and, when it has them, its 
 the sculpt mode (see the roadmap). One folder per source holds the files and a `source.json`
 (`gazeforge.store.source/1`): `name`, `origin` (free text), `head`, `maps` and `cards`, each file with its
 `file` name, `bytes` and `sha256`; the keys of `maps` and `cards` are free names (`base_color`, `normal`, ...).
+An optional `parts` list says how the studio shows each primitive of the head: `primitive` (its number in file order),
+`role` (a free name; the one with `skin` takes the brushes, primitive 0 when none says so), `map` (a key of `maps`
+for its base colour), `hidden` (it starts hidden) and `alpha_cut` (the map's alpha cuts the surface, for lashes).
 The folder of sources is `--sources`, then the `GAZEFORGE_SOURCES` environment variable, then `data/sources`.
 
 ```
@@ -1915,6 +1918,22 @@ refused on any other head.
 gazeforge sculpt from-head --source NAME --head RESHAPED.glb --out NAME.gfsculpt.json   # a head with the source's vertex order becomes a layer
 gazeforge sculpt apply --source NAME --sculpt NAME.gfsculpt.json --out HEAD.glb         # the source's head with the layer's offsets and turned normals
 ```
+
+The native studio sculpts on a source: `gazeforge-studio --source NAME [--sources DIR] [--sculpt NAME.gfsculpt.json]`,
+or the Sculpt panel. It draws the source's head with its base colour maps (no character has to be loaded). With
+"Sculpt in the viewport" on, a left drag on the skin is one stroke and a drag beside the head turns the view. The
+brushes are grab (the skin follows the pointer in the view plane), inflate (along the normal; Ctrl reverses it) and
+smooth, each with a radius in millimetres and a strength. A brush reaches along the surface, so a stroke on the upper
+lid does not move the lower lid. Mirror runs a second brush at the mirrored position; a face is not exactly symmetric,
+so the mirror reflects the brush, not single vertices. One stroke is one step of the studio's undo history (Ctrl+Z),
+and so are Load and Clear. Save writes the layer file, Write head the source's head glb with the layer applied (the
+same bytes as `gazeforge sculpt apply`). Measured on one head (24,414 skin vertices, one machine): a brush step took
+3.4 to 4.5 ms with a radius of 10 to 25 mm and 8.1 ms at most with a radius of 80 mm and the mirror on.
+Limits of this first version: the brushes move the skin only, so the eyeballs, lashes and brow cards do not follow a
+stroke (a layer made by `from-head` does carry them); the layer is a file of its own and is not part of a studio
+project; scripted steps
+(`{"op": "sculpt", "do": "open" | "brush" | "stroke" | "pick" | "load" | "save" | "export" | "clear" | "close"}`)
+drive the same code without a window.
 
 `sources.list` and `sources.show` are the same reads through the registry (`show` takes `verify: true`). `show`
 without verify compares sizes only, so it does not see a changed byte that keeps the size. This repository holds the
@@ -1946,7 +1965,7 @@ Each milestone ends on a measured gate, not a declaration.
 | 0.2.0 | Facial animation: a video or a face-capture take to an expression clip on the character (per-frame gate, calibration, smoothing, retarget to the blend shapes and the face rig) | jitter on a still segment, reprojection onto the source landmarks, eyelid and facing gates per frame | experimental in 0.2.0: works end to end; reprojection, eyelid and head-pitch gates open |
 | Next | Wearables: MakeHuman clothes, any garment bound to a character, rigid items on bones, then physics (cloth and spring-bone data for any engine, Godot and VRM readers, baked animation) | every item fitted, layered and skinned on every LOD; a physics item moving in Godot | in progress: clothes, any garment, rigid items, the physics data and the Godot reader (spring bones and cloth) done; VRM done (T-pose, humanoid, expressions, spring bones); spring and cloth bakes done |
 | Next | Native studio: a native client over the in-process core, with a scripted offscreen mode for every check | the viewport matches the browser viewer's pixels; settles equal the registry's byte for byte | in progress: viewport, render modes, layouts, in-process loading, the shape input layer, live preview, worker-thread settles, undo, save and a Godot render mode done |
-| Next | Sculpt a face: a brush in the native studio on a head source (a finished rigged head kept on your machine), saved as a layer of offsets on the source's vertices | a stroke updates inside one frame; undo returns every offset exactly; the sculpted head goes through the game build | started: the local store of head sources (`gazeforge sources list / show / verify`); the studio mode is not built |
+| Next | Sculpt a face: a brush in the native studio on a head source (a finished rigged head kept on your machine), saved as a layer of offsets on the source's vertices | a stroke updates inside one frame; undo returns every offset exactly; the sculpted head goes through the game build | started: the local store of head sources, sculpt layers (`gazeforge sculpt from-head / apply`) and the first studio mode (grab, inflate, smooth, mirror, undo); eyes, lashes and brow cards do not follow a stroke yet |
 
 ## Development
 

@@ -181,6 +181,20 @@ impl Offscreen {
                 self.ui_frames(1)?;
                 Ok(json!({"hovered": [at.x, at.y]}))
             }
+            "ui_drag" => {
+                let pair = |k: &str| step.get(k).and_then(Value::as_array).filter(|a| a.len() == 2).map(|a| egui::pos2(a[0].as_f64().unwrap_or(0.0) as f32, a[1].as_f64().unwrap_or(0.0) as f32));
+                let (from, to) = (pair("from").ok_or("ui_drag needs from: [x, y]")?, pair("to").ok_or("ui_drag needs to: [x, y]")?);
+                let steps = num("steps").unwrap_or(8.0).max(1.0) as usize;
+                self.pointer("move", from)?;
+                self.pointer("move", from)?;
+                self.pointer("down", from)?;
+                for k in 1..=steps {
+                    self.pointer("move", from + (to - from) * (k as f32 / steps as f32))?;
+                }
+                self.pointer("up", to)?;
+                self.ui_frames(1)?;
+                Ok(json!({"dragged": [[from.x, from.y], [to.x, to.y]], "steps": steps}))
+            }
             "ui_text" => {
                 let typed = text("text").ok_or("ui_text needs text")?.to_string();
                 self.ui_frame(vec![egui::Event::Text(typed.clone())])?;

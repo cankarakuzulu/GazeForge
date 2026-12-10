@@ -31,6 +31,24 @@ pub struct SourceManifest {
     pub maps: BTreeMap<String, SourceFile>,
     #[serde(default)]
     pub cards: BTreeMap<String, SourceFile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<SourcePart>,
+}
+
+pub const SKIN_ROLE: &str = "skin";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourcePart {
+    pub primitive: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alpha_cut: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -116,7 +134,26 @@ impl SourceManifest {
                 return Err(format!("{role}: sha256 is not 64 lowercase hex digits"));
             }
         }
+        for (i, p) in self.parts.iter().enumerate() {
+            if self.parts[..i].iter().any(|q| q.primitive == p.primitive) {
+                return Err(format!("parts: primitive {} is listed twice", p.primitive));
+            }
+            if p.role == SKIN_ROLE && self.parts[..i].iter().any(|q| q.role == SKIN_ROLE) {
+                return Err("parts: two primitives have the role \"skin\"".into());
+            }
+            if let Some(map) = p.map.as_ref().filter(|m| !self.maps.contains_key(*m)) {
+                return Err(format!("parts: primitive {} names the map {map:?}, which is not in maps", p.primitive));
+            }
+        }
         Ok(())
+    }
+
+    pub fn part(&self, primitive: usize) -> Option<&SourcePart> {
+        self.parts.iter().find(|p| p.primitive == primitive)
+    }
+
+    pub fn skin(&self) -> usize {
+        self.parts.iter().find(|p| p.role == SKIN_ROLE).map_or(0, |p| p.primitive)
     }
 }
 
@@ -256,6 +293,7 @@ mod tests {
             head: entry(&folder, "head.glb", &tiny_glb()),
             maps: BTreeMap::from([("base_color".to_string(), entry(&folder, "base.png", b"not a real image"))]),
             cards: BTreeMap::new(),
+            parts: Vec::new(),
         };
         std::fs::write(folder.join(MANIFEST), serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
         manifest
@@ -330,6 +368,20 @@ mod tests {
         assert!(load(&root, "tester").unwrap_err().contains("surprise"));
         write(&good);
         assert_eq!(load(&root, "tester").unwrap(), made);
+        assert_eq!((made.skin(), made.part(0)), (0, None));
+        let with = |parts: Value| {
+            let mut m = good.clone();
+            m["parts"] = parts;
+            write(&m);
+            load(&root, "tester")
+        };
+        let viewed = with(json!([{"primitive": 1, "role": "skin", "map": "base_color"}, {"primitive": 0, "hidden": true}, {"primitive": 2, "map": "base_color", "alpha_cut": true}])).unwrap();
+        assert_eq!((viewed.skin(), viewed.part(0).unwrap().hidden, viewed.part(2).unwrap().alpha_cut, viewed.part(1).unwrap().map.as_deref()), (1, true, true, Some("base_color")));
+        assert!(with(json!([{"primitive": 0}, {"primitive": 0}])).unwrap_err().contains("twice"));
+        assert!(with(json!([{"primitive": 0, "role": "skin"}, {"primitive": 1, "role": "skin"}])).unwrap_err().contains("two primitives"));
+        assert!(with(json!([{"primitive": 0, "map": "absent"}])).unwrap_err().contains("not in maps"));
+        assert!(with(json!([{"primitive": 0, "colour": "red"}])).unwrap_err().contains("colour"));
+        write(&good);
         for name in ["", "..", "a/b", "a\\b", ".hidden", "c:x"] {
             assert!(load(&root, name).is_err(), "{name:?} accepted");
         }

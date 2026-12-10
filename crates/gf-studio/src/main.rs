@@ -21,6 +21,8 @@ mod project;
 mod render;
 mod rig_panel;
 mod script;
+mod sculpt;
+mod sculpt_panel;
 mod session;
 mod shape;
 mod skin;
@@ -42,8 +44,8 @@ use std::process::ExitCode;
 
 use serde_json::{Value, json};
 
-const USAGE: &str = "gazeforge-studio [--store DIR] [--spec FILE] [--macro FILE] [--eyes FILE] [--keymap FILE] [--input sliders] [--godot-config FILE] [--bench-window SECONDS | --bench-idle SECONDS] [--present vsync|immediate]
-  opens the native designer window; the core runs in-process; --input picks the shape input layer (default sliders); --godot-config names the Godot render mode's settings
+const USAGE: &str = "gazeforge-studio [--store DIR] [--spec FILE] [--macro FILE] [--eyes FILE] [--source NAME [--sources DIR] [--sculpt FILE.gfsculpt.json]] [--keymap FILE] [--input sliders] [--godot-config FILE] [--bench-window SECONDS | --bench-idle SECONDS] [--present vsync|immediate]
+  opens the native designer window; the core runs in-process; --input picks the shape input layer (default sliders); --source opens a head source for the sculpt mode (--sources names the folder of sources, --sculpt a layer to load on it); --godot-config names the Godot render mode's settings
 gazeforge-studio --script STEPS.json --out DIR
   runs the steps against an offscreen GPU target with no window and prints one JSON report (also written to DIR/report.json);
   projects and autosaves go to DIR/projects unless GAZEFORGE_PROJECTS names a folder
@@ -51,7 +53,7 @@ gazeforge-studio --write-keymap FILE
   writes the default key map, to edit and pass back with --keymap (or place at the default location)
 Every scripted or keymap run prints one JSON object on stdout; a non-zero exit code means it failed.";
 
-const KEYS: &[&str] = &["store", "spec", "macro", "eyes", "keymap", "input", "bench-window", "present", "script", "out", "write-keymap", "godot-config", "bench-idle"];
+const KEYS: &[&str] = &["source", "sources", "sculpt", "store", "spec", "macro", "eyes", "keymap", "input", "bench-window", "present", "script", "out", "write-keymap", "godot-config", "bench-idle"];
 
 fn options(args: &[String]) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
@@ -165,6 +167,9 @@ fn main() -> ExitCode {
         present: o.get("present").cloned(),
         input: o.get("input").cloned(),
         godot_config: o.get("godot-config").map(PathBuf::from),
+        source: o.get("source").cloned(),
+        sources: o.get("sources").cloned(),
+        sculpt: o.get("sculpt").cloned(),
     };
     match app::run(a) {
         Ok(()) => ExitCode::SUCCESS,

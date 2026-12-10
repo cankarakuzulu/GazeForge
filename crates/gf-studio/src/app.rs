@@ -20,6 +20,9 @@ pub struct Args {
     pub present: Option<String>,
     pub input: Option<String>,
     pub godot_config: Option<PathBuf>,
+    pub source: Option<String>,
+    pub sources: Option<String>,
+    pub sculpt: Option<String>,
 }
 
 struct Bench {
@@ -75,6 +78,7 @@ impl StudioApp {
             eyes: args.eyes.clone(),
             godot_config: args.godot_config.clone(),
         })?;
+        let (source, sources, layer) = (args.source.clone(), args.sources.clone(), args.sculpt.clone());
         let world = World::default();
         let ctx = cc.egui_ctx.clone();
         world.set_wake(Box::new(move || ctx.request_repaint()));
@@ -92,6 +96,18 @@ impl StudioApp {
         };
         if !app.ui.store.is_empty() {
             app.studio(rs, false, false).load();
+        }
+        if let Some(name) = source {
+            let w = &mut app.world;
+            w.sculpt.sources_dir = sources.clone().unwrap_or_default();
+            w.sculpt.layer_path = layer.clone().unwrap_or_default();
+            let opened = w.sculpt_open(&name, sources.as_deref().map(std::path::Path::new)).and_then(|()| layer.map_or(Ok(0), |l| w.sculpt_load(&l)));
+            w.sculpt.on = opened.is_ok();
+            w.sculpt.status = match opened {
+                Ok(_) => crate::i18n::trf("sculpt.opened", &[("name", &name)]),
+                Err(e) => crate::i18n::trf("sculpt.failed", &[("error", &e)]),
+            };
+            w.journal_reset();
         }
         Ok(app)
     }
@@ -130,7 +146,7 @@ impl eframe::App for StudioApp {
             self.studio(rs, spin, keep).frame(ui, dt);
         }
         self.world.hud.frame_cpu.push(now.elapsed().as_secs_f64() * 1000.0);
-        let loaded = self.world.session.is_some() && !(self.bench.as_ref().is_some_and(|b| b.idle) && self.world.busy_text().is_some());
+        let loaded = (self.world.session.is_some() || self.world.sculpt.open.is_some()) && !(self.bench.as_ref().is_some_and(|b| b.idle) && self.world.busy_text().is_some());
         let mut finished = None;
         if let Some(b) = &mut self.bench
             && loaded

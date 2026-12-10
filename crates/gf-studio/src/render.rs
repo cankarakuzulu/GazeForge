@@ -127,6 +127,9 @@ struct GpuEyes {
 
 struct GpuExtra {
     key: u64,
+    revision: u64,
+    positions: wgpu::Buffer,
+    normals: wgpu::Buffer,
     tri: u32,
     verts: u32,
     bind: wgpu::BindGroup,
@@ -460,10 +463,19 @@ impl Renderer {
             self.sync_head(device, queue, &s.head, world.uvs_dirty);
             world.uvs_dirty = false;
         }
+        self.ensure_materials(device, queue, None);
         let mut kept = Vec::new();
         for e in world.extras.iter().filter(|e| e.visible && !e.indices.is_empty()) {
             match self.extras.iter().position(|g| g.key == e.key) {
-                Some(i) => kept.push(self.extras.swap_remove(i)),
+                Some(i) => {
+                    let mut g = self.extras.swap_remove(i);
+                    if g.revision != e.revision && e.positions.len() == g.verts as usize * 3 && e.normals.len() == e.positions.len() {
+                        queue.write_buffer(&g.positions, 0, &f32_bytes(&e.positions));
+                        queue.write_buffer(&g.normals, 0, &f32_bytes(&e.normals));
+                        g.revision = e.revision;
+                    }
+                    kept.push(g);
+                }
                 None => kept.push(self.make_extra(device, queue, e)),
             }
         }
@@ -566,7 +578,7 @@ impl Renderer {
             entries: &entries.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect::<Vec<_>>(),
         });
         let material = e.material.as_ref().filter(|_| has_uv).map(|m| (material_bind(device, queue, &self.g2, if m.repeat { &self.tiled } else { &self.sampler }, m.width, m.height, &m.rgba), m.roughness, m.cut));
-        GpuExtra { key: e.key, tri: tri as u32, verts: verts as u32, bind, colour: e.colour, has_uv, has_ref, body: e.id == "stitch-body", material }
+        GpuExtra { key: e.key, revision: e.revision, positions: entries[1].clone(), normals: entries[2].clone(), tri: tri as u32, verts: verts as u32, bind, colour: e.colour, has_uv, has_ref, body: e.id == "stitch-body", material }
     }
 
     fn make_eyes(&self, device: &wgpu::Device, e: &crate::session::EyeMesh) -> GpuEyes {

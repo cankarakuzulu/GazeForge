@@ -24,7 +24,20 @@ open, with its last measurement, rather than left out.
   primitives: a layer made from a reshaped head and applied again gave every position back exactly. The brush maths
   for the studio mode is in `gf_geom::sculpt` (grab, inflate, smooth; a brush reaches along the surface, so it does
   not move a lid or a lip that is only near in space; the mirror reflects the brush position, because a measured face
-  had no partner inside 0.5 mm for 43 % of its vertices; undo returns every offset bit for bit); no studio mode yet.
+  had no partner inside 0.5 mm for 43 % of its vertices; undo returns every offset bit for bit).
+- **Sculpt mode in the native studio (`gazeforge-studio --source NAME`, the Sculpt panel).** The studio draws a head
+  source with its base colour maps and sculpts its skin: grab, inflate (Ctrl reverses it) and smooth, a radius in
+  millimetres, a strength, and a mirror. One stroke is one step of the undo history; Load and Clear are steps too.
+  Save writes the layer, Write head the sculpted head glb (the same bytes as `gazeforge sculpt apply`, compared by
+  sha256). The manifest of a source takes an optional `parts` list (role, base colour map, hidden, alpha cut per
+  primitive); a reader older than this change refuses a manifest that has it. Script steps `{"op": "sculpt", ...}`
+  and `ui_drag` drive it without a window. Measured on one head of 24,414 skin vertices on one machine: a brush step
+  3.4 to 4.5 ms at 10 to 25 mm radius, 8.1 ms at most at 80 mm with the mirror on; a window run of 3 s drew 354
+  frames. Limits: the brushes move the skin only (eyeballs, lashes and brow cards do not follow a stroke) and the
+  layer is not part of a studio project.
+- **Fixed: the studio stopped at the first frame when a mesh without a material was drawn and no character was
+  loaded.** The default material was made only with a character's head. Found by the first window run of the sculpt
+  mode; an offscreen script reproduces the old stop and passes now.
 - **Photo fit: a level front, per-region landmark error, and two opt-in fit modes.** `photo.views` (and
   `character.from_photos`, `level`) rotates a front photo whose eye line tilts until it is level, and every later stage
   reads the levelled image (measured: eye-line tilts of -1.0 and -1.3 deg left 0.11 and 0.05 deg). A profile's pitch is

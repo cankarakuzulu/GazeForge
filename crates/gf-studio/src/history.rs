@@ -103,6 +103,7 @@ pub enum Domain {
     Skin,
     Panels,
     Store,
+    Sculpt,
 }
 
 #[derive(Default)]
@@ -152,6 +153,7 @@ impl World {
             shape.history.undone.clear();
         }
         self.skin.undone.clear();
+        self.sculpt.undone.clear();
     }
 
     fn panel_snapshot(&self) -> Value {
@@ -276,12 +278,14 @@ impl World {
     pub fn journal_state(&self) -> Value {
         let name = |d: &Domain| format!("{d:?}").to_lowercase();
         json!({"weights": self.shape.as_ref().map(|s| s.live.weights.clone()), "eyeballs": self.shape.as_ref().map(|s| s.live.eyeballs.clone()), "skin": self.skin.spec.as_ref().map(gf_core::skin_layers::SkinSpec::canonical),
-               "panels": self.panel_snapshot(), "categories": self.body_ui.store_wear.iter().filter(|w| w.kept).map(|w| (w.reference.clone(), json!(w.category))).collect::<Map<String, Value>>(), "done": self.journal.done.iter().map(name).collect::<Vec<_>>(), "undone": self.journal.undone.iter().map(name).collect::<Vec<_>>()})
+               "panels": self.panel_snapshot(), "sculpt": self.sculpt_digest(), "categories": self.body_ui.store_wear.iter().filter(|w| w.kept).map(|w| (w.reference.clone(), json!(w.category))).collect::<Map<String, Value>>(), "done": self.journal.done.iter().map(name).collect::<Vec<_>>(), "undone": self.journal.undone.iter().map(name).collect::<Vec<_>>()})
     }
 
     pub fn journal_reset(&mut self) {
         let pointer_down = self.journal.pointer_down;
         self.journal = Journal { pointer_down, shape_seen: self.shape.as_ref().map_or(0, |s| s.history.pushes), ..Journal::default() };
+        self.sculpt.done.clear();
+        self.sculpt.undone.clear();
     }
 
     fn store_step(&mut self, redo: bool) -> Result<Option<String>, String> {
@@ -318,6 +322,7 @@ impl World {
                 Domain::Shape => self.shape_step(redo),
                 Domain::Skin => self.skin_step(redo),
                 Domain::Panels => self.panel_step(redo),
+                Domain::Sculpt => self.sculpt_step(redo),
                 Domain::Store => match self.store_step(redo) {
                     Ok(label) => label,
                     Err(e) => {

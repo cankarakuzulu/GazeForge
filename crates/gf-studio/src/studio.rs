@@ -21,6 +21,7 @@ use crate::world::World;
 const RIGHT_GROUP_WIDTH: f32 = 5.0 * 28.0 + 4.0 * 2.0;
 const CLIP_SLIDER_WIDTH: f32 = 230.0;
 const SIDE_FOOTER_PX: f32 = 300.0;
+const SOURCE_FOOTER_PX: f32 = 34.0;
 const SIDE_PANELS_MIN_PX: f32 = 160.0;
 const DEFAULT_EYE: &str = gf_core::eye_inventory::DEFAULT_MODEL;
 
@@ -38,6 +39,7 @@ pub struct UiState {
     texture_generation: u64,
     drag: Option<(usize, bool, f32)>,
     skin_rect: Option<viewer::Rect>,
+    sculpt_rect: Option<viewer::Rect>,
     pub skin_colour_layer: Option<usize>,
     pub render_ms: f64,
     pub frame_ms: f64,
@@ -96,6 +98,7 @@ impl UiState {
             texture_generation: 0,
             drag: None,
             skin_rect: None,
+            sculpt_rect: None,
             skin_colour_layer: None,
             render_ms: 0.0,
             frame_ms: 0.0,
@@ -510,7 +513,13 @@ impl Studio<'_> {
 
     fn side(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        let reserve = if self.world.shape.is_some() { SIDE_FOOTER_PX } else { 0.0 };
+        let reserve = if self.world.shape.is_some() {
+            SIDE_FOOTER_PX
+        } else if self.world.sculpt.open.is_some() {
+            SOURCE_FOOTER_PX
+        } else {
+            0.0
+        };
         egui::ScrollArea::vertical()
             .id_salt("side_panels")
             .max_height((ui.available_height() - reserve).max(SIDE_PANELS_MIN_PX))
@@ -555,6 +564,7 @@ impl Studio<'_> {
         self.stitch_panel(ui);
         self.face_rig_panel(ui);
         self.skin_panel(ui);
+        self.sculpt_panel(ui);
         self.timeline_panel(ui);
         self.measure_panel(ui);
         self.pins_panel(ui);
@@ -619,6 +629,18 @@ impl Studio<'_> {
                     self.undo_hint(tr("designer.undo.reset"));
                 }
             }
+        } else if self.world.sculpt.open.is_some() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let undo_tip = self.tip(tr("action.undo"), "undo");
+                let redo_tip = self.tip(tr("action.redo"), "redo");
+                if ui.add_enabled_ui(self.world.journal.can_undo(), |ui| icons::button(ui, "undo-2", false, &undo_tip)).inner.clicked() {
+                    self.s.status = self.world.undo(false).unwrap_or_default();
+                }
+                if ui.add_enabled_ui(self.world.journal.can_redo(), |ui| icons::button(ui, "redo-2", false, &redo_tip)).inner.clicked() {
+                    self.s.status = self.world.undo(true).unwrap_or_default();
+                }
+            });
         }
     }
 
@@ -691,7 +713,35 @@ impl Studio<'_> {
             let (px, py) = local(p, &r);
             self.world.skin_place_stamp(&r, px, py);
         }
-        let skin_owns_drag = self.s.skin_rect.is_some() || self.world.skin_painting();
+        let invert = ui.input(|i| i.modifiers.command);
+        if self.world.sculpt.on && skin_button && tool == crate::skin::Tool::None {
+            let press = ui.input(|i| i.pointer.press_origin());
+            if (resp.drag_started() || (resp.clicked() && !resp.double_clicked()))
+                && let Some(p) = press.or(resp.interact_pointer_pos())
+            {
+                let r = at(p);
+                let (px, py) = local(p, &r);
+                if self.world.sculpt_begin(&r, px, py, invert) {
+                    self.s.sculpt_rect = Some(r);
+                }
+            }
+            if let (true, Some(r), Some(p)) = (resp.dragged(), self.s.sculpt_rect, resp.interact_pointer_pos()) {
+                let (px, py) = local(p, &r);
+                self.world.sculpt_to(&r, px, py);
+            }
+        }
+        if (self.s.sculpt_rect.is_some() || self.world.sculpt_stroking()) && (resp.drag_stopped() || resp.clicked() || !primary_down) {
+            self.world.sculpt_end();
+            self.s.sculpt_rect = None;
+        }
+        if self.world.sculpt.on && self.s.sculpt_rect.is_none() {
+            self.world.sculpt.hover = resp.hover_pos().and_then(|p| {
+                let r = at(p);
+                let (px, py) = local(p, &r);
+                self.world.sculpt_pick(&r, px, py).map(|h| h.1)
+            });
+        }
+        let skin_owns_drag = self.s.skin_rect.is_some() || self.world.skin_painting() || self.s.sculpt_rect.is_some();
         if resp.drag_started()
             && !skin_owns_drag
             && let Some(p) = resp.interact_pointer_pos()
@@ -814,6 +864,7 @@ impl Studio<'_> {
         self.probe_card(ui.ctx(), rect);
         self.face_rig_paint(&painter, rect, ppp, w, h);
         self.skin_overlay(&painter, rect, ppp, w, h);
+        self.sculpt_overlay(&painter, rect, ppp, w, h);
         self.cube_paint(ui, &painter);
         self.eye_note(ui.ctx(), rect);
         let busy = self.world.busy_text();

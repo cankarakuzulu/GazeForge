@@ -45,6 +45,28 @@ fn turned(v: [f32; 3], from: [f32; 3], to: [f32; 3]) -> [f32; 3] {
     unit([0, 1, 2].map(|a| v[a] * cosine + side[a] * sine + k[a] * along * (1.0 - cosine)))
 }
 
+pub struct Shaper {
+    pub surface: Surface,
+    authored: Option<Vec<[f32; 3]>>,
+    rest_normals: Vec<[f32; 3]>,
+}
+
+impl Shaper {
+    pub fn new(skin: &Skin) -> Result<Shaper, String> {
+        let surface = Surface::new(skin.positions.clone(), skin.triangles.clone())?;
+        let rest_normals = surface.normals(&vec![[0.0; 3]; skin.positions.len()]);
+        Ok(Shaper { surface, authored: skin.normals.clone(), rest_normals })
+    }
+
+    pub fn normals(&self, offsets_mm: &[[f32; 3]]) -> Vec<[f32; 3]> {
+        let now = self.surface.normals(offsets_mm);
+        match &self.authored {
+            Some(authored) => (0..authored.len()).map(|i| if now[i] == self.rest_normals[i] { authored[i] } else { turned(authored[i], self.rest_normals[i], now[i]) }).collect(),
+            None => now,
+        }
+    }
+}
+
 pub fn shaped(skin: &Skin, surface: &Surface, offsets_mm: &[[f32; 3]]) -> (Vec<[f32; 3]>, Option<Vec<[f32; 3]>>) {
     let positions = surface.positions(offsets_mm);
     let normals = skin.normals.as_ref().map(|authored| {
@@ -268,5 +290,23 @@ mod tests {
         std::fs::write(&head, &bytes).unwrap();
         assert!(call(&layer).unwrap_err().contains("sources verify"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_shaper_gives_the_normals_of_shaped_and_keeps_the_authored_ones_at_rest() {
+        let (positions, normals, triangles) = grid();
+        let skin = Skin { uvs: None, positions: positions.clone(), normals: Some(normals.clone()), triangles: triangles.iter().map(|t| t.map(|v| v as u32)).collect() };
+        let shaper = Shaper::new(&skin).unwrap();
+        let rest = vec![[0.0f32; 3]; positions.len()];
+        let mut offsets = rest.clone();
+        offsets[40] = [0.0, 0.0, 1.5];
+        offsets[41] = [0.2, 0.0, 0.7];
+        let (_, expected) = shaped(&skin, &shaper.surface, &offsets);
+        let got = shaper.normals(&offsets);
+        assert_eq!(Some(got.clone()), expected);
+        assert!(got[40] != normals[40] && got[0] == normals[0]);
+        assert_eq!(shaper.normals(&rest), normals);
+        let bare = Shaper::new(&Skin { normals: None, ..skin.clone() }).unwrap();
+        assert_eq!(bare.normals(&offsets), bare.surface.normals(&offsets));
     }
 }

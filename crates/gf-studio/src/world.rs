@@ -27,6 +27,7 @@ pub struct Extra {
     pub reference: Vec<f32>,
     pub visible: bool,
     pub key: u64,
+    pub revision: u64,
     pub material: Option<ExtraMaterial>,
 }
 
@@ -92,6 +93,7 @@ pub struct World {
     pub face: FaceRig,
     pub skin: crate::skin::SkinUi,
     pub journal: crate::history::Journal,
+    pub sculpt: crate::sculpt::SculptUi,
     pub extras: Vec<Extra>,
     pub overlays: Vec<Overlay>,
     extra_key: u64,
@@ -175,6 +177,7 @@ impl Default for World {
             face: FaceRig::default(),
             skin: crate::skin::SkinUi::default(),
             journal: crate::history::Journal::default(),
+            sculpt: crate::sculpt::SculptUi::default(),
             extras: Vec::new(),
             overlays: Vec::new(),
             extra_key: 0,
@@ -231,6 +234,10 @@ impl World {
         self.jobs.set_wake(f);
     }
 
+    pub fn jobs_wake(&self) -> Box<dyn Fn() + Send> {
+        self.jobs.waker()
+    }
+
     fn mark(&mut self, v: Value) {
         self.trace.push(v);
         if self.trace.len() > 400 {
@@ -264,7 +271,7 @@ impl World {
     }
 
     pub fn idle(&self) -> bool {
-        self.loading.is_none() && self.settle_wanted.is_none() && self.slope_wanted.is_empty() && !self.reference_wanted && !self.wear_looks_busy()
+        self.loading.is_none() && self.settle_wanted.is_none() && self.slope_wanted.is_empty() && !self.reference_wanted && !self.wear_looks_busy() && !self.sculpt_busy()
     }
 
     pub fn busy_text(&self) -> Option<String> {
@@ -279,6 +286,9 @@ impl World {
         }
         if self.stitch.job.is_some() {
             return Some(tr("studio.busy.stitching").into());
+        }
+        if self.sculpt_busy() {
+            return Some(tr("sculpt.busy.maps").into());
         }
         if let Some(f) = self.last_preview["slope_fallback"].as_array().filter(|a| !a.is_empty()) {
             let names: Vec<&str> = f.iter().filter_map(Value::as_str).collect();
@@ -299,6 +309,7 @@ impl World {
         self.stitch_poll();
         self.wear_looks_poll();
         self.extra_neutral_poll();
+        self.sculpt_poll();
         self.timeline_poll();
         self.project_poll();
         self.project_autosave("timer");
@@ -337,7 +348,7 @@ impl World {
         if let Some((positions, normals, indices, colour)) = mesh {
             self.extra_key += 1;
             let visible = !self.hidden_extras.contains(&self.extra_name(id));
-            self.extras.push(Extra { id: id.to_string(), positions, normals, indices, colour, uvs: Vec::new(), reference: Vec::new(), visible, key: self.extra_key, material: None });
+            self.extras.push(Extra { id: id.to_string(), positions, normals, indices, colour, uvs: Vec::new(), reference: Vec::new(), visible, key: self.extra_key, revision: 0, material: None });
             self.extra_reference(id);
         }
     }
@@ -373,7 +384,22 @@ impl World {
         self.wear_slot(id).map_or_else(|| id.to_string(), |(key, _)| format!("wear:{key}"))
     }
 
+    pub fn move_extra(&mut self, id: &str, positions: Vec<f32>, normals: Vec<f32>) -> bool {
+        match self.extras.iter_mut().find(|e| e.id == id && e.positions.len() == positions.len() && e.normals.len() == normals.len()) {
+            Some(e) => {
+                e.positions = positions;
+                e.normals = normals;
+                e.revision += 1;
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn extra_label(&self, id: &str) -> String {
+        if let Some(label) = self.sculpt_part_label(id) {
+            return label;
+        }
         match (id, self.wear_slot(id)) {
             (_, Some((_, name))) if !name.is_empty() => name.clone(),
             ("stitch-body", _) => tr(if self.stitch.pass == Some(false) { "stitch.mesh_failed" } else { "stitch.mesh_ok" }).to_string(),

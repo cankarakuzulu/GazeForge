@@ -61,6 +61,7 @@ impl SculptLayer {
 
 #[derive(Clone, Debug)]
 pub struct Skin {
+    pub uvs: Option<Vec<[f32; 2]>>,
     pub positions: Vec<[f32; 3]>,
     pub normals: Option<Vec<[f32; 3]>>,
     pub triangles: Vec<[u32; 3]>,
@@ -166,6 +167,21 @@ fn span(doc: &Value, bin: &[u8], accessor: u64) -> Result<Span, String> {
     Ok(Span { start, stride, count })
 }
 
+fn read_uvs(doc: &Value, bin: &[u8], accessor: u64, vertices: usize) -> Result<Vec<[f32; 2]>, String> {
+    let a = &doc["accessors"][accessor as usize];
+    if a["componentType"].as_u64() != Some(FLOAT) || a["type"] != "VEC2" || !a["sparse"].is_null() {
+        return Err(format!("accessor {accessor} is not a plain float VEC2"));
+    }
+    let view = &doc["bufferViews"][a["bufferView"].as_u64().ok_or_else(|| format!("accessor {accessor} has no buffer view"))? as usize];
+    let count = a["count"].as_u64().ok_or("an accessor has no count")? as usize;
+    let stride = view["byteStride"].as_u64().unwrap_or(8) as usize;
+    let start = view["byteOffset"].as_u64().unwrap_or(0) as usize + a["byteOffset"].as_u64().unwrap_or(0) as usize;
+    if count != vertices || stride < 8 || (count > 0 && start + (count - 1) * stride + 8 > bin.len()) {
+        return Err(format!("accessor {accessor} does not hold one texture coordinate per vertex inside the binary chunk"));
+    }
+    Ok((0..count).map(|i| [0, 4].map(|o| f32::from_le_bytes(bin[start + i * stride + o..start + i * stride + o + 4].try_into().unwrap()))).collect())
+}
+
 fn read_span(bin: &[u8], s: &Span) -> Vec<[f32; 3]> {
     (0..s.count).map(|i| [0, 4, 8].map(|o| f32::from_le_bytes(bin[s.start + i * s.stride + o..s.start + i * s.stride + o + 4].try_into().unwrap()))).collect()
 }
@@ -198,7 +214,11 @@ pub fn read_skin(glb: &[u8], index: usize) -> Result<Skin, String> {
     if flat.len() % 3 != 0 || flat.iter().any(|&v| v as usize >= positions.len()) {
         return Err(format!("primitive {index}: its index list is not whole triangles of its own vertices"));
     }
-    Ok(Skin { positions, normals, triangles: flat.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect() })
+    let uvs = match p["attributes"]["TEXCOORD_0"].as_u64() {
+        Some(t) => Some(read_uvs(&doc, bin, t, positions.len())?),
+        None => None,
+    };
+    Ok(Skin { uvs, positions, normals, triangles: flat.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect() })
 }
 
 pub fn write_skin(glb: &[u8], index: usize, positions: &[[f32; 3]], normals: Option<&[[f32; 3]]>) -> Result<Vec<u8>, String> {
