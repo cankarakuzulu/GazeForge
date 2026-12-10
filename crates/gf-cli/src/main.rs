@@ -64,6 +64,11 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
   fabric make --store DIR --kind plain|twill|denim|knit|felt|linen|canvas|leather [--colour R,G,B] [--colour2 R,G,B] [--pattern none|stripes|checks|plaid]
               [--pattern-mm 10] [--patches 0|2-12] [--wear 0-1] [--dirt 0-1] [--seed 1] [--size 512] [--tile-mm 100] [--thread-mm MM] [--name N] [--out DIR]
               (a seamless procedural fabric stored for body.wearables[].material.fabric; colours linear RGB 0-1)
+  sources list [--sources DIR]
+  sources show --name NAME [--sources DIR]
+  sources verify --name NAME [--sources DIR]
+              (head sources kept on this machine: finished rigged heads with their maps, the start shape for sculpting;
+              the folder is --sources, then GAZEFORGE_SOURCES, then data/sources; verify reads every file and fails on a changed byte)
   groom cards --store DIR --spec FILE [--macro MACRO_JSON] --base BASE_OBJ [--groom GROOM.json] [--name N] [--cards 600] [--atlas 1024]
               (a groom grown on the character, made into hair cards and stored as a wearable)
               (the spring-bone chains simulated offline against the clip; export-glb takes the same --bake options)
@@ -150,6 +155,10 @@ fn run(args: &[String]) -> Result<Value, String> {
         Some("fabric") => match args.get(1).map(String::as_str) {
             Some("make") => options(&args[2..]).and_then(|o| gf_api::fabric::make_argv(&o)),
             _ => Err(USAGE.to_string()),
+        },
+        Some("sources") => match args.get(1) {
+            Some(verb) => options(&args[2..]).and_then(|o| gf_api::sources::argv(verb, &o)),
+            None => Err(USAGE.to_string()),
         },
         Some("groom") => match args.get(1).map(String::as_str) {
             Some("cards") => options(&args[2..]).and_then(|o| cards::run(&o)),

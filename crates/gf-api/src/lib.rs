@@ -27,6 +27,7 @@ pub mod schema;
 pub mod skin;
 pub mod skin_body;
 pub mod skin_work;
+pub mod sources;
 pub mod zipsafe;
 
 pub use error::{ApiError, Code};

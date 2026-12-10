@@ -1892,6 +1892,25 @@ The dense base and the targets are not in this repository. `tools/blender/export
 `tools/blender/export_targets.py` produce them in Blender from MakeHuman's assets; a documented, self-contained data
 recipe is on the roadmap.
 
+### Head sources
+
+A head source is a finished rigged head from another character tool (skin, teeth, eyeballs, lashes, with joints and
+weights), kept on your machine with its texture maps and, when it has them, its brow cards. It is the start shape for
+the sculpt mode (see the roadmap). One folder per source holds the files and a `source.json`
+(`gazeforge.store.source/1`): `name`, `origin` (free text), `head`, `maps` and `cards`, each file with its
+`file` name, `bytes` and `sha256`; the keys of `maps` and `cards` are free names (`base_color`, `normal`, ...).
+The folder of sources is `--sources`, then the `GAZEFORGE_SOURCES` environment variable, then `data/sources`.
+
+```
+gazeforge sources list                  # every source: the head's primitives, vertex, triangle and joint counts
+gazeforge sources show --name NAME      # the manifest and the state of every file (present, size)
+gazeforge sources verify --name NAME    # reads every file; fails when a sha256 differs from the manifest
+```
+
+`sources.list` and `sources.show` are the same reads through the registry (`show` takes `verify: true`). `show`
+without verify compares sizes only, so it does not see a changed byte that keeps the size. This repository holds the
+reader and no source: you bring a head you have the right to use.
+
 ### Macros (Python reference)
 
 `tools/macros/macro_weights.py` turns MakeHuman macro slider values (gender, age, muscle, weight, proportions, height,
@@ -1918,6 +1937,7 @@ Each milestone ends on a measured gate, not a declaration.
 | 0.2.0 | Facial animation: a video or a face-capture take to an expression clip on the character (per-frame gate, calibration, smoothing, retarget to the blend shapes and the face rig) | jitter on a still segment, reprojection onto the source landmarks, eyelid and facing gates per frame | experimental in 0.2.0: works end to end; reprojection, eyelid and head-pitch gates open |
 | Next | Wearables: MakeHuman clothes, any garment bound to a character, rigid items on bones, then physics (cloth and spring-bone data for any engine, Godot and VRM readers, baked animation) | every item fitted, layered and skinned on every LOD; a physics item moving in Godot | in progress: clothes, any garment, rigid items, the physics data and the Godot reader (spring bones and cloth) done; VRM done (T-pose, humanoid, expressions, spring bones); spring and cloth bakes done |
 | Next | Native studio: a native client over the in-process core, with a scripted offscreen mode for every check | the viewport matches the browser viewer's pixels; settles equal the registry's byte for byte | in progress: viewport, render modes, layouts, in-process loading, the shape input layer, live preview, worker-thread settles, undo, save and a Godot render mode done |
+| Next | Sculpt a face: a brush in the native studio on a head source (a finished rigged head kept on your machine), saved as a layer of offsets on the source's vertices | a stroke updates inside one frame; undo returns every offset exactly; the sculpted head goes through the game build | started: the local store of head sources (`gazeforge sources list / show / verify`); the studio mode is not built |
 
 ## Development
 

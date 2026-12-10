@@ -8,6 +8,7 @@ pub mod gltf;
 pub mod jpeg;
 pub mod obj;
 pub mod png;
+pub mod source_store;
 pub mod store;
 pub mod wearable_store;
 

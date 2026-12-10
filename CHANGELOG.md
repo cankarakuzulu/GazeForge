@@ -8,6 +8,13 @@ open, with its last measurement, rather than left out.
 
 ### Added
 
+- **Head sources: a local store and its reader (`sources.list`, `sources.show`, `gazeforge sources list / show /
+  verify`).** A head source is a finished rigged head from another character tool with its texture maps and brow
+  cards, kept in a folder on your machine with a `source.json` (`gazeforge.store.source/1`: every file with its size
+  and sha256). `list` reports each head's primitives (mesh, material, vertices, triangles) and its joint count from the
+  JSON part of the glb, and compares file sizes; `verify` reads every file and fails on a changed byte (watched: one
+  flipped bit that kept the size passed `show` and failed `verify`). The folder is `--sources`, then
+  `GAZEFORGE_SOURCES`, then `data/sources`. This is the first step of the sculpt mode; the repository holds no source.
 - **Photo fit: a level front, per-region landmark error, and two opt-in fit modes.** `photo.views` (and
   `character.from_photos`, `level`) rotates a front photo whose eye line tilts until it is level, and every later stage
   reads the levelled image (measured: eye-line tilts of -1.0 and -1.3 deg left 0.11 and 0.05 deg). A profile's pitch is
