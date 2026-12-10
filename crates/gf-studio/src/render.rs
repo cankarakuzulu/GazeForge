@@ -930,7 +930,7 @@ impl Renderer {
                     match &x.material {
                         Some((_, rough, cut)) if LIT_MODES.contains(&slot.mode) => {
                             u[152..156].copy_from_slice(&[1.0; 4]);
-                            u[156..160].copy_from_slice(&[if *cut > 0.0 { 2.0 } else { 1.0 }, *rough, 0.0, 1.0]);
+                            u[156..160].copy_from_slice(&[if *cut > 0.0 { 2.0 + cut.min(1.0) } else { 1.0 }, *rough, 0.0, 1.0]);
                             true
                         }
                         _ => false,

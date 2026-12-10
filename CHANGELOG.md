@@ -66,6 +66,11 @@ open, with its last measurement, rather than left out.
   (optional `mask_vertices` in the header, one value per skin vertex after the offsets; a layer without a mask keeps
   its bytes) and Load brings it back in the same undo step. Limits: Load and Clear do not look at the locks, and the
   eye tool still moves an eyeball whose lids are locked.
+- **Fixed: the studio cut every alpha-tested mesh at 0.5 and did not use the mesh's own cut value.** The shader
+  now cuts at the value of the material (a dressed item's `alpha_cutoff`, 0.25 for the lashes and brow cards of a
+  head source). At 0.5 thin hairs fell under the cut in the smaller texture levels: on one lash map 2.8 % of the
+  texels passed at full size and 0.3 % three levels down, so lashes and brow hairs looked sparse in the sculpt
+  mode. An item whose cut value is 0.5 is drawn as before.
 - **Fixed: the studio stopped at the first frame when a mesh without a material was drawn and no character was
   loaded.** The default material was made only with a character's head. Found by the first window run of the sculpt
   mode; an offscreen script reproduces the old stop and passes now.

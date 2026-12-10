@@ -261,7 +261,7 @@ fn fs_mesh(i: MeshOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32
   let gfw = max(fwidth(gc), vec2<f32>(1e-6));
   let gfx = max(fwidth(i.ch.x), 1e-6);
   if (clipped(i.vp, -1)) { discard; }
-  if (u.mat.x > 1.5 && u.mat.w > 0.5 && texel.w < 0.5) { discard; }
+  if (u.mat.x > 1.5 && u.mat.w > 0.5 && texel.w < u.mat.x - 2.0) { discard; }
   let d = i.bary / max(fw, vec3<f32>(1e-6));
   let edge = min(d.x, min(d.y, d.z));
   let ww = u.o1.y;

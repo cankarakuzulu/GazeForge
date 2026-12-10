@@ -21,7 +21,7 @@ const INFLATE_STEP: f32 = 0.04;
 const SKIN_COLOUR: [f32; 3] = [0.74, 0.60, 0.52];
 const PART_COLOUR: [f32; 3] = [0.70, 0.70, 0.72];
 const CARD_COLOUR: [u8; 3] = [38, 28, 22];
-const CARD_CUT: f32 = 0.25;
+const HAIR_CUT: f32 = 0.25;
 
 type SkinMesh = (String, Vec<[f32; 3]>, Vec<f32>, Vec<f32>);
 const LID_MM: f32 = 4.0;
@@ -312,7 +312,7 @@ fn read_map(path: &Path, alpha_cut: bool) -> Result<ExtraMaterial, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let (w, h, rgba) = gf_io::png::decode_rgba(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let (width, height, rgba) = shrink(w, h, rgba);
-    Ok(ExtraMaterial { width, height, rgba: Arc::new(rgba), roughness: 0.6, cut: if alpha_cut { 0.5 } else { 0.0 }, repeat: false })
+    Ok(ExtraMaterial { width, height, rgba: Arc::new(rgba), roughness: 0.6, cut: if alpha_cut { HAIR_CUT } else { 0.0 }, repeat: false })
 }
 
 fn read_cover(path: &Path) -> Result<ExtraMaterial, String> {
@@ -323,7 +323,7 @@ fn read_cover(path: &Path) -> Result<ExtraMaterial, String> {
         let cover = px[0];
         px.copy_from_slice(&[CARD_COLOUR[0], CARD_COLOUR[1], CARD_COLOUR[2], cover]);
     }
-    Ok(ExtraMaterial { width, height, rgba: Arc::new(rgba), roughness: 0.6, cut: CARD_CUT, repeat: false })
+    Ok(ExtraMaterial { width, height, rgba: Arc::new(rgba), roughness: 0.6, cut: HAIR_CUT, repeat: false })
 }
 
 fn step_between(before: &[[f32; 3]], after: &[[f32; 3]]) -> Step {
