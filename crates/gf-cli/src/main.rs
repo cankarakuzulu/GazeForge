@@ -69,11 +69,13 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
               (the spring-bone chains simulated offline against the clip; export-glb takes the same --bake options)
   dress --character BUILD.glb --source SOURCE.glb --items DIR[;DIR...] --out OUT.glb
         (--posed POSED_BONES.json | --posed-check skip) [--frames FRAMES.glb] [--scalp HEAD_NODE [--scalp-material HeadSkin]] [--skin N]
-        [--repaint FROM[,FROM]=TO] [--pose POSE.json]
+        [--repaint FROM[,FROM]=TO] [--pose POSE.json] [--chain-fold on|off]
               (items skinned on the source skeleton, moved onto a character that another tool posed and cut; without --frames
               the source frames come from the posed bones' rest_global; --repaint gives the character's primitives that use
               material FROM the character's material TO, e.g. Shirt=Skin for the bare forearms below a garment's sleeves;
               --pose bakes a gazeforge-pose/1 file into the character first, as pose-apply does, and dresses it posed;
+              --chain-fold off keeps a chain garment's panel as made (a character that stands as the source does);
+              a character joint that the source lacks takes the move of its nearest ancestor that the source has;
               the record goes to OUT.glb.dress.json)
   pose-apply --character CHARACTER.glb --pose POSE.json --out OUT.glb
               bake a pose (gazeforge-pose/1: per node q_local xyzw, optional t_local) into the character: skinned

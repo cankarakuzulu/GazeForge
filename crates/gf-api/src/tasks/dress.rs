@@ -229,6 +229,7 @@ struct Fit {
     kept_of_source: Vec<usize>,
     delta: Vec<M4>,
     dropped: Vec<String>,
+    character_only: Vec<String>,
 }
 
 fn frames_check(source: &Skel, frames: &Skel) -> Result<Value, String> {
@@ -249,9 +250,22 @@ fn frames_check(source: &Skel, frames: &Skel) -> Result<Value, String> {
 fn fit(source: &Skel, target: &Skel, frames: Option<&Skel>) -> Result<Fit, String> {
     let rest = frames.unwrap_or(source);
     let mut delta = Vec::with_capacity(target.names.len());
-    for name in &target.names {
-        let &s = rest.by_name.get(name).ok_or_else(|| format!("the character's joint {name} is not in the source skeleton"))?;
-        delta.push(mul(&target.bind[target.by_name[name]], &rest.ibm[s]));
+    let mut character_only = Vec::new();
+    for (t, name) in target.names.iter().enumerate() {
+        let mut j = Some(t);
+        let mut found = None;
+        while let Some(x) = j {
+            if let Some(&s) = rest.by_name.get(&target.names[x]) {
+                found = Some((x, s));
+                break;
+            }
+            j = target.parent[x];
+        }
+        let (x, s) = found.ok_or_else(|| format!("the character's joint {name} is not in the source skeleton, and no joint above it is"))?;
+        if x != t {
+            character_only.push(name.clone());
+        }
+        delta.push(mul(&target.bind[x], &rest.ibm[s]));
     }
     let mut kept_of_source = Vec::with_capacity(source.names.len());
     let mut dropped = Vec::new();
@@ -271,7 +285,7 @@ fn fit(source: &Skel, target: &Skel, frames: Option<&Skel>) -> Result<Fit, Strin
         }
         kept_of_source.push(t);
     }
-    Ok(Fit { kept_of_source, delta, dropped })
+    Ok(Fit { kept_of_source, delta, dropped, character_only })
 }
 
 fn posed_check(path: &str, source: &Skel, target: &Skel, f: &Fit) -> Result<Value, String> {
@@ -305,12 +319,17 @@ fn posed_check(path: &str, source: &Skel, target: &Skel, f: &Fit) -> Result<Valu
     let g = row_major(&v["to_gltf"]).map_err(|e| format!("{path}: to_gltf: {e}"))?;
     let gi = invert(&g)?;
     let mut frames: Vec<M4> = Vec::new();
+    let mut checked: Vec<&String> = Vec::new();
     for (t, name) in target.names.iter().enumerate() {
+        if f.character_only.contains(name) {
+            continue;
+        }
         let dg = mul(&mul(&g, &d[name.as_str()]), &gi);
         frames.push(mul(&invert(&dg)?, &f.delta[t]));
+        checked.push(name);
     }
     let spread = frames.iter().map(|a| max_diff(a, &frames[0])).fold(0.0, f64::max);
-    let mut by_joint: Vec<(f64, &String)> = frames.iter().zip(&target.names).map(|(a, n)| (max_diff(a, &frames[0]), n)).collect();
+    let mut by_joint: Vec<(f64, &String)> = frames.iter().zip(&checked).map(|(a, &n)| (max_diff(a, &frames[0]), n)).collect();
     by_joint.sort_by(|a, b| b.0.total_cmp(&a.0));
     let worst_joints: Vec<Value> = by_joint.iter().take(12).map(|(e, n)| json!([n, e])).collect();
     let over = by_joint.iter().filter(|(e, _)| *e > CALIBRATION_TOLERANCE).count();
@@ -896,7 +915,7 @@ fn hash(bytes: &[u8]) -> String {
     gf_core::hash::reference(&gf_core::hash::sha256_hex(bytes))
 }
 
-fn read_capsule(g: &Glb, skin: usize, target: &Skel, spec: &Value, layers: &[(String, Vec<[f64; 3]>)]) -> Result<(Capsule, Value), String> {
+fn read_capsule(g: &Glb, skin: usize, target: &Skel, spec: &Value, layers: &[(String, Vec<[f64; 3]>)], roots: &[[f64; 3]]) -> Result<(Capsule, Value), String> {
     let name = spec["name"].as_str().ok_or("a collider has no name")?.to_string();
     let joint = |k: &str| -> Result<usize, String> {
         let n = spec[k].as_str().ok_or_else(|| format!("collider {name} has no {k}"))?;
@@ -908,6 +927,22 @@ fn read_capsule(g: &Glb, skin: usize, target: &Skel, spec: &Value, layers: &[(St
     let ab: [f64; 3] = std::array::from_fn(|i| b[i] - a[i]);
     let ab2: f64 = ab.iter().map(|x| x * x).sum();
     const BINS: usize = 6;
+    let standing = ab[1].abs() / ab2.sqrt() > 0.7;
+    let side: [f64; 3] = if standing {
+        if roots.is_empty() {
+            return Err(format!("collider {name}: its segment stands (more than 45 degrees from level), and no chain root says which side the chains hang on"));
+        }
+        let c: [f64; 3] = std::array::from_fn(|i| roots.iter().map(|r| r[i]).sum::<f64>() / roots.len() as f64 - a[i]);
+        let t = (0..3).map(|i| c[i] * ab[i]).sum::<f64>() / ab2;
+        let e: [f64; 3] = std::array::from_fn(|i| c[i] - ab[i] * t);
+        let l = e.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if l < 1e-6 {
+            return Err(format!("collider {name}: the chain roots lie on its axis, so they give no side"));
+        }
+        e.map(|x| x / l)
+    } else {
+        [0.0, 1.0, 0.0]
+    };
     let bins_of = |points: &mut dyn Iterator<Item = [f64; 3]>| {
         let mut best = [f64::INFINITY; BINS];
         for p in points {
@@ -917,7 +952,7 @@ fn read_capsule(g: &Glb, skin: usize, target: &Skel, spec: &Value, layers: &[(St
             }
             let e: [f64; 3] = std::array::from_fn(|i| p[i] - a[i] - ab[i] * t);
             let l = e.iter().map(|x| x * x).sum::<f64>().sqrt();
-            if l > 1e-9 && l < 0.2 && e[1] / l > 0.7 {
+            if l > 1e-9 && l < 0.2 && (0..3).map(|i| e[i] * side[i]).sum::<f64>() / l > 0.7 {
                 let bin = (((t - 0.2) / 0.6) * BINS as f64) as usize;
                 best[bin.min(BINS - 1)] = best[bin.min(BINS - 1)].min(l);
             }
@@ -931,7 +966,7 @@ fn read_capsule(g: &Glb, skin: usize, target: &Skel, spec: &Value, layers: &[(St
     }
     let body = bins_of(&mut body_points.into_iter());
     if body.iter().any(|x| !x.is_finite()) {
-        return Err(format!("collider {name}: no body surface above the segment in some of its bins: {body:?}"));
+        return Err(format!("collider {name}: no body surface on the measured side {side:?} of the segment in some of its bins: {body:?}"));
     }
     let mut best = body;
     let mut layer_rows = Vec::new();
@@ -951,6 +986,7 @@ fn read_capsule(g: &Glb, skin: usize, target: &Skel, spec: &Value, layers: &[(St
     let radius = (sorted[BINS / 2 - 1] + sorted[BINS / 2]) / 2.0;
     let row = json!({"name": name, "from": spec["from"], "to": spec["to"], "a": a, "b": b, "radius": radius, "length": ab2.sqrt(),
                      "radius_from": "the median over 6 bins (20-80 % along the segment) of the outermost layer above the segment (within 45 degrees of +Y): in each bin the larger of the body's nearest surface and each chainless garment's nearest surface",
+                     "side": {"direction": side, "rule": if standing { "the segment stands (more than 45 degrees from level): the side of the chain roots nearest it, square to the segment" } else { "the segment lies (45 degrees from level or less): +Y, as radius_from says" }},
                      "bins_m": best, "body_bins_m": body, "layers": layer_rows});
     Ok((Capsule { name, a, b, radius }, row))
 }
@@ -1196,6 +1232,11 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
     let source_hash = hash(&source_bytes);
     let mut capsules: Vec<Capsule> = Vec::new();
     let mut capsule_rows: Vec<Value> = Vec::new();
+    let chain_fold = match opts.get("chain-fold").map(String::as_str) {
+        None | Some("on") => true,
+        Some("off") => false,
+        Some(x) => return Err(format!("--chain-fold is on or off, got {x}")),
+    };
     let mut chain_bones_total = 0usize;
     let mut layers: Vec<(String, Vec<[f64; 3]>)> = Vec::new();
     for dir in &items {
@@ -1217,8 +1258,27 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
         for ch in v["chains"].as_array().into_iter().flatten() {
             chain_bones_total += ch["bones"].as_array().map_or(0, Vec::len);
         }
+        let mut roots: Vec<[f64; 3]> = Vec::new();
+        for ch in v["chains"].as_array().into_iter().flatten() {
+            let parent = ch["parent"].as_str().unwrap_or("");
+            let &ps = src.by_name.get(parent).ok_or_else(|| format!("{dir}: a chain's parent {parent} is not a source joint"))?;
+            let r: [f64; 3] = std::array::from_fn(|i| ch["points"][0][i].as_f64().unwrap_or(f64::NAN));
+            roots.push(point(&f.delta[f.kept_of_source[ps]], r));
+        }
         for col in v["colliders"].as_array().into_iter().flatten() {
-            let (cap, row) = read_capsule(&character, skin, &target, col, &layers).map_err(|e| format!("{dir}: {e}"))?;
+            let a_name = col["from"].as_str().unwrap_or("");
+            let near: Vec<[f64; 3]> = match target.by_name.get(a_name) {
+                Some(&ja) if !roots.is_empty() => {
+                    let a: [f64; 3] = std::array::from_fn(|i| target.bind[ja][i][3]);
+                    let d = |r: &[f64; 3]| (0..3).map(|i| (r[i] - a[i]).powi(2)).sum::<f64>();
+                    let mut sorted = roots.clone();
+                    sorted.sort_by(|x, y| d(x).total_cmp(&d(y)));
+                    sorted.truncate(roots.len().div_ceil(2));
+                    sorted
+                }
+                _ => Vec::new(),
+            };
+            let (cap, row) = read_capsule(&character, skin, &target, col, &layers, &near).map_err(|e| format!("{dir}: {e}"))?;
             match capsules.iter().position(|c| c.name == cap.name) {
                 Some(k) if capsule_rows[k]["from"] != row["from"] || capsule_rows[k]["to"] != row["to"] => {
                     return Err(format!("{dir}: the collider {} is already defined on other joints", cap.name));
@@ -1284,10 +1344,15 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
             }
             let (settled, links_row) = settle_item(&chains, &item.spec["links"], &item.spec["solver"], &src, &f, &extra_ibm, &capsules, &c).map_err(|e| format!("{dir}: {e}"))?;
             item_links = links_row;
-            for (ch, (bones, row)) in chains.iter().zip(settled) {
-                let fold = &row["fold"];
+            for (ch, (bones, mut row)) in chains.iter().zip(settled) {
                 let v3 = |v: &Value| -> [f64; 3] { std::array::from_fn(|i| v[i].as_f64().unwrap_or(0.0)) };
-                folds.push((delta_ext.len()..delta_ext.len() + bones.len(), v3(&fold["root"]), v3(&fold["axis"]), fold["angle_deg"].as_f64().unwrap_or(0.0).to_radians()));
+                if chain_fold {
+                    let fold = &row["fold"];
+                    folds.push((delta_ext.len()..delta_ext.len() + bones.len(), v3(&fold["root"]), v3(&fold["axis"]), fold["angle_deg"].as_f64().unwrap_or(0.0).to_radians()));
+                } else {
+                    row["fold"]["applied"] = json!(false);
+                    row["fold"]["why"] = json!("--chain-fold off: the mesh rest is the panel as made; the bones are bound at the settled points, so the settled chain shows the made shape");
+                }
                 let names: Vec<String> = ch["bones"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
                 let parent_t = f.kept_of_source[src.by_name[ch["parent"].as_str().unwrap_or("")]];
                 let last = bones[bones.len() - 1].0;
@@ -1493,7 +1558,8 @@ pub fn dress(opts: &Options) -> Result<Value, String> {
         "tool": "gazeforge dress", "version": env!("CARGO_PKG_VERSION"),
         "command": command.iter().map(|(k, v)| format!("--{k} {v}")).collect::<Vec<_>>().join(" "),
         "inputs": {"character": {"path": character_path, "hash": hash(&character_bytes)}, "source": {"path": source_path, "hash": source_hash}},
-        "skin": skin, "joints": {"character": target.names.len(), "source": src.names.len(), "folded": f.dropped.len()},
+        "skin": skin, "joints": {"character": target.names.len(), "source": src.names.len(), "folded": f.dropped.len(),
+                           "character_only": {"names": f.character_only, "rule": "a character joint that the source lacks takes the move of its nearest ancestor that the source has; no item weight can reach it, and the posed check skips it"}},
         "posed_check": posed, "pose": pose_row, "frames": frames_row, "items": rows, "scalp": scalp_row, "repaint": repaint_row, "colliders": capsule_rows, "chain_joints": new_joints.iter().map(|j| j.name.clone()).collect::<Vec<_>>(),
         "method": "each item vertex's weights move from every source joint to its nearest ancestor that the character keeps; the vertex moves by the weighted sum of B_character * inverse(B_source) of those joints, both from the inverse bind matrices; the four largest weights (eight when the item has two weight sets) are kept and made to sum to 1; hair is shaded after the move, with every primitive of the character's skin as an occluder"});
     doc["asset"]["extras"]["gazeforge_dress"] = provenance.clone();
@@ -1766,6 +1832,39 @@ mod tests {
         assert_eq!(m.joints[0][0], 1, "the weight of b moves to a, the character's joint 1");
         assert!((m.weights[2][0] - 0.5).abs() < 1e-6 && (m.weights[2][1] - 0.5).abs() < 1e-6);
         assert_eq!(m.influences, 4, "an item with one weight set stays at 4 influences");
+    }
+
+    #[test]
+    fn a_character_joint_the_source_lacks_takes_its_ancestors_move() {
+        let source = skinned(&["root", "a"], &[translate([0.0, 0.0, 0.0]), translate([0.0, 1.0, 0.0])], None);
+        let posed_a = mul(&translate([0.3, 1.0, 0.0]), &turn_z(90.0));
+        let mut target = skinned(&["root", "a", "leaf"], &[translate([0.0, 0.0, 0.0]), posed_a, translate([0.3, 1.7, 0.0])], None);
+        let (src, tgt) = (Skel::read(&source, 0, "source").unwrap(), Skel::read(&target, 0, "target").unwrap());
+        let f = fit(&src, &tgt, None).unwrap();
+        assert_eq!(f.character_only, vec!["leaf".to_string()]);
+        assert!(max_diff(&f.delta[2], &f.delta[1]) < 1e-12, "the leaf moves as its parent a");
+        assert_eq!(f.kept_of_source, vec![0, 1], "no source joint folds onto the leaf");
+        target.doc["nodes"][0]["name"] = json!("other_root");
+        let orphan = Skel::read(&target, 0, "target").unwrap();
+        assert!(fit(&src, &orphan, None).is_err(), "a character with no joint of the source above a joint is refused");
+    }
+
+    #[test]
+    fn a_standing_collider_measures_the_side_of_the_chain_roots() {
+        let heights = [0.85f32, 0.79, 0.73, 0.67, 0.61, 0.55];
+        let mut p: Vec<[f32; 3]> = heights.iter().map(|&y| [0.0, y, 0.1]).collect();
+        p.extend(heights.iter().map(|&y| [0.05, y, 0.0]));
+        let j = vec![[0u16, 0, 0, 0]; p.len()];
+        let w = vec![[1.0f32, 0.0, 0.0, 0.0]; p.len()];
+        let body = skinned(&["thigh", "calf"], &[translate([0.0, 1.0, 0.0]), translate([0.0, 0.4, 0.0])], Some((&p, &j, &w)));
+        let skel = Skel::read(&body, 0, "body").unwrap();
+        let spec = json!({"name": "C", "from": "thigh", "to": "calf"});
+        let front = read_capsule(&body, 0, &skel, &spec, &[], &[[0.0, 1.1, 0.2]]).unwrap().0;
+        assert!((front.radius - 0.1).abs() < 1e-6, "roots in front: the front surface, got {}", front.radius);
+        let side = read_capsule(&body, 0, &skel, &spec, &[], &[[0.2, 1.1, 0.0]]).unwrap().0;
+        assert!((side.radius - 0.05).abs() < 1e-6, "roots at the side: the side surface, got {}", side.radius);
+        assert!(read_capsule(&body, 0, &skel, &spec, &[], &[]).is_err(), "a standing segment with no chain root has no side");
+        assert!(read_capsule(&body, 0, &skel, &spec, &[], &[[0.0, 1.2, 0.0]]).is_err(), "roots on the axis give no side");
     }
 
     #[test]
