@@ -15,6 +15,16 @@ open, with its last measurement, rather than left out.
   JSON part of the glb, and compares file sizes; `verify` reads every file and fails on a changed byte (watched: one
   flipped bit that kept the size passed `show` and failed `verify`). The folder is `--sources`, then
   `GAZEFORGE_SOURCES`, then `data/sources`. This is the first step of the sculpt mode; the repository holds no source.
+- **Sculpt layers (`gazeforge sculpt from-head`, `gazeforge sculpt apply`).** A sculpt layer
+  (`NAME.gfsculpt.json` with a blob beside it, `gazeforge.sculpt/1`) holds one offset in millimetres per vertex of a
+  head source, for each of its primitives (skin, teeth, eyeballs, lashes), and names the source and the sha256 of its
+  head. `from-head` makes a layer from a head that has the source's vertex order; `apply` writes the source's head
+  glb with the moved vertices. A normal is the authored one turned by the turn of the surface at its vertex, so a zero
+  layer gives the source back bit for bit and authored detail stays. Measured on one head of 34,659 vertices in nine
+  primitives: a layer made from a reshaped head and applied again gave every position back exactly. The brush maths
+  for the studio mode is in `gf_geom::sculpt` (grab, inflate, smooth; a brush reaches along the surface, so it does
+  not move a lid or a lip that is only near in space; the mirror reflects the brush position, because a measured face
+  had no partner inside 0.5 mm for 43 % of its vertices; undo returns every offset bit for bit); no studio mode yet.
 - **Photo fit: a level front, per-region landmark error, and two opt-in fit modes.** `photo.views` (and
   `character.from_photos`, `level`) rotates a front photo whose eye line tilts until it is level, and every later stage
   reads the levelled image (measured: eye-line tilts of -1.0 and -1.3 deg left 0.11 and 0.05 deg). A profile's pitch is

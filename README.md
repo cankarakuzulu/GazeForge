@@ -1907,6 +1907,15 @@ gazeforge sources show --name NAME      # the manifest and the state of every fi
 gazeforge sources verify --name NAME    # reads every file; fails when a sha256 differs from the manifest
 ```
 
+A sculpt layer (`NAME.gfsculpt.json` and `NAME.gfsculpt.bin`, `gazeforge.sculpt/1`) holds one offset in millimetres
+per vertex of a source's head, for each of its primitives, and names the source and the sha256 of its head; it is
+refused on any other head.
+
+```
+gazeforge sculpt from-head --source NAME --head RESHAPED.glb --out NAME.gfsculpt.json   # a head with the source's vertex order becomes a layer
+gazeforge sculpt apply --source NAME --sculpt NAME.gfsculpt.json --out HEAD.glb         # the source's head with the layer's offsets and turned normals
+```
+
 `sources.list` and `sources.show` are the same reads through the registry (`show` takes `verify: true`). `show`
 without verify compares sizes only, so it does not see a changed byte that keeps the size. This repository holds the
 reader and no source: you bring a head you have the right to use.

@@ -21,6 +21,7 @@ pub mod hair_shading;
 pub mod mesh;
 pub mod pose;
 pub mod rig;
+pub mod sculpt;
 pub mod strands;
 pub mod topology;
 pub mod vrm;
