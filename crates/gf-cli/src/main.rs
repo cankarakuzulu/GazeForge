@@ -69,7 +69,7 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
   sources verify --name NAME [--sources DIR]
               (head sources kept on this machine: finished rigged heads with their maps, the start shape for sculpting;
               the folder is --sources, then GAZEFORGE_SOURCES, then data/sources; verify reads every file and fails on a changed byte)
-  sculpt from-head --source NAME [--sources DIR] --head RESHAPED.glb --out NAME.gfsculpt.json [--skin 0]
+  sculpt from-head --source NAME [--sources DIR] --head RESHAPED.glb --out NAME.gfsculpt.json [--skin 0] [--cards KEY=CARDS.glb]
   sculpt apply --source NAME [--sources DIR] --sculpt NAME.gfsculpt.json --out HEAD.glb
               (a sculpt layer is one offset in mm per vertex of a head source, for each of its primitives; from-head makes it from
               a head with the source's vertex order, apply writes the source's head glb with the moved vertices and their normals)

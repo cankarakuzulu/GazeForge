@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use gf_api::tasks::sculpt::{Shaper, apply_layer, open_source};
+use gf_api::tasks::sculpt::{Shaper, Source, apply_cards, apply_layer, cards_path, open_cards, open_source};
 use gf_core::hash::sha256_hex;
 use gf_geom::follow::{Follow, Follower};
 use gf_geom::sculpt::{Dab, Region, Step, Stroke};
@@ -20,6 +20,8 @@ const SPACING: f64 = 0.25;
 const INFLATE_STEP: f32 = 0.04;
 const SKIN_COLOUR: [f32; 3] = [0.74, 0.60, 0.52];
 const PART_COLOUR: [f32; 3] = [0.70, 0.70, 0.72];
+const CARD_COLOUR: [u8; 3] = [38, 28, 22];
+const CARD_CUT: f32 = 0.25;
 const LID_MM: f32 = 4.0;
 const LID_EDGE_MM: f32 = 3.0;
 const EYE_ZONE_MM: f32 = 40.0;
@@ -57,6 +59,7 @@ pub struct Part {
     pub id: String,
     pub role: String,
     pub hidden: bool,
+    pub cards: Option<String>,
     follower: Option<Follower>,
     shaper: Shaper,
     indices: Vec<u32>,
@@ -93,7 +96,7 @@ fn stroke_of(list: &mut Vec<(usize, Stroke)>, part: usize) -> &mut Stroke {
 pub struct Open {
     pub name: String,
     pub head_sha256: String,
-    head: Vec<u8>,
+    source: Source,
     pub skin: usize,
     pub parts: Vec<Part>,
     pub eyes: Vec<Eye>,
@@ -106,7 +109,12 @@ pub struct Open {
 
 impl Open {
     pub fn layer(&self) -> SculptLayer {
-        SculptLayer { skin: self.parts[self.skin].primitive, parts: self.parts.iter().zip(&self.offsets).map(|(p, o)| (p.primitive, o.clone())).collect() }
+        let all = || self.parts.iter().zip(&self.offsets);
+        SculptLayer {
+            skin: self.parts[self.skin].primitive,
+            parts: all().filter(|(p, _)| p.cards.is_none()).map(|(p, o)| (p.primitive, o.clone())).collect(),
+            cards: all().filter_map(|(p, o)| p.cards.clone().map(|key| (key, o.clone()))).collect(),
+        }
     }
 
     pub fn digest(&self) -> String {
@@ -221,6 +229,17 @@ fn read_map(path: &Path, alpha_cut: bool) -> Result<ExtraMaterial, String> {
     Ok(ExtraMaterial { width, height, rgba: Arc::new(rgba), roughness: 0.6, cut: if alpha_cut { 0.5 } else { 0.0 }, repeat: false })
 }
 
+fn read_cover(path: &Path) -> Result<ExtraMaterial, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (w, h, rgba) = gf_io::png::decode_rgba(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (width, height, mut rgba) = shrink(w, h, rgba);
+    for px in rgba.chunks_exact_mut(4) {
+        let cover = px[0];
+        px.copy_from_slice(&[CARD_COLOUR[0], CARD_COLOUR[1], CARD_COLOUR[2], cover]);
+    }
+    Ok(ExtraMaterial { width, height, rgba: Arc::new(rgba), roughness: 0.6, cut: CARD_CUT, repeat: false })
+}
+
 fn step_between(before: &[[f32; 3]], after: &[[f32; 3]]) -> Step {
     let mut stroke = Stroke::default();
     for (i, (b, a)) in before.iter().zip(after).enumerate() {
@@ -307,7 +326,7 @@ impl World {
                 wanted.push((primitive, source.folder.join(&source.manifest.maps[map].file), view.is_some_and(|v| v.alpha_cut)));
             }
             let role = view.map_or_else(|| if primitive == skin { gf_io::source_store::SKIN_ROLE.to_string() } else { String::new() }, |v| v.role.clone());
-            parts.push(Part { primitive, id: format!("sculpt-{primitive}"), role, hidden: view.is_some_and(|v| v.hidden), follower: None, shaper, indices, corner_uvs, material: None });
+            parts.push(Part { primitive, id: format!("sculpt-{primitive}"), role, hidden: view.is_some_and(|v| v.hidden), cards: None, follower: None, shaper, indices, corner_uvs, material: None });
         }
         for primitive in 0..count {
             let Some(kind) = source.manifest.part(primitive).and_then(|v| v.follow.as_deref()).and_then(Follow::parse) else { continue };
@@ -330,21 +349,36 @@ impl World {
             let mine: Vec<[f32; 3]> = roots.iter().filter(|p| gap(eye.centre, p) <= EYE_ZONE_MM / 1000.0 && centres.iter().enumerate().all(|(j, c)| j == i || gap(*c, p) >= gap(eye.centre, p))).copied().collect();
             eye.zone = surface.zone(eye.centre, eye.radius + LID_MM / 1000.0, &mine, LID_EDGE_MM / 1000.0);
         }
+        let mut covers = Vec::new();
+        for c in open_cards(&source, &parts[skin].shaper.surface)? {
+            let indices: Vec<u32> = c.mesh.triangles.iter().flatten().copied().collect();
+            let corner_uvs = c.mesh.uvs.as_ref().map_or_else(Vec::new, |uv| indices.iter().flat_map(|&v| uv[v as usize]).collect::<Vec<f32>>());
+            if let Some(path) = c.cover.filter(|_| !corner_uvs.is_empty()) {
+                covers.push((parts.len(), path));
+            }
+            parts.push(Part { primitive: 0, id: format!("sculpt-cards-{}", c.key), role: c.key.clone(), hidden: c.hidden, cards: Some(c.key), follower: Some(c.follower), shaper: c.shaper, indices, corner_uvs, material: None });
+        }
+        let total = parts.len();
         self.sculpt_close();
         let offsets: Vec<Vec<[f32; 3]>> = parts.iter().map(|p| vec![[0.0; 3]; p.shaper.surface.rest.len()]).collect();
         let now = parts[skin].shaper.surface.rest.clone();
         let (tx, rx) = channel::<MapResult>();
-        let maps_waiting = wanted.len();
+        let maps_waiting = wanted.len() + covers.len();
         let wake = self.jobs_wake();
         std::thread::spawn(move || {
-            for (primitive, path, cut) in wanted {
-                if tx.send((primitive, read_map(&path, cut))).is_err() {
+            let maps = wanted.into_iter().map(|(part, path, cut)| (part, path, Some(cut)));
+            for (part, path, cut) in maps.chain(covers.into_iter().map(|(part, path)| (part, path, None))) {
+                let read = match cut {
+                    Some(cut) => read_map(&path, cut),
+                    None => read_cover(&path),
+                };
+                if tx.send((part, read)).is_err() {
                     break;
                 }
                 wake();
             }
         });
-        self.sculpt.open = Some(Open { name: name.to_string(), head_sha256: source.manifest.head.sha256.clone(), head: source.head, skin, parts, eyes, offsets, now, maps: Some(rx), maps_waiting, map_problems: Vec::new() });
+        self.sculpt.open = Some(Open { name: name.to_string(), head_sha256: source.manifest.head.sha256.clone(), source, skin, parts, eyes, offsets, now, maps: Some(rx), maps_waiting, map_problems: Vec::new() });
         self.sculpt.source_name = name.to_string();
         self.journal_flush();
         let hidden: Vec<String> = self.sculpt.open.as_ref().map_or_else(Vec::new, |o| o.parts.iter().filter(|p| p.hidden).map(|p| p.id.clone()).collect());
@@ -353,7 +387,7 @@ impl World {
             self.hidden_extras.insert(name);
         }
         self.journal.rebase_panels();
-        for part in 0..count {
+        for part in 0..total {
             self.sculpt_show(part);
         }
         if self.session.is_none() {
@@ -410,7 +444,7 @@ impl World {
                 open.maps_waiting = open.maps_waiting.saturating_sub(1);
                 match result {
                     Ok(material) => {
-                        if let Some(p) = open.parts.iter_mut().find(|p| p.primitive == primitive) {
+                        if let Some(p) = open.parts.get_mut(primitive) {
                             p.material = Some(material.clone());
                             arrived.push((p.id.clone(), material));
                         }
@@ -748,15 +782,33 @@ impl World {
         if header.source != open.name || header.head_sha256 != open.head_sha256 {
             return Err(format!("{path} was made on source {:?} with head sha256 {}; the open source {:?} has {}", header.source, header.head_sha256, open.name, open.head_sha256));
         }
-        if let Some((primitive, _)) = layer.parts.iter().find(|p| !open.parts.iter().any(|q| q.primitive == p.0)) {
+        if let Some((primitive, _)) = layer.parts.iter().find(|p| !open.parts.iter().any(|q| q.cards.is_none() && q.primitive == p.0)) {
             return Err(format!("{path}: the open source has no primitive {primitive}"));
         }
         let mut offsets = Vec::with_capacity(open.parts.len());
         for (p, current) in open.parts.iter().zip(&open.offsets) {
+            if p.cards.is_some() {
+                offsets.push(Vec::new());
+                continue;
+            }
             match layer.part(p.primitive) {
                 Some(o) if o.len() == current.len() => offsets.push(o.clone()),
                 Some(o) => return Err(format!("{path}: {} vertices for primitive {}, the source has {}", o.len(), p.primitive, current.len())),
                 None => offsets.push(vec![[0.0; 3]; current.len()]),
+            }
+        }
+        if let Some((key, _)) = layer.cards.iter().find(|c| !open.parts.iter().any(|q| q.cards.as_deref() == Some(c.0.as_str()))) {
+            return Err(format!("{path}: the open source has no cards {key:?}"));
+        }
+        let surface = &open.parts[open.skin].shaper.surface;
+        for (i, p) in open.parts.iter().enumerate() {
+            if let (Some(key), Some(f)) = (&p.cards, &p.follower) {
+                let carried = match layer.card(key) {
+                    Some(own) if own.len() == f.vertices() => own.clone(),
+                    Some(own) => return Err(format!("{path}: {} vertices for the cards {key:?}, the source has {}", own.len(), f.vertices())),
+                    None => f.offsets(surface, &offsets[open.skin]),
+                };
+                offsets[i] = carried;
             }
         }
         Ok(self.sculpt_replace(offsets, tr("sculpt.undo.load")))
@@ -770,9 +822,16 @@ impl World {
 
     pub fn sculpt_export(&self, path: &str) -> Result<Value, String> {
         let open = self.sculpt.open.as_ref().ok_or_else(|| tr("sculpt.no_source").to_string())?;
-        let bytes = apply_layer(&open.head, &open.layer())?;
+        let layer = open.layer();
+        let bytes = apply_layer(&open.source.head, &layer)?;
         std::fs::write(path, &bytes).map_err(|e| format!("{path}: {e}"))?;
-        Ok(json!({"exported": path, "sha256": sha256_hex(&bytes), "bytes": bytes.len()}))
+        let mut cards = Vec::new();
+        for (key, glb, _) in apply_cards(&open.source, &layer)? {
+            let beside = cards_path(Path::new(path), &key);
+            std::fs::write(&beside, &glb).map_err(|e| format!("{}: {e}", beside.display()))?;
+            cards.push(json!({"cards": key, "exported": beside.to_string_lossy(), "sha256": sha256_hex(&glb)}));
+        }
+        Ok(json!({"exported": path, "sha256": sha256_hex(&bytes), "bytes": bytes.len(), "cards": cards}))
     }
 
     pub fn sculpt_summary(&self) -> Value {
@@ -784,7 +843,7 @@ impl World {
             .iter()
             .zip(&open.offsets)
             .map(|(p, o)| {
-                json!({"primitive": p.primitive, "role": p.role, "vertices": o.len(), "moved_vertices": o.iter().filter(|x| **x != [0.0; 3]).count(),
+                json!({"primitive": p.primitive, "role": p.role, "cards": p.cards, "vertices": o.len(), "moved_vertices": o.iter().filter(|x| **x != [0.0; 3]).count(),
                        "largest_offset_mm": o.iter().map(length).fold(0.0, f64::max), "textured": p.material.is_some(), "hidden": p.hidden,
                        "follows": p.follower.as_ref().map(|f| json!({"pieces": f.pieces, "farthest_mm": f.farthest_m * 1000.0})),
                        "shown": self.extras.iter().any(|e| e.id == p.id && e.visible)})

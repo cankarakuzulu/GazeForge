@@ -1906,6 +1906,11 @@ for its base colour), `hidden` (it starts hidden), `alpha_cut` (the map's alpha 
 the nearest point of the skin (eye shells, lid edge meshes), `"pieces"` moves each connected piece as one rigid piece
 with the skin under its nearest vertex (lash cards). `eyeball: true` marks an eyeball: no brush moves it, the eye tool
 moves it whole.
+An optional `card_parts` list names the card files that belong to the head's surface (brow cards): `cards` (a key of
+`cards` whose file is a glb in the head's frame; its first primitive is used), `follow` (`"surface"` or `"pieces"`, as
+above), `cover` (a key of `cards` or `maps`: an image whose red channel is the coverage of the cards, laid out on
+their UVs) and `hidden`. The sculpt mode draws such cards, moves them with a stroke and writes them beside the
+sculpted head. A reader older than this field refuses a manifest that has it.
 The folder of sources is `--sources`, then the `GAZEFORGE_SOURCES` environment variable, then `data/sources`.
 
 ```
@@ -1916,12 +1921,19 @@ gazeforge sources verify --name NAME    # reads every file; fails when a sha256 
 
 A sculpt layer (`NAME.gfsculpt.json` and `NAME.gfsculpt.bin`, `gazeforge.sculpt/1`) holds one offset in millimetres
 per vertex of a source's head, for each of its primitives, and names the source and the sha256 of its head; it is
-refused on any other head.
+refused on any other head. A layer can also hold the offsets of the source's card parts (`cards` in the file, one
+entry per key). With them the cards go exactly where the layer puts them; without them they follow the skin's offsets
+by their binding. A layer without cards has the same bytes as before.
 
 ```
 gazeforge sculpt from-head --source NAME --head RESHAPED.glb --out NAME.gfsculpt.json   # a head with the source's vertex order becomes a layer
+        [--cards KEY=CARDS.glb]         # also keep where these cards are (the source's card part KEY, same vertex order); ';' between several
 gazeforge sculpt apply --source NAME --sculpt NAME.gfsculpt.json --out HEAD.glb         # the source's head with the layer's offsets and turned normals
 ```
+
+`apply` also writes each card part beside the head as `HEAD.KEY.glb` (the source's card file with moved positions and
+turned normals; the unchanged bytes when nothing moved) and reports whether the positions came from the layer's own
+offsets or from the skin's.
 
 The native studio sculpts on a source: `gazeforge-studio --source NAME [--sources DIR] [--sculpt NAME.gfsculpt.json]`,
 or the Sculpt panel. It draws the source's head with its base colour maps (no character has to be loaded). With
@@ -1942,7 +1954,15 @@ moves a touched skin vertex back out when it went more than 0.05 mm deeper into 
 Measured on the same head: an eye move of 5 mm moved both eyeballs, 1,061 lid vertices per eye, the eye shells and
 the lid edge meshes by 5.002 mm and the lash cards by 5.002 to 5.016 mm; a lid pulled 5.4 mm down over the eye went
 0.043 mm into the eyeball at most; an eye tool step took 13.9 ms at most.
-Limits of this version: the brow cards of a source (its `cards` files) do not follow a stroke yet; no tool moves the
+The card parts of a source (brow cards) are drawn on the head, dark, cut by their cover image, and follow a stroke in
+the same undo step. Save keeps their offsets in the layer; Write head writes them beside the head as `HEAD.KEY.glb`
+(the same bytes as `gazeforge sculpt apply`, compared by sha256). Measured on the same head with 5,449 brow card
+vertices: a brow pulled up 4.8 mm moved the cards by 4.5 mm at most, and their distance to the skin (median 1.0 mm)
+changed by 0.17 mm at most; a layer made with `--cards` from cards that another tool had placed gave those cards back
+within 0.001 mm.
+Limits of this version: a brow card follows the skin under each of its vertices, so a stroke that stretches the skin
+makes the band of hairs taller; the studio draws the cards in one colour with a hard cut, not as hair, and draws the
+source's own face map, so a brow painted for a reshaped head is not shown; no tool moves the
 teeth; a lash card turns with the skin triangle under its root, so a steep stroke can swing it; the guard acts only on
 vertices that a stroke touches; the layer is a file of its own and is not part of a studio project; scripted steps
 (`{"op": "sculpt", "do": "open" | "brush" | "stroke" | "pick" | "load" | "save" | "export" | "clear" | "close"}`)

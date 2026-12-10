@@ -42,8 +42,19 @@ open, with its last measurement, rather than left out.
   touched skin vertex back out when it went deeper into an eyeball than at rest. Measured on one head: an eye move of
   5 mm moved the eyeballs, the lid zone, the eye shells and the lid edge meshes by 5.002 mm and the lash cards by 5.002
   to 5.016 mm; a rigid test move of the skin carried every follower vertex within 0.002 mm; a lid pulled 5.4 mm over
-  the eye entered the eyeball by 0.043 mm at most. Limits: the brow cards of a source do not follow yet, no tool moves
-  the teeth, and a lash card turns with the skin triangle under its root.
+  the eye entered the eyeball by 0.043 mm at most. Limits: no tool moves the teeth, and a lash card turns with the
+  skin triangle under its root.
+- **Sculpt mode: the brow cards of a source follow.** The manifest of a source takes an optional `card_parts` list
+  (a key of `cards`, `follow`, a `cover` image whose red channel is the coverage, `hidden`); a reader older than this
+  change refuses a manifest that has it. The studio draws those cards on the head and moves them with a stroke in the
+  same undo step. A sculpt layer can hold the cards' own offsets (`cards` in the file; a layer without them keeps its
+  bytes): with them the cards go exactly where the layer puts them, without them they follow the skin's offsets.
+  `gazeforge sculpt from-head --cards KEY=CARDS.glb` records them, `gazeforge sculpt apply` and the studio's Write
+  head write each card part beside the head as `HEAD.KEY.glb` (same bytes from both, compared by sha256). Measured on
+  one head with 5,449 brow card vertices: a brow pulled up 4.8 mm moved the cards 4.5 mm at most and changed their
+  distance to the skin by 0.17 mm at most; cards placed by another tool came back from their layer within 0.001 mm.
+  Limits: a stroke that stretches the skin makes the band of hairs taller, and the studio draws the cards in one
+  colour with a hard cut.
 - **Fixed: the studio stopped at the first frame when a mesh without a material was drawn and no character was
   loaded.** The default material was made only with a character's head. Found by the first window run of the sculpt
   mode; an offscreen script reproduces the old stop and passes now.

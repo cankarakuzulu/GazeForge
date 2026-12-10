@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use gf_core::hash::sha256_hex;
+use gf_geom::follow::{Follow, Follower};
 use gf_geom::sculpt::Surface;
 use gf_io::sculpt_file::{self, SculptLayer, Skin};
 use gf_io::source_store;
@@ -103,6 +104,91 @@ pub fn apply_layer(head: &[u8], layer: &SculptLayer) -> Result<Vec<u8>, String> 
     Ok(bytes)
 }
 
+pub struct Cards {
+    pub key: String,
+    pub hidden: bool,
+    pub cover: Option<PathBuf>,
+    pub mesh: Skin,
+    pub shaper: Shaper,
+    pub follower: Follower,
+}
+
+fn read_cards(source: &Source, key: &str) -> Result<(Vec<u8>, Skin, Follow), String> {
+    let part = source.manifest.card_parts.iter().find(|c| c.cards == key).ok_or_else(|| format!("source {} has no card part {key:?}; its card parts are {:?}", source.name, source.manifest.card_parts.iter().map(|c| &c.cards).collect::<Vec<_>>()))?;
+    let entry = source.manifest.cards.get(key).ok_or_else(|| format!("source {}: card_parts names {key:?}, which is not in cards", source.name))?;
+    let path = source.folder.join(&entry.file);
+    let glb = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if sha256_hex(&glb) != entry.sha256 {
+        return Err(format!("{}: its sha256 differs from the manifest of source {}", path.display(), source.name));
+    }
+    let mesh = sculpt_file::read_skin(&glb, 0).map_err(|e| format!("{}: {e}", path.display()))?;
+    let kind = Follow::parse(&part.follow).ok_or_else(|| format!("card_parts: {key:?} has follow {:?}", part.follow))?;
+    Ok((glb, mesh, kind))
+}
+
+pub fn open_cards(source: &Source, skin: &Surface) -> Result<Vec<Cards>, String> {
+    source
+        .manifest
+        .card_parts
+        .iter()
+        .map(|c| {
+            let (_, mesh, kind) = read_cards(source, &c.cards)?;
+            let shaper = Shaper::new(&mesh)?;
+            let follower = Follower::bind(skin, &mesh.positions, &mesh.triangles, kind)?;
+            let cover = c.cover.as_ref().and_then(|k| source.manifest.cover(k)).map(|f| source.folder.join(&f.file));
+            Ok(Cards { key: c.cards.clone(), hidden: c.hidden, cover, mesh, shaper, follower })
+        })
+        .collect()
+}
+
+pub fn cards_path(head_out: &Path, key: &str) -> PathBuf {
+    head_out.with_extension(format!("{key}.glb"))
+}
+
+pub fn apply_cards(source: &Source, layer: &SculptLayer) -> Result<Vec<(String, Vec<u8>, Vec<[f32; 3]>)>, String> {
+    if let Some((key, _)) = layer.cards.iter().find(|c| !source.manifest.card_parts.iter().any(|p| p.cards == c.0)) {
+        return Err(format!("the layer has offsets for the cards {key:?}, which source {} does not list in card_parts", source.name));
+    }
+    let mut surface = None;
+    let mut out = Vec::new();
+    for part in &source.manifest.card_parts {
+        let (glb, mesh, kind) = read_cards(source, &part.cards)?;
+        let moved = match layer.card(&part.cards) {
+            Some(own) if own.len() == mesh.positions.len() => own.clone(),
+            Some(own) => return Err(format!("the layer has {} vertices for the cards {:?}, the source's file has {}", own.len(), part.cards, mesh.positions.len())),
+            None => {
+                let offsets = layer.part(layer.skin).ok_or_else(|| format!("the layer has no offsets for its skin, primitive {}", layer.skin))?;
+                if surface.is_none() {
+                    let skin = sculpt_file::read_skin(&source.head, layer.skin)?;
+                    if skin.positions.len() != offsets.len() {
+                        return Err(format!("the layer has {} vertices for primitive {}, the head has {}", offsets.len(), layer.skin, skin.positions.len()));
+                    }
+                    surface = Some(Surface::new(skin.positions, skin.triangles)?);
+                }
+                let skin = surface.as_ref().unwrap();
+                Follower::bind(skin, &mesh.positions, &mesh.triangles, kind)?.offsets(skin, offsets)
+            }
+        };
+        if moved.iter().all(|o| *o == [0.0; 3]) {
+            out.push((part.cards.clone(), glb, moved));
+            continue;
+        }
+        let shaper = Shaper::new(&mesh)?;
+        let positions = shaper.surface.positions(&moved);
+        let normals = mesh.normals.is_some().then(|| shaper.normals(&moved));
+        let bytes = sculpt_file::write_skin(&glb, 0, &positions, normals.as_deref())?;
+        out.push((part.cards.clone(), bytes, moved));
+    }
+    Ok(out)
+}
+
+fn cards_report(layer: &SculptLayer) -> Vec<Value> {
+    layer.cards.iter().map(|(key, offsets)| {
+        let (moved, largest) = summary(offsets);
+        json!({"cards": key, "vertices": offsets.len(), "moved_vertices": moved, "largest_offset_mm": round(largest)})
+    }).collect()
+}
+
 fn parts_report(layer: &SculptLayer) -> Vec<Value> {
     layer.parts.iter().map(|(primitive, offsets)| {
         let (moved, largest) = summary(offsets);
@@ -122,8 +208,16 @@ pub fn apply(opts: &Options) -> Result<Value, String> {
     }
     let bytes = apply_layer(&source.head, &layer).map_err(|e| format!("{layer_path}: {e}"))?;
     std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
+    let mut cards = Vec::new();
+    for (key, glb, moved) in apply_cards(&source, &layer).map_err(|e| format!("{layer_path}: {e}"))? {
+        let path = cards_path(Path::new(out), &key);
+        std::fs::write(&path, &glb).map_err(|e| format!("{}: {e}", path.display()))?;
+        let (count, largest) = summary(&moved);
+        cards.push(json!({"cards": key, "out": path.to_string_lossy(), "out_sha256": sha256_hex(&glb), "vertices": moved.len(), "moved_vertices": count, "largest_offset_mm": round(largest),
+                          "from": if layer.card(&key).is_some() { "the layer's own offsets" } else { "the skin's offsets" }}));
+    }
     Ok(json!({"ok": true, "command": "sculpt apply", "source": name, "sculpt": layer_path, "out": out, "out_sha256": sha256_hex(&bytes),
-              "skin": layer.skin, "parts": parts_report(&layer)}))
+              "skin": layer.skin, "parts": parts_report(&layer), "cards": cards}))
 }
 
 pub fn layer_from_head(source_head: &[u8], reshaped: &[u8], skin: usize) -> Result<SculptLayer, String> {
@@ -144,25 +238,34 @@ pub fn layer_from_head(source_head: &[u8], reshaped: &[u8], skin: usize) -> Resu
     if skin >= count {
         return Err(format!("--skin {skin}: the head has {count} primitives"));
     }
-    Ok(SculptLayer { skin, parts })
+    Ok(SculptLayer { skin, parts, cards: Vec::new() })
 }
 
 pub fn from_head(opts: &Options) -> Result<Value, String> {
-    only(opts, "sculpt from-head", &[&["source", "sources", "head", "out", "skin"]])?;
+    only(opts, "sculpt from-head", &[&["source", "sources", "head", "out", "skin", "cards"]])?;
     let name = need(opts, "source")?;
     let head_path = need(opts, "head")?;
     let out = need(opts, "out")?;
     let skin = count(opts, "skin", 0)?;
     let source = open_source(name, opts.get("sources").map(Path::new))?;
     let reshaped = std::fs::read(head_path).map_err(|e| format!("{head_path}: {e}"))?;
-    let layer = layer_from_head(&source.head, &reshaped, skin).map_err(|e| format!("{head_path}: {e}"))?;
+    let mut layer = layer_from_head(&source.head, &reshaped, skin).map_err(|e| format!("{head_path}: {e}"))?;
+    for item in opts.get("cards").map_or("", String::as_str).split(';').filter(|s| !s.is_empty()) {
+        let (key, path) = item.split_once('=').ok_or_else(|| format!("--cards takes KEY=FILE.glb, with ';' between several; got {item:?}"))?;
+        let (_, rest, _) = read_cards(&source, key)?;
+        let now = sculpt_file::read_skin(&std::fs::read(path).map_err(|e| format!("{path}: {e}"))?, 0).map_err(|e| format!("{path}: {e}"))?;
+        if now.positions.len() != rest.positions.len() || now.triangles != rest.triangles {
+            return Err(format!("{path}: {} vertices and {} triangles, the source's cards {key:?} have {} and {}, or the triangles differ", now.positions.len(), now.triangles.len(), rest.positions.len(), rest.triangles.len()));
+        }
+        layer.cards.push((key.to_string(), now.positions.iter().zip(&rest.positions).map(|(p, r)| [0, 1, 2].map(|k| (p[k] - r[k]) * 1000.0)).collect()));
+    }
     let rest = sculpt_file::read_skin(&source.head, skin)?;
     let surface = Surface::new(rest.positions, rest.triangles)?;
     let offsets = layer.part(skin).unwrap();
     let split = (0..surface.welded() as u32).filter(|&id| surface.members(id).windows(2).any(|w| offsets[w[0] as usize] != offsets[w[1] as usize])).count();
     let header = sculpt_file::save_layer(Path::new(out), name, &source.manifest.head.sha256, &layer)?;
     Ok(json!({"ok": true, "command": "sculpt from-head", "source": name, "head": head_path, "out": out, "blob": header.blob,
-              "skin": skin, "parts": parts_report(&layer), "skin_seam_groups_with_unequal_offsets": split}))
+              "skin": skin, "parts": parts_report(&layer), "cards": cards_report(&layer), "skin_seam_groups_with_unequal_offsets": split}))
 }
 
 #[cfg(test)]
@@ -266,7 +369,7 @@ mod tests {
         let (root, positions, normals, _) = store("zero");
         let layer = root.join("zero.gfsculpt.json");
         let head_sha = source_store::load(&root, "tester").unwrap().head.sha256;
-        let zeros = |n: usize| SculptLayer { skin: 0, parts: vec![(0, vec![[0.0; 3]; n])] };
+        let zeros = |n: usize| SculptLayer { skin: 0, parts: vec![(0, vec![[0.0; 3]; n])], cards: Vec::new() };
         sculpt_file::save_layer(&layer, "tester", &head_sha, &zeros(81)).unwrap();
         let out = root.join("out.glb");
         let call = |layer: &Path| apply(&opts(&[("source", Path::new("tester")), ("sources", &root), ("sculpt", layer), ("out", &out)]));
@@ -281,7 +384,7 @@ mod tests {
         sculpt_file::save_layer(&short, "tester", &head_sha, &zeros(80)).unwrap();
         assert!(call(&short).unwrap_err().contains("80 vertices"));
         let beyond = root.join("beyond.gfsculpt.json");
-        sculpt_file::save_layer(&beyond, "tester", &head_sha, &SculptLayer { skin: 0, parts: vec![(0, vec![[0.0; 3]; 81]), (4, vec![[1.0; 3]; 2])] }).unwrap();
+        sculpt_file::save_layer(&beyond, "tester", &head_sha, &SculptLayer { skin: 0, parts: vec![(0, vec![[0.0; 3]; 81]), (4, vec![[1.0; 3]; 2])], cards: Vec::new() }).unwrap();
         assert!(call(&beyond).unwrap_err().contains("no primitive 4"));
         let head = root.join("tester").join("head.glb");
         let mut bytes = std::fs::read(&head).unwrap();
@@ -289,6 +392,63 @@ mod tests {
         bytes[last] ^= 1;
         std::fs::write(&head, &bytes).unwrap();
         assert!(call(&layer).unwrap_err().contains("sources verify"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_cards_of_a_source_follow_the_skin_and_are_written_beside_the_head() {
+        let (root, positions, _, _) = store("cards");
+        let folder = root.join("tester");
+        let lift = |p: [f32; 3], up: f32| [p[0], p[1], p[2] + up];
+        let card_positions = vec![lift(positions[40], 0.0004), lift(positions[41], 0.0004), lift(positions[49], 0.0004), lift(positions[0], 0.0004), lift(positions[1], 0.0004), lift(positions[9], 0.0004)];
+        let card_normals = vec![[0.0, 0.0, 1.0]; 6];
+        let cards = glb(&card_positions, &card_normals, &[[0, 1, 2], [3, 4, 5]]);
+        std::fs::write(folder.join("brows.glb"), &cards).unwrap();
+        let mut manifest: Value = serde_json::from_slice(&std::fs::read(folder.join(source_store::MANIFEST)).unwrap()).unwrap();
+        manifest["cards"] = json!({"brows": {"file": "brows.glb", "sha256": sha256_hex(&cards), "bytes": cards.len()}});
+        manifest["card_parts"] = json!([{"cards": "brows", "follow": "surface"}]);
+        std::fs::write(folder.join(source_store::MANIFEST), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let head_sha = source_store::load(&root, "tester").unwrap().head.sha256;
+        let mut offsets = vec![[0.0f32; 3]; 81];
+        for (v, o) in offsets.iter_mut().enumerate() {
+            if (2..=6).contains(&(v % SIDE)) && (2..=6).contains(&(v / SIDE)) {
+                *o = [0.5, -1.0, 2.0];
+            }
+        }
+        let layer = root.join("lift.gfsculpt.json");
+        sculpt_file::save_layer(&layer, "tester", &head_sha, &SculptLayer { skin: 0, parts: vec![(0, offsets)], cards: Vec::new() }).unwrap();
+        let out = root.join("lifted.glb");
+        let done = apply(&opts(&[("source", Path::new("tester")), ("sources", &root), ("sculpt", &layer), ("out", &out)])).unwrap();
+        assert_eq!((done["cards"][0]["cards"].as_str(), done["cards"][0]["moved_vertices"].as_u64()), (Some("brows"), Some(3)));
+        let beside = root.join("lifted.brows.glb");
+        assert_eq!(done["cards"][0]["out"].as_str().map(PathBuf::from), Some(beside.clone()));
+        let moved = sculpt_file::read_skin(&std::fs::read(&beside).unwrap(), 0).unwrap();
+        for v in 0..3 {
+            let want = [card_positions[v][0] + 0.0005, card_positions[v][1] - 0.001, card_positions[v][2] + 0.002];
+            assert!((0..3).all(|k| (moved.positions[v][k] - want[k]).abs() < 2e-6), "{:?} {want:?}", moved.positions[v]);
+        }
+        assert!(moved.positions[3..].iter().zip(&card_positions[3..]).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
+        let zero = root.join("zero.gfsculpt.json");
+        sculpt_file::save_layer(&zero, "tester", &head_sha, &SculptLayer { skin: 0, parts: vec![(0, vec![[0.0; 3]; 81])], cards: Vec::new() }).unwrap();
+        apply(&opts(&[("source", Path::new("tester")), ("sources", &root), ("sculpt", &zero), ("out", &out)])).unwrap();
+        assert_eq!(std::fs::read(&beside).unwrap(), cards);
+        let mut placed = card_positions.clone();
+        placed[4] = [placed[4][0], placed[4][1] + 0.003, placed[4][2]];
+        let placed_glb = root.join("placed.glb");
+        std::fs::write(&placed_glb, glb(&placed, &card_normals, &[[0, 1, 2], [3, 4, 5]])).unwrap();
+        let own = root.join("own.gfsculpt.json");
+        let listed = format!("brows={}", placed_glb.display());
+        let from = |cards: &str| from_head(&[("source", "tester".to_string()), ("sources", root.to_string_lossy().to_string()), ("head", out.to_string_lossy().to_string()), ("out", own.to_string_lossy().to_string()), ("cards", cards.to_string())].into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+        let made = from(&listed).unwrap();
+        assert_eq!((made["cards"][0]["cards"].as_str(), made["cards"][0]["moved_vertices"].as_u64()), (Some("brows"), Some(1)));
+        assert!(from("brows").unwrap_err().contains("KEY=FILE"));
+        assert!(from(&listed.replace("brows", "beard")).unwrap_err().contains("no card part"));
+        from(&listed).unwrap();
+        let done = apply(&opts(&[("source", Path::new("tester")), ("sources", &root), ("sculpt", &own), ("out", &out)])).unwrap();
+        assert_eq!(done["cards"][0]["from"], "the layer's own offsets");
+        let back = sculpt_file::read_skin(&std::fs::read(&beside).unwrap(), 0).unwrap();
+        let worst = back.positions.iter().zip(&placed).flat_map(|(a, b)| (0..3).map(move |k| (a[k] - b[k]).abs())).fold(0.0f32, f32::max);
+        assert!(worst < 5e-7, "the cards of the layer are {worst} m from the file they came from");
         let _ = std::fs::remove_dir_all(&root);
     }
 

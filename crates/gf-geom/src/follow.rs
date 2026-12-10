@@ -344,6 +344,17 @@ impl Follower {
         Ok(Follower { anchors, start, ties, reach_start, reach, rest_normals, pieces: count, farthest_m })
     }
 
+    pub fn vertices(&self) -> usize {
+        self.anchors.len()
+    }
+
+    pub fn offsets(&self, skin: &Surface, skin_offsets_mm: &[[f32; 3]]) -> Vec<[f32; 3]> {
+        let all: Vec<u32> = (0..self.vertices() as u32).collect();
+        let home = self.places(skin, &vec![[0.0; 3]; skin.rest.len()], &all);
+        let now = self.places(skin, skin_offsets_mm, &all);
+        home.iter().zip(&now).map(|(a, b)| [0, 1, 2].map(|k| ((b[k] - a[k]) * MM) as f32)).collect()
+    }
+
     pub fn roots(&self, skin: &Surface) -> Vec<[f32; 3]> {
         let mut seen: HashMap<[u32; 3], ()> = HashMap::new();
         let mut out = Vec::new();
@@ -516,6 +527,9 @@ mod tests {
         }
         let lifted = s.positions(&offsets);
         let [a, b, c] = [centre, at(10, 1, 0), at(10, 0, 1)].map(|v| wide(lifted[v]));
+        let whole = f.offsets(&s, &offsets);
+        assert!(whole.iter().zip(&mine).all(|(a, b)| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-4)), "{whole:?} {mine:?}");
+        assert!(f.offsets(&s, &vec![[0.0; 3]; s.rest.len()]).iter().all(|o| o.map(f32::to_bits) == [0.0f32; 3].map(f32::to_bits)));
         let inside = add(wide(rest[3]), mul(wide(mine[3]), 1.0 / MM));
         let (on, _) = closest(inside, a, b, c);
         assert!(sub(inside, on).iter().all(|x| x.abs() < 2e-7), "{inside:?} {on:?}");

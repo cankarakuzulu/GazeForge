@@ -33,6 +33,19 @@ pub struct SourceManifest {
     pub cards: BTreeMap<String, SourceFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<SourcePart>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub card_parts: Vec<CardPart>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardPart {
+    pub cards: String,
+    pub follow: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 pub const SKIN_ROLE: &str = "skin";
@@ -160,7 +173,26 @@ impl SourceManifest {
                 return Err(format!("parts: primitive {} names the map {map:?}, which is not in maps", p.primitive));
             }
         }
+        for (i, c) in self.card_parts.iter().enumerate() {
+            let Some(file) = self.cards.get(&c.cards) else { return Err(format!("card_parts: {:?} is not in cards", c.cards)) };
+            if !file.file.to_ascii_lowercase().ends_with(".glb") {
+                return Err(format!("card_parts: cards.{} is {:?}, which is not a glb", c.cards, file.file));
+            }
+            if self.card_parts[..i].iter().any(|q| q.cards == c.cards) {
+                return Err(format!("card_parts: {:?} is listed twice", c.cards));
+            }
+            if gf_geom::follow::Follow::parse(&c.follow).is_none() {
+                return Err(format!("card_parts: {:?} has follow {:?}; it is one of {:?}", c.cards, c.follow, gf_geom::follow::Follow::NAMES));
+            }
+            if let Some(cover) = c.cover.as_ref().filter(|k| self.cover(k).is_none()) {
+                return Err(format!("card_parts: {:?} names the cover {cover:?}, which is not in cards or maps", c.cards));
+            }
+        }
         Ok(())
+    }
+
+    pub fn cover(&self, key: &str) -> Option<&SourceFile> {
+        self.cards.get(key).or_else(|| self.maps.get(key))
     }
 
     pub fn part(&self, primitive: usize) -> Option<&SourcePart> {
@@ -309,6 +341,7 @@ mod tests {
             maps: BTreeMap::from([("base_color".to_string(), entry(&folder, "base.png", b"not a real image"))]),
             cards: BTreeMap::new(),
             parts: Vec::new(),
+            card_parts: Vec::new(),
         };
         std::fs::write(folder.join(MANIFEST), serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
         manifest
@@ -403,6 +436,22 @@ mod tests {
         assert!(with(json!([{"primitive": 1, "role": "skin", "follow": "surface"}])).unwrap_err().contains("follows nothing"));
         assert!(with(json!([{"primitive": 1, "eyeball": true, "follow": "surface"}])).unwrap_err().contains("an eyeball is not the skin"));
         assert!(with(json!([{"primitive": 0, "eyeball": true}])).unwrap_err().contains("an eyeball is not the skin"));
+        let carded = |cards: Value, card_parts: Value| {
+            let mut m = good.clone();
+            m["cards"] = cards;
+            m["card_parts"] = card_parts;
+            write(&m);
+            load(&root, "tester")
+        };
+        let file = |name: &str| json!({"file": name, "sha256": "0".repeat(64), "bytes": 1});
+        let both = json!({"brows": file("brows.glb"), "atlas": file("atlas.png")});
+        let ok = carded(both.clone(), json!([{"cards": "brows", "follow": "surface", "cover": "atlas"}])).unwrap();
+        assert_eq!((ok.card_parts[0].cards.as_str(), ok.cover("atlas").unwrap().file.as_str(), ok.cover("base_color").is_some()), ("brows", "atlas.png", true));
+        assert!(carded(both.clone(), json!([{"cards": "beard", "follow": "surface"}])).unwrap_err().contains("not in cards"));
+        assert!(carded(both.clone(), json!([{"cards": "atlas", "follow": "surface"}])).unwrap_err().contains("not a glb"));
+        assert!(carded(both.clone(), json!([{"cards": "brows", "follow": "glue"}])).unwrap_err().contains("it is one of"));
+        assert!(carded(both.clone(), json!([{"cards": "brows", "follow": "surface", "cover": "absent"}])).unwrap_err().contains("not in cards or maps"));
+        assert!(carded(both, json!([{"cards": "brows", "follow": "surface"}, {"cards": "brows", "follow": "pieces"}])).unwrap_err().contains("twice"));
         write(&good);
         for name in ["", "..", "a/b", "a\\b", ".hidden", "c:x"] {
             assert!(load(&root, name).is_err(), "{name:?} accepted");

@@ -1886,6 +1886,7 @@
  "sculpt.role.eye_left": "Source left eye",
  "sculpt.role.eye_right": "Source right eye",
  "sculpt.role.lashes": "Source lashes",
+ "sculpt.role.brows": "Source brow cards",
  "sculpt.undo.grab": "Sculpt: grab",
  "sculpt.undo.inflate": "Sculpt: inflate",
  "sculpt.undo.smooth": "Sculpt: smooth",
