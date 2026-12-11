@@ -1,6 +1,8 @@
 import { tr } from "../i18n.js";
 import { parseGlb, PoseError } from "../gltf.js";
 import { Rig, qmul, qconj, qnorm, axisQ, eulerQ, qEulerNear } from "../pose_core.js";
+import { sha256Hex } from "../anim_core.js";
+import { mountTimeline } from "./anim_timeline.js";
 
 const AXES = ["x", "y", "z"];
 const JOINT_COLOR = [1.0, 0.55, 0.1];
@@ -69,7 +71,7 @@ async function imageRgba(gltf, imageIndex) {
 }
 
 function mount(root, api) {
-  const S = { rig: null, name: "", degrees: {}, root: null, bone: "", drawn: 0, textures: [], pending: false, joints: true, turn: 1, shown: new Set(), rings: true, ringR: 0.08, globals: null, grab: null, ik: null, ikArm: false, keepEnd: true };
+  const S = { rig: null, name: "", degrees: {}, root: null, moves: new Map(), bone: "", drawn: 0, textures: [], pending: false, joints: true, turn: 1, shown: new Set(), rings: true, ringR: 0.08, globals: null, grab: null, ik: null, ikArm: false, keepEnd: true };
   const status = el("div", { class: "muted" }, tr("pose.status_empty"));
   const glbInput = el("input", { type: "file", accept: ".glb", "aria-label": tr("pose.load_character") });
   const loadRow = el("label", { class: "row" }, `${tr("pose.load_character")} `);
@@ -99,6 +101,7 @@ function mount(root, api) {
       from = null;
       if (was.every((x, k) => x === to[k])) return;
       api.pushUndo({ label: tr("pose.undo_bone", { bone }), undo: () => setBone(bone, was), redo: () => setBone(bone, to) });
+      edited([bone]);
     };
     range.addEventListener("input", () => live(Number(range.value)));
     range.addEventListener("change", commit);
@@ -153,6 +156,8 @@ function mount(root, api) {
   const ikStatus = el("div", { class: "muted" });
   ikBox.append(ikChain, ikPickRow, keepRow, swivelRow, ikStatus);
   root.append(status, loadRow, turnRow, onlyRow, boneRow, hint, sliderBox, tools, ikBox, fileRow, poseRow);
+  const hooks = { load: [], edit: [], select: [] };
+  const edited = (bones) => { for (const f of hooks.edit) f(bones.filter(Boolean)); };
 
   const current = (bone) => S.degrees[bone] || [0, 0, 0];
   const setAxis = (bone, a, v) => {
@@ -193,7 +198,12 @@ function mount(root, api) {
     if (!S.rig) return;
     let out;
     try {
-      out = S.rig.skinned(S.rig.poseFromDegrees(S.degrees, S.root), S.shown, true);
+      const p = S.rig.poseFromDegrees(S.degrees, S.root);
+      for (const [name, t] of S.moves) {
+        const i = S.rig.byName.get(name);
+        if (i !== undefined && i >= 0) p.set(i, { ...(p.get(i) || {}), t: t.slice() });
+      }
+      out = S.rig.skinned(p, S.shown, true);
     } catch (err) {
       api.toast(message(err));
       return;
@@ -298,7 +308,10 @@ function mount(root, api) {
     e.stopPropagation();
     S.grab = null;
     const to = current(g.bone).slice();
-    if (to.some((x, k) => x !== g.d0[k])) api.pushUndo({ label: tr("pose.undo_bone", { bone: g.bone }), undo: () => setBone(g.bone, g.d0), redo: () => setBone(g.bone, to) });
+    if (to.some((x, k) => x !== g.d0[k])) {
+      api.pushUndo({ label: tr("pose.undo_bone", { bone: g.bone }), undo: () => setBone(g.bone, g.d0), redo: () => setBone(g.bone, to) });
+      edited([g.bone]);
+    }
     schedule();
   }, true);
 
@@ -323,6 +336,12 @@ function mount(root, api) {
       return api.toClient([S.turn * m[3], -S.turn * m[11], m[7]], r.left + r.width / 2, r.top + r.height / 2);
     },
     ik: () => (S.ik ? { miss: S.ik.miss, reachable: S.ik.reachable, swivel: S.ik.swivel } : null),
+    world: () => {
+      if (!S.rig || !S.globals) return null;
+      const out = {};
+      for (const i of S.rig.jointSet) if (jointName(i) !== undefined) out[jointName(i)] = Array.from(S.globals[i]);
+      return out;
+    },
   };
 
   const clearMeshes = () => {
@@ -353,6 +372,7 @@ function mount(root, api) {
     syncSliders();
     syncIk();
     schedule();
+    for (const f of hooks.select) f(bone);
   };
 
   const chainOfBone = () => {
@@ -404,12 +424,15 @@ function mount(root, api) {
     applyIk(ik);
     const to = JSON.parse(JSON.stringify(S.degrees));
     api.pushUndo({ label: tr("pose.undo_ik", { bone: jointName(chain[2]) }), undo: () => setIkState(was, wasIk), redo: () => setIkState(to, ik) });
+    edited(chain.map(jointName));
   };
 
   const loadCharacter = async (file) => {
-    let rig, textures = [];
+    let rig, gltf, sha = "", textures = [];
     try {
-      const gltf = parseGlb(await file.arrayBuffer());
+      const buffer = await file.arrayBuffer();
+      gltf = parseGlb(buffer);
+      sha = await sha256Hex(buffer).catch(() => "");
       rig = new Rig(gltf);
       if (!rig.meshes.length) throw new PoseError("pose.error.no_skin");
       const cache = new Map();
@@ -436,6 +459,7 @@ function mount(root, api) {
     S.name = file.name;
     S.degrees = {};
     S.root = null;
+    S.moves = new Map();
     S.bone = "";
     S.turn = facesBack(rig) ? -1 : 1;
     turnBox.checked = S.turn < 0;
@@ -466,6 +490,7 @@ function mount(root, api) {
     }
     api.frameMeshes(all);
     draw();
+    for (const f of hooks.load) f(gltf, sha);
   };
 
   const pickBone = (hit) => {
@@ -489,12 +514,14 @@ function mount(root, api) {
     if (was.every((x) => x === 0)) return;
     setBone(bone, [0, 0, 0]);
     api.pushUndo({ label: tr("pose.undo_reset_bone", { bone }), undo: () => setBone(bone, was), redo: () => setBone(bone, [0, 0, 0]) });
+    edited([bone]);
   });
   resetAll.addEventListener("click", () => {
     const was = JSON.parse(JSON.stringify(S.degrees));
     if (!Object.keys(was).length) return;
     setAll({});
     api.pushUndo({ label: tr("pose.undo_reset_all"), undo: () => setAll(was), redo: () => setAll({}) });
+    edited(Object.keys(was));
   });
   jointsBox.addEventListener("change", () => { S.joints = jointsBox.checked; schedule(); });
   ringsBox.addEventListener("change", () => { S.rings = ringsBox.checked; schedule(); });
@@ -537,9 +564,48 @@ function mount(root, api) {
       from = null;
       if (was.ik.swivel === to.ik.swivel) return;
       api.pushUndo({ label: tr("pose.undo_swivel", { deg: to.ik.swivel }), undo: () => setIkState(was.degrees, was.ik), redo: () => setIkState(to.degrees, to.ik) });
+      edited(to.ik.chain.map(jointName));
     });
   }
   syncSliders();
+
+  const restIndex = (name) => {
+    const i = S.rig ? S.rig.byName.get(name) : undefined;
+    return i !== undefined && i >= 0 ? i : -1;
+  };
+  mountTimeline(root, {
+    rig: () => S.rig,
+    bone: () => S.bone,
+    posedBones: () => [...new Set([...Object.keys(S.degrees), ...(S.root && S.root.name ? [S.root.name] : []), ...S.moves.keys()])],
+    boneValue: (name) => {
+      const i = restIndex(name);
+      if (i < 0) return {};
+      const r = S.rig.rest[i];
+      const out = { q: qnorm(qmul(r.q, eulerQ(current(name)))) };
+      if (S.moves.has(name)) out.t = S.moves.get(name).slice();
+      else if (S.root && S.root.name === name) out.t = r.t.map((x, k) => x + S.root.t[k]);
+      return out;
+    },
+    showSample: (s) => {
+      for (const [name, q] of s.rotations) {
+        const i = restIndex(name);
+        if (i < 0) continue;
+        const d = qEulerNear(qmul(qconj(S.rig.rest[i].q), q), current(name));
+        if (d.every((x) => Math.abs(x) < 1e-9)) delete S.degrees[name]; else S.degrees[name] = d;
+      }
+      for (const [name, t] of s.translations) {
+        const i = restIndex(name);
+        if (i < 0) continue;
+        if (!S.moves.size && (!S.root || S.root.name === name)) S.root = { name, t: t.map((x, k) => x - S.rig.rest[i].t[k]) };
+        else S.moves.set(name, t.slice());
+      }
+      syncSliders();
+      schedule();
+    },
+    onLoad: (f) => hooks.load.push(f),
+    onEdit: (f) => hooks.edit.push(f),
+    onSelect: (f) => hooks.select.push(f),
+  }, api);
 }
 
 window.GF.registerPanel({ id: "pose", title: "Body pose", order: 35, mount });
