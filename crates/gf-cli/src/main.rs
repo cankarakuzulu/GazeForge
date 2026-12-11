@@ -91,6 +91,14 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
               positions, normals and tangents, the inverse bind matrices of the posed joints, and the node rotations
   pose-world --character CHARACTER.glb --pose POSE.json
               the scene-global matrix of every named node under the pose (row-major, metres)
+  anim-sample --clip CLIP.json --t SECONDS [--out POSE.json]
+              the pose (gazeforge-pose/1), morph weights and values of a clip (gazeforge-anim/1) at one time
+  anim-bake --clip CLIP.json --character CHARACTER.glb --out OUT.glb [--name NAME]
+              sample the clip at its fps and append it to the glb as one glTF animation (LINEAR channels); values,
+              events and the clip itself go to the animation's extras.gazeforge_anim
+  anim-import --character CHARACTER.glb --animation NAME --out CLIP.json [--fps F] [--frames on|off]
+              a glTF animation as a clip: the keys a bake stored, or (--frames on, or a foreign animation) one key
+              per sampler time; LINEAR and STEP are read, scale channels are listed in the report and not read
   dress-gate --character BUILD.glb --source SOURCE.glb (--posed POSED_BONES.json | --frames FRAMES.glb) [--build-info BUILD_INFO.json]
              [--limit-mm 1] [--neck-band-m 0.06] [--neck-joints neck_01,head] [--out REPORT.json]
               (the source's own body moved as an item and measured to the character per surface)
@@ -144,6 +152,9 @@ fn run(args: &[String]) -> Result<Value, String> {
         Some("dress-gate") => options(&args[1..]).and_then(|o| gf_api::tasks::dress::gate(&o)),
         Some("pose-apply") => options(&args[1..]).and_then(|o| gf_api::tasks::pose::apply(&o)),
         Some("pose-world") => options(&args[1..]).and_then(|o| gf_api::tasks::pose::world_command(&o)),
+        Some("anim-sample") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::sample_command(&o)),
+        Some("anim-bake") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::bake_command(&o)),
+        Some("anim-import") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::import_command(&o)),
         Some("gates") => match args.get(1).map(String::as_str) {
             Some("shell") => options(&args[2..]).and_then(|o| mesh::gates_shell(&o)),
             Some("game") => options(&args[2..]).and_then(|o| mesh::gates_game(&o)),

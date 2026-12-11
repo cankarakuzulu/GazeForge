@@ -247,9 +247,137 @@ pub extern "C" fn gf_chart_point_cell(u0: f64, v0: f64, u1: f64, v1: f64, u2: f6
     fc::pack(fc::point_cell([[u0, v0], [u1, v1], [u2, v2]], [b0, b1, b2]))
 }
 
+pub struct ClipHandle {
+    clip: gf_geom::clip::Clip,
+    layout: Vec<u8>,
+    out: Vec<f64>,
+}
+
+static CLIP_ERROR: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+
+fn clip_error() -> std::sync::MutexGuard<'static, Vec<u8>> {
+    CLIP_ERROR.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn clip_fill(s: &gf_geom::clip::Sample, out: &mut Vec<f64>) {
+    out.clear();
+    for q in s.rotations.values() {
+        out.extend_from_slice(q);
+    }
+    for t in s.translations.values() {
+        out.extend_from_slice(t);
+    }
+    out.extend(s.weights.values());
+    out.extend(s.values.values());
+}
+
+pub fn clip_open(text: &[u8]) -> Result<ClipHandle, String> {
+    let v: serde_json::Value = serde_json::from_slice(text).map_err(|e| e.to_string())?;
+    let clip = gf_geom::clip::Clip::from_json(&v)?;
+    let s = clip.sample(0.0);
+    let layout = serde_json::json!({
+        "rotations": s.rotations.keys().collect::<Vec<_>>(),
+        "translations": s.translations.keys().collect::<Vec<_>>(),
+        "weights": s.weights.keys().map(|(m, t)| [m, t]).collect::<Vec<_>>(),
+        "values": s.values.keys().collect::<Vec<_>>(),
+        "fps": clip.fps,
+        "length": clip.length,
+    });
+    let mut out = Vec::new();
+    clip_fill(&s, &mut out);
+    Ok(ClipHandle { clip, layout: serde_json::to_vec(&layout).map_err(|e| e.to_string())?, out })
+}
+
+impl ClipHandle {
+    pub fn sample(&mut self, t: f64) -> &[f64] {
+        let s = self.clip.sample(t);
+        clip_fill(&s, &mut self.out);
+        &self.out
+    }
+}
+
+/// # Safety
+/// `ptr` addresses `len` bytes of UTF-8 JSON (a gazeforge-anim/1 clip) written by the caller.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gf_clip_open(ptr: *const u8, len: usize) -> *mut ClipHandle {
+    match clip_open(&copy(ptr, len)) {
+        Ok(h) => {
+            clip_error().clear();
+            Box::into_raw(Box::new(h))
+        }
+        Err(msg) => {
+            *clip_error() = msg.into_bytes();
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gf_clip_error_ptr() -> *const u8 {
+    clip_error().as_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gf_clip_error_len() -> usize {
+    clip_error().len()
+}
+
+/// # Safety
+/// `h` comes from `gf_clip_open`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gf_clip_layout_ptr(h: *mut ClipHandle) -> *const u8 {
+    unsafe { &*h }.layout.as_ptr()
+}
+
+/// # Safety
+/// `h` comes from `gf_clip_open`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gf_clip_layout_len(h: *mut ClipHandle) -> usize {
+    unsafe { &*h }.layout.len()
+}
+
+/// # Safety
+/// `h` comes from `gf_clip_open`. The returned values stay valid until the next call with `h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gf_clip_sample(h: *mut ClipHandle, t: f64) -> *const f64 {
+    unsafe { &mut *h }.sample(t).as_ptr()
+}
+
+/// # Safety
+/// `h` comes from `gf_clip_open` and is not used after this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gf_clip_close(h: *mut ClipHandle) {
+    if !h.is_null() {
+        drop(unsafe { Box::from_raw(h) });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gf_ease(kind: u32, u: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
+    let Some(name) = gf_geom::clip::EASES.get(kind as usize) else { return f64::NAN };
+    let key = serde_json::json!({"ease": name, "handles": [x1, y1, x2, y2]});
+    gf_geom::clip::Ease::parse(&key, "ease").map_or(f64::NAN, |e| e.apply(u))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clip_samples_in_layout_order() {
+        let text = br#"{"format":"gazeforge-anim/1","name":"c","fps":30,"length":1,"tracks":[
+            {"kind":"value","name":"b","keys":[{"t":0,"v":0},{"t":1,"v":2}]},
+            {"kind":"value","name":"a","keys":[{"t":0,"v":5}]},
+            {"kind":"bone","bone":"arm","keys":[{"t":0,"q_local":[0,0,0,1]}]}]}"#;
+        let mut h = clip_open(text).unwrap();
+        let layout: serde_json::Value = serde_json::from_slice(&h.layout).unwrap();
+        assert_eq!(layout["values"], serde_json::json!(["a", "b"]));
+        let s = h.sample(0.5).to_vec();
+        assert_eq!(s, vec![0.0, 0.0, 0.0, 1.0, 5.0, 1.0]);
+        assert!(clip_open(b"{}").is_err());
+        assert_eq!(gf_ease(3, 0.5, 0.0, 0.0, 1.0, 1.0), (std::f64::consts::PI / 4.0).sin());
+        assert!(gf_ease(99, 0.5, 0.0, 0.0, 1.0, 1.0).is_nan());
+    }
 
     fn square() -> Kernel {
         let tris = vec![[0, 1, 2], [0, 2, 3]];

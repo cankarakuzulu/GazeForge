@@ -1,0 +1,556 @@
+use std::collections::BTreeMap;
+use std::f64::consts::PI;
+
+use serde_json::{Map, Value, json};
+
+pub const FORMAT: &str = "gazeforge-anim/1";
+pub const EASES: [&str; 15] = [
+    "step", "linear", "sin_in", "sin_out", "sin_in_out", "exp_in", "exp_out", "exp_in_out", "bounce_in", "bounce_out",
+    "bounce_in_out", "elastic_in", "elastic_out", "elastic_in_out", "cubic",
+];
+pub const KINDS_LATER: [&str; 2] = ["reach", "face"];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ease {
+    Step,
+    Linear,
+    SinIn,
+    SinOut,
+    SinInOut,
+    ExpIn,
+    ExpOut,
+    ExpInOut,
+    BounceIn,
+    BounceOut,
+    BounceInOut,
+    ElasticIn,
+    ElasticOut,
+    ElasticInOut,
+    Cubic([f64; 4]),
+}
+
+fn bounce_out(u: f64) -> f64 {
+    let (n, d) = (7.5625, 2.75);
+    if u < 1.0 / d {
+        n * u * u
+    } else if u < 2.0 / d {
+        let v = u - 1.5 / d;
+        n * v * v + 0.75
+    } else if u < 2.5 / d {
+        let v = u - 2.25 / d;
+        n * v * v + 0.9375
+    } else {
+        let v = u - 2.625 / d;
+        n * v * v + 0.984375
+    }
+}
+
+fn bezier(a: f64, b: f64, s: f64) -> f64 {
+    let r = 1.0 - s;
+    3.0 * r * r * s * a + 3.0 * r * s * s * b + s * s * s
+}
+
+fn bezier_slope(a: f64, b: f64, s: f64) -> f64 {
+    let r = 1.0 - s;
+    3.0 * r * r * a + 6.0 * r * s * (b - a) + 3.0 * s * s * (1.0 - b)
+}
+
+fn cubic(h: [f64; 4], u: f64) -> f64 {
+    let [x1, y1, x2, y2] = h;
+    let mut s = u;
+    for _ in 0..8 {
+        let err = bezier(x1, x2, s) - u;
+        if err.abs() < 1e-12 {
+            return bezier(y1, y2, s);
+        }
+        let d = bezier_slope(x1, x2, s);
+        if d.abs() < 1e-9 {
+            break;
+        }
+        s = (s - err / d).clamp(0.0, 1.0);
+    }
+    let (mut lo, mut hi) = (0.0, 1.0);
+    s = u;
+    for _ in 0..80 {
+        let x = bezier(x1, x2, s);
+        if (x - u).abs() < 1e-13 {
+            break;
+        }
+        if x < u {
+            lo = s;
+        } else {
+            hi = s;
+        }
+        s = 0.5 * (lo + hi);
+    }
+    bezier(y1, y2, s)
+}
+
+impl Ease {
+    pub fn parse(key: &Value, what: &str) -> Result<Ease, String> {
+        let name = match &key["ease"] {
+            Value::Null => "linear",
+            Value::String(s) => s.as_str(),
+            other => return Err(format!("{what}: ease is not a name ({other})")),
+        };
+        Ok(match name {
+            "step" => Ease::Step,
+            "linear" => Ease::Linear,
+            "sin_in" => Ease::SinIn,
+            "sin_out" => Ease::SinOut,
+            "sin_in_out" => Ease::SinInOut,
+            "exp_in" => Ease::ExpIn,
+            "exp_out" => Ease::ExpOut,
+            "exp_in_out" => Ease::ExpInOut,
+            "bounce_in" => Ease::BounceIn,
+            "bounce_out" => Ease::BounceOut,
+            "bounce_in_out" => Ease::BounceInOut,
+            "elastic_in" => Ease::ElasticIn,
+            "elastic_out" => Ease::ElasticOut,
+            "elastic_in_out" => Ease::ElasticInOut,
+            "cubic" => {
+                let h = numbers::<4>(&key["handles"], &format!("{what}: handles of a cubic ease"))?;
+                if !(0.0..=1.0).contains(&h[0]) || !(0.0..=1.0).contains(&h[2]) {
+                    return Err(format!("{what}: the time values of the cubic handles (first and third) must lie in 0..1"));
+                }
+                Ease::Cubic(h)
+            }
+            other => return Err(format!("{what}: unknown ease {other} (known: {})", EASES.join(", "))),
+        })
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            Ease::Step => "step",
+            Ease::Linear => "linear",
+            Ease::SinIn => "sin_in",
+            Ease::SinOut => "sin_out",
+            Ease::SinInOut => "sin_in_out",
+            Ease::ExpIn => "exp_in",
+            Ease::ExpOut => "exp_out",
+            Ease::ExpInOut => "exp_in_out",
+            Ease::BounceIn => "bounce_in",
+            Ease::BounceOut => "bounce_out",
+            Ease::BounceInOut => "bounce_in_out",
+            Ease::ElasticIn => "elastic_in",
+            Ease::ElasticOut => "elastic_out",
+            Ease::ElasticInOut => "elastic_in_out",
+            Ease::Cubic(_) => "cubic",
+        }
+    }
+
+    pub fn apply(&self, u: f64) -> f64 {
+        let u = u.clamp(0.0, 1.0);
+        let (c4, c5) = (2.0 * PI / 3.0, 2.0 * PI / 4.5);
+        match *self {
+            Ease::Step => {
+                if u >= 1.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Ease::Linear => u,
+            Ease::SinIn => 1.0 - (u * PI / 2.0).cos(),
+            Ease::SinOut => (u * PI / 2.0).sin(),
+            Ease::SinInOut => -((PI * u).cos() - 1.0) / 2.0,
+            Ease::ExpIn => {
+                if u == 0.0 {
+                    0.0
+                } else {
+                    2f64.powf(10.0 * u - 10.0)
+                }
+            }
+            Ease::ExpOut => {
+                if u == 1.0 {
+                    1.0
+                } else {
+                    1.0 - 2f64.powf(-10.0 * u)
+                }
+            }
+            Ease::ExpInOut => {
+                if u == 0.0 || u == 1.0 {
+                    u
+                } else if u < 0.5 {
+                    2f64.powf(20.0 * u - 10.0) / 2.0
+                } else {
+                    (2.0 - 2f64.powf(-20.0 * u + 10.0)) / 2.0
+                }
+            }
+            Ease::BounceIn => 1.0 - bounce_out(1.0 - u),
+            Ease::BounceOut => bounce_out(u),
+            Ease::BounceInOut => {
+                if u < 0.5 {
+                    (1.0 - bounce_out(1.0 - 2.0 * u)) / 2.0
+                } else {
+                    (1.0 + bounce_out(2.0 * u - 1.0)) / 2.0
+                }
+            }
+            Ease::ElasticIn => {
+                if u == 0.0 || u == 1.0 {
+                    u
+                } else {
+                    -(2f64.powf(10.0 * u - 10.0)) * ((u * 10.0 - 10.75) * c4).sin()
+                }
+            }
+            Ease::ElasticOut => {
+                if u == 0.0 || u == 1.0 {
+                    u
+                } else {
+                    2f64.powf(-10.0 * u) * ((u * 10.0 - 0.75) * c4).sin() + 1.0
+                }
+            }
+            Ease::ElasticInOut => {
+                if u == 0.0 || u == 1.0 {
+                    u
+                } else if u < 0.5 {
+                    -(2f64.powf(20.0 * u - 10.0) * ((20.0 * u - 11.125) * c5).sin()) / 2.0
+                } else {
+                    2f64.powf(-20.0 * u + 10.0) * ((20.0 * u - 11.125) * c5).sin() / 2.0 + 1.0
+                }
+            }
+            Ease::Cubic(h) => {
+                if u == 0.0 || u == 1.0 {
+                    u
+                } else {
+                    cubic(h, u)
+                }
+            }
+        }
+    }
+
+    fn to_json(self, key: &mut Map<String, Value>) {
+        key.insert("ease".into(), json!(self.name()));
+        if let Ease::Cubic(h) = self {
+            key.insert("handles".into(), json!(h));
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Key<T> {
+    pub t: f64,
+    pub v: T,
+    pub ease: Ease,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Track {
+    Rotate { bone: String, keys: Vec<Key<[f64; 4]>> },
+    Move { bone: String, keys: Vec<Key<[f64; 3]>> },
+    Weight { mesh: String, target: String, keys: Vec<Key<f64>> },
+    Number { name: String, keys: Vec<Key<f64>> },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Event {
+    pub t: f64,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clip {
+    pub name: String,
+    pub fps: f64,
+    pub length: f64,
+    pub tracks: Vec<Track>,
+    pub events: Vec<Event>,
+    pub character: Value,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sample {
+    pub rotations: BTreeMap<String, [f64; 4]>,
+    pub translations: BTreeMap<String, [f64; 3]>,
+    pub weights: BTreeMap<(String, String), f64>,
+    pub values: BTreeMap<String, f64>,
+}
+
+fn numbers<const N: usize>(v: &Value, what: &str) -> Result<[f64; N], String> {
+    let a = v.as_array().filter(|a| a.len() == N).ok_or_else(|| format!("{what} is not {N} numbers"))?;
+    let mut out = [0.0; N];
+    for (o, x) in out.iter_mut().zip(a) {
+        *o = x.as_f64().filter(|x| x.is_finite()).ok_or_else(|| format!("{what} holds a value that is not a finite number"))?;
+    }
+    Ok(out)
+}
+
+fn text(v: &Value, key: &str, what: &str) -> Result<String, String> {
+    v[key].as_str().filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| format!("{what} has no \"{key}\" name"))
+}
+
+fn unit_quat(q: [f64; 4], what: &str) -> Result<[f64; 4], String> {
+    let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if (n - 1.0).abs() > 1e-3 {
+        return Err(format!("{what}: q_local has length {n:.6}, not 1"));
+    }
+    if (n - 1.0).abs() < 1e-12 {
+        return Ok(q);
+    }
+    Ok(q.map(|x| x / n))
+}
+
+fn keys<T>(track: &Value, what: &str, length: f64, read: impl Fn(&Value, &str) -> Result<T, String>) -> Result<Vec<Key<T>>, String> {
+    let list = track["keys"].as_array().filter(|k| !k.is_empty()).ok_or_else(|| format!("{what} has no keys"))?;
+    let mut out: Vec<Key<T>> = Vec::with_capacity(list.len());
+    for (i, k) in list.iter().enumerate() {
+        let kw = format!("{what}, key {i}");
+        let t = k["t"].as_f64().filter(|t| t.is_finite()).ok_or_else(|| format!("{kw} has no time t"))?;
+        if t < 0.0 || t > length + 1e-9 {
+            return Err(format!("{kw}: t {t} lies outside the clip (0..{length})"));
+        }
+        if let Some(prev) = out.last()
+            && t <= prev.t
+        {
+            return Err(format!("{kw}: t {t} is not later than the key before it ({})", prev.t));
+        }
+        out.push(Key { t, v: read(k, &kw)?, ease: Ease::parse(k, &kw)? });
+    }
+    Ok(out)
+}
+
+impl Clip {
+    pub fn from_json(v: &Value) -> Result<Clip, String> {
+        if v["format"].as_str() != Some(FORMAT) {
+            return Err(format!("a clip file has \"format\": \"{FORMAT}\" (found {})", v["format"]));
+        }
+        let name = text(v, "name", "the clip")?;
+        let fps = v["fps"].as_f64().filter(|f| f.is_finite() && *f > 0.0 && *f <= 1000.0).ok_or("the clip's fps is not a number in (0, 1000]")?;
+        let length = v["length"].as_f64().filter(|l| l.is_finite() && *l > 0.0).ok_or("the clip's length (seconds) is not a positive number")?;
+        let mut tracks = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (i, t) in v["tracks"].as_array().map(Vec::as_slice).unwrap_or(&[]).iter().enumerate() {
+            let kind = t["kind"].as_str().unwrap_or_default();
+            let what = format!("track {i} ({kind})");
+            let track = match kind {
+                "bone" => {
+                    let bone = text(t, "bone", &what)?;
+                    Track::Rotate { keys: keys(t, &what, length, |k, w| unit_quat(numbers::<4>(&k["q_local"], &format!("{w}: q_local"))?, w))?, bone }
+                }
+                "move" => {
+                    let bone = text(t, "bone", &what)?;
+                    Track::Move { keys: keys(t, &what, length, |k, w| numbers::<3>(&k["t_local"], &format!("{w}: t_local")))?, bone }
+                }
+                "weight" => {
+                    let (mesh, target) = (text(t, "mesh", &what)?, text(t, "target", &what)?);
+                    Track::Weight { keys: keys(t, &what, length, |k, w| k["v"].as_f64().filter(|x| x.is_finite()).ok_or_else(|| format!("{w} has no value v")))?, mesh, target }
+                }
+                "value" => {
+                    let name = text(t, "name", &what)?;
+                    Track::Number { keys: keys(t, &what, length, |k, w| k["v"].as_f64().filter(|x| x.is_finite()).ok_or_else(|| format!("{w} has no value v")))?, name }
+                }
+                k if KINDS_LATER.contains(&k) => return Err(format!("{what}: this build does not evaluate {k} tracks yet")),
+                other => return Err(format!("track {i}: unknown kind {other:?} (known: bone, move, weight, value)")),
+            };
+            let id = match &track {
+                Track::Rotate { bone, .. } => format!("bone/{bone}"),
+                Track::Move { bone, .. } => format!("move/{bone}"),
+                Track::Weight { mesh, target, .. } => format!("weight/{mesh}/{target}"),
+                Track::Number { name, .. } => format!("value/{name}"),
+            };
+            if !seen.insert(id.clone()) {
+                return Err(format!("{what}: a second track for {id}"));
+            }
+            tracks.push(track);
+        }
+        let mut events = Vec::new();
+        for (i, e) in v["events"].as_array().map(Vec::as_slice).unwrap_or(&[]).iter().enumerate() {
+            let t = e["t"].as_f64().filter(|t| t.is_finite() && *t >= 0.0 && *t <= length + 1e-9).ok_or_else(|| format!("event {i} has no time t inside the clip"))?;
+            events.push(Event { t, name: text(e, "name", &format!("event {i}"))? });
+        }
+        Ok(Clip { name, fps, length, tracks, events, character: v["character"].clone() })
+    }
+
+    pub fn to_json(&self) -> Value {
+        fn ks<T>(keys: &[Key<T>], field: &str, val: impl Fn(&T) -> Value) -> Value {
+            Value::Array(keys.iter().map(|k| {
+                let mut m = Map::new();
+                m.insert("t".into(), json!(k.t));
+                m.insert(field.into(), val(&k.v));
+                k.ease.to_json(&mut m);
+                Value::Object(m)
+            }).collect())
+        }
+        let tracks: Vec<Value> = self.tracks.iter().map(|t| match t {
+            Track::Rotate { bone, keys } => json!({"kind": "bone", "bone": bone, "keys": ks(keys, "q_local", |q| json!(q))}),
+            Track::Move { bone, keys } => json!({"kind": "move", "bone": bone, "keys": ks(keys, "t_local", |p| json!(p))}),
+            Track::Weight { mesh, target, keys } => json!({"kind": "weight", "mesh": mesh, "target": target, "keys": ks(keys, "v", |x| json!(x))}),
+            Track::Number { name, keys } => json!({"kind": "value", "name": name, "keys": ks(keys, "v", |x| json!(x))}),
+        }).collect();
+        let mut v = json!({"format": FORMAT, "name": self.name, "fps": self.fps, "length": self.length, "tracks": tracks,
+                           "events": self.events.iter().map(|e| json!({"t": e.t, "name": e.name})).collect::<Vec<_>>()});
+        if !self.character.is_null() {
+            v["character"] = self.character.clone();
+        }
+        v
+    }
+
+    pub fn frame_times(&self) -> Vec<f64> {
+        let n = (self.length * self.fps + 1e-6).floor() as usize;
+        let mut times: Vec<f64> = (0..=n).map(|i| i as f64 / self.fps).collect();
+        if self.length - times[n] > 1e-6 {
+            times.push(self.length);
+        } else {
+            times[n] = self.length;
+        }
+        times
+    }
+
+    pub fn sample(&self, t: f64) -> Sample {
+        let mut s = Sample::default();
+        for track in &self.tracks {
+            match track {
+                Track::Rotate { bone, keys } => {
+                    s.rotations.insert(bone.clone(), at(keys, t, slerp));
+                }
+                Track::Move { bone, keys } => {
+                    s.translations.insert(bone.clone(), at(keys, t, |a, b, e| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * e)));
+                }
+                Track::Weight { mesh, target, keys } => {
+                    s.weights.insert((mesh.clone(), target.clone()), at(keys, t, |a, b, e| a + (b - a) * e));
+                }
+                Track::Number { name, keys } => {
+                    s.values.insert(name.clone(), at(keys, t, |a, b, e| a + (b - a) * e));
+                }
+            }
+        }
+        s
+    }
+}
+
+fn at<T: Copy>(keys: &[Key<T>], t: f64, mix: impl Fn(&T, &T, f64) -> T) -> T {
+    let first = &keys[0];
+    if t <= first.t {
+        return first.v;
+    }
+    let last = &keys[keys.len() - 1];
+    if t >= last.t {
+        return last.v;
+    }
+    let i = keys.partition_point(|k| k.t <= t) - 1;
+    let (a, b) = (&keys[i], &keys[i + 1]);
+    let e = a.ease.apply((t - a.t) / (b.t - a.t));
+    mix(&a.v, &b.v, e)
+}
+
+pub fn slerp(a: &[f64; 4], b: &[f64; 4], e: f64) -> [f64; 4] {
+    let mut d: f64 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let b = if d < 0.0 {
+        d = -d;
+        b.map(|x| -x)
+    } else {
+        *b
+    };
+    let (wa, wb) = if d > 0.9995 {
+        (1.0 - e, e)
+    } else {
+        let th = d.min(1.0).acos();
+        let s = th.sin();
+        (((1.0 - e) * th).sin() / s, (e * th).sin() / s)
+    };
+    let q: [f64; 4] = std::array::from_fn(|i| wa * a[i] + wb * b[i]);
+    let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+    q.map(|x| x / n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(kind: &str, extra: Value, keys: Value) -> Value {
+        let mut t = json!({"kind": kind, "keys": keys});
+        for (k, v) in extra.as_object().unwrap() {
+            t[k] = v.clone();
+        }
+        json!({"format": FORMAT, "name": "c", "fps": 30, "length": 2.0, "tracks": [t]})
+    }
+
+    #[test]
+    fn every_ease_starts_at_0_and_ends_at_1() {
+        for name in EASES {
+            let k = if name == "cubic" { json!({"ease": name, "handles": [0.3, -0.4, 0.6, 1.5]}) } else { json!({"ease": name}) };
+            let e = Ease::parse(&k, "t").unwrap();
+            assert_eq!(e.name(), name);
+            assert!(e.apply(0.0).abs() < 1e-12, "{name} at 0");
+            assert!((e.apply(1.0) - 1.0).abs() < 1e-12, "{name} at 1");
+        }
+    }
+
+    #[test]
+    fn eases_match_their_closed_forms() {
+        let close = |n: &str, u: f64, want: f64| {
+            let got = Ease::parse(&json!({"ease": n}), "t").unwrap().apply(u);
+            assert!((got - want).abs() < 1e-12, "{n}({u}) = {got}, want {want}");
+        };
+        close("sin_out", 0.3, (0.3 * PI / 2.0).sin());
+        close("sin_in", 0.3, 1.0 - (0.3 * PI / 2.0).cos());
+        close("exp_out", 0.2, 1.0 - 2f64.powf(-2.0));
+        close("bounce_out", 0.5, 7.5625 * (0.5 - 1.5 / 2.75) * (0.5 - 1.5 / 2.75) + 0.75);
+        close("elastic_out", 0.1, 2f64.powf(-1.0) * ((1.0 - 0.75) * 2.0 * PI / 3.0).sin() + 1.0);
+        close("step", 0.999, 0.0);
+    }
+
+    #[test]
+    fn cubic_matches_linear_and_the_css_ease() {
+        let lin = Ease::parse(&json!({"ease": "cubic", "handles": [0.0, 0.0, 1.0, 1.0]}), "t").unwrap();
+        for u in [0.1, 0.37, 0.8] {
+            assert!((lin.apply(u) - u).abs() < 1e-9);
+        }
+        let css = Ease::parse(&json!({"ease": "cubic", "handles": [0.25, 0.1, 0.25, 1.0]}), "t").unwrap();
+        assert!((css.apply(0.5) - 0.8024033877399112).abs() < 1e-6, "{}", css.apply(0.5));
+    }
+
+    #[test]
+    fn sampling_holds_ends_and_eases_spans() {
+        let c = Clip::from_json(&one("value", json!({"name": "stow"}), json!([{"t": 0.5, "v": 0.0, "ease": "sin_out"}, {"t": 1.5, "v": 2.0}]))).unwrap();
+        assert_eq!(c.sample(0.0).values["stow"], 0.0);
+        assert_eq!(c.sample(2.0).values["stow"], 2.0);
+        assert!((c.sample(1.0).values["stow"] - 2.0 * (PI / 4.0).sin()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn rotation_takes_the_short_way() {
+        let h = (0.5f64).sqrt();
+        let c = Clip::from_json(&one("bone", json!({"bone": "arm"}), json!([{"t": 0.0, "q_local": [0, 0, 0, 1]}, {"t": 1.0, "q_local": [0, 0, -h, -h]}]))).unwrap();
+        let q = c.sample(0.5).rotations["arm"];
+        let angle = 2.0 * q[3].abs().acos().to_degrees();
+        assert!((angle - 45.0).abs() < 1e-9, "{angle}");
+    }
+
+    #[test]
+    fn json_round_trip_is_exact() {
+        let v = one("bone", json!({"bone": "arm"}), json!([{"t": 0.0, "q_local": [0, 0, 0, 1], "ease": "cubic", "handles": [0.1, 0.2, 0.3, 0.4]}, {"t": 1.0, "q_local": [0, 1, 0, 0], "ease": "bounce_in"}]));
+        let c = Clip::from_json(&v).unwrap();
+        assert_eq!(Clip::from_json(&c.to_json()).unwrap(), c);
+        let q = [0.12529134851679136, -0.11565747205558542, -0.6747089082916682, 0.7181178985489924];
+        let c = Clip::from_json(&one("bone", json!({"bone": "arm"}), json!([{"t": 0.0, "q_local": q}]))).unwrap();
+        let again = Clip::from_json(&c.to_json()).unwrap();
+        assert_eq!(Clip::from_json(&again.to_json()).unwrap(), again);
+        assert_eq!(again, c);
+    }
+
+    #[test]
+    fn frame_times_end_at_the_length() {
+        let mut c = Clip::from_json(&one("value", json!({"name": "x"}), json!([{"t": 0.0, "v": 0.0}]))).unwrap();
+        assert_eq!(c.frame_times().len(), 61);
+        c.length = 1.01;
+        let t = c.frame_times();
+        assert_eq!(*t.last().unwrap(), 1.01);
+        assert!((t[t.len() - 2] - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn bad_clips_are_refused() {
+        let bad = [
+            one("value", json!({"name": "x"}), json!([{"t": 1.0, "v": 0.0}, {"t": 0.5, "v": 1.0}])),
+            one("value", json!({"name": "x"}), json!([{"t": 0.0, "v": 0.0, "ease": "wobble"}])),
+            one("value", json!({"name": "x"}), json!([{"t": 3.0, "v": 0.0}])),
+            one("bone", json!({"bone": "a"}), json!([{"t": 0.0, "q_local": [0, 0, 0, 2]}])),
+            one("reach", json!({}), json!([{"t": 0.0}])),
+            one("value", json!({"name": "x"}), json!([{"t": 0.0, "v": 0.0, "ease": "cubic", "handles": [1.5, 0, 0.5, 1]}])),
+        ];
+        for b in bad {
+            assert!(Clip::from_json(&b).is_err(), "{b}");
+        }
+    }
+}

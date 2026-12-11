@@ -1220,6 +1220,7 @@ name = "gf-wasm"
 version = "0.2.0"
 dependencies = [
  "gf-geom",
+ "serde_json",
 ]
 
 [[package]]
