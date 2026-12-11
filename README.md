@@ -1892,6 +1892,102 @@ The dense base and the targets are not in this repository. `tools/blender/export
 `tools/blender/export_targets.py` produce them in Blender from MakeHuman's assets; a documented, self-contained data
 recipe is on the roadmap.
 
+### Head sources
+
+A head source is a finished rigged head from another character tool (skin, teeth, eyeballs, lashes, with joints and
+weights), kept on your machine with its texture maps and, when it has them, its brow cards. It is the start shape for
+the sculpt mode (see the roadmap). One folder per source holds the files and a `source.json`
+(`gazeforge.store.source/1`): `name`, `origin` (free text), `head`, `maps` and `cards`, each file with its
+`file` name, `bytes` and `sha256`; the keys of `maps` and `cards` are free names (`base_color`, `normal`, ...).
+An optional `parts` list says how the studio shows each primitive of the head: `primitive` (its number in file order),
+`role` (a free name; the one with `skin` takes the brushes, primitive 0 when none says so), `map` (a key of `maps`
+for its base colour), `hidden` (it starts hidden), `alpha_cut` (the map's alpha cuts the surface, for lashes),
+`follow` and `eyeball`. `follow` makes a part move with a sculpt stroke on the skin: `"surface"` binds each vertex to
+the nearest point of the skin (eye shells, lid edge meshes), `"pieces"` moves each connected piece as one rigid piece
+with the skin under its nearest vertex (lash cards). `eyeball: true` marks an eyeball: no brush moves it, the eye tool
+moves it whole.
+An optional `card_parts` list names the card files that belong to the head's surface (brow cards): `cards` (a key of
+`cards` whose file is a glb in the head's frame; its first primitive is used), `follow` (`"surface"` or `"pieces"`, as
+above), `cover` (a key of `cards` or `maps`: an image whose red channel is the coverage of the cards, laid out on
+their UVs) and `hidden`. The sculpt mode draws such cards, moves them with a stroke and writes them beside the
+sculpted head. A reader older than this field refuses a manifest that has it.
+The folder of sources is `--sources`, then the `GAZEFORGE_SOURCES` environment variable, then `data/sources`.
+
+```
+gazeforge sources list                  # every source: the head's primitives, vertex, triangle and joint counts
+gazeforge sources show --name NAME      # the manifest and the state of every file (present, size)
+gazeforge sources verify --name NAME    # reads every file; fails when a sha256 differs from the manifest
+```
+
+A sculpt layer (`NAME.gfsculpt.json` and `NAME.gfsculpt.bin`, `gazeforge.sculpt/1`) holds one offset in millimetres
+per vertex of a source's head, for each of its primitives, and names the source and the sha256 of its head; it is
+refused on any other head. A layer can also hold the offsets of the source's card parts (`cards` in the file, one
+entry per key). With them the cards go exactly where the layer puts them; without them they follow the skin's offsets
+by their binding. A layer without cards has the same bytes as before.
+
+```
+gazeforge sculpt from-head --source NAME --head RESHAPED.glb --out NAME.gfsculpt.json   # a head with the source's vertex order becomes a layer
+        [--cards KEY=CARDS.glb]         # also keep where these cards are (the source's card part KEY, same vertex order); ';' between several
+gazeforge sculpt apply --source NAME --sculpt NAME.gfsculpt.json --out HEAD.glb         # the source's head with the layer's offsets and turned normals
+```
+
+`apply` also writes each card part beside the head as `HEAD.KEY.glb` (the source's card file with moved positions and
+turned normals; the unchanged bytes when nothing moved) and reports whether the positions came from the layer's own
+offsets or from the skin's.
+
+The native studio sculpts on a source: `gazeforge-studio --source NAME [--sources DIR] [--sculpt NAME.gfsculpt.json]`,
+or the Sculpt panel. It draws the source's head with its base colour maps (no character has to be loaded). With
+"Sculpt in the viewport" on, a left drag on the skin is one stroke and a drag beside the head turns the view. The
+brushes are grab (the skin follows the pointer in the view plane), inflate (along the normal; Ctrl reverses it) and
+smooth, each with a radius in millimetres and a strength. A brush reaches along the surface, so a stroke on the upper
+lid does not move the lower lid. Mirror runs a second brush at the mirrored position; a face is not exactly symmetric,
+so the mirror reflects the brush, not single vertices. One stroke is one step of the studio's undo history (Ctrl+Z),
+and so are Load and Clear. Save writes the layer file, Write head the source's head glb with the layer applied (the
+same bytes as `gazeforge sculpt apply`). Measured on one head (24,414 skin vertices, one machine): a brush step took
+3.4 to 4.5 ms with a radius of 10 to 25 mm and 8.1 ms at most with a radius of 80 mm and the mirror on.
+A part with `follow` keeps its place on the skin during a stroke, and its moves are in the same undo step. The eye
+tool (the fourth brush) moves an eyeball with its lids as one piece: press near an eye and drag. The skin inside the
+eyeball's radius plus 4 mm and within 3 mm of a follower's root (the lid edges) moves in full, the move fades over the
+radius setting, and the middle of the face between the eyes stays (nothing inside 0.29 of the eye's distance from the
+middle plane, full from 0.49). With the mirror on the other eye moves the mirrored way. After every brush step a guard
+moves a touched skin vertex back out when it went more than 0.05 mm deeper into an eyeball than it was at rest.
+Measured on the same head: an eye move of 5 mm moved both eyeballs, 1,061 lid vertices per eye, the eye shells and
+the lid edge meshes by 5.002 mm and the lash cards by 5.002 to 5.016 mm; a lid pulled 5.4 mm down over the eye went
+0.043 mm into the eyeball at most; an eye tool step took 13.9 ms at most.
+The card parts of a source (brow cards) are drawn on the head, dark, cut by their cover image, and follow a stroke in
+the same undo step. Save keeps their offsets in the layer; Write head writes them beside the head as `HEAD.KEY.glb`
+(the same bytes as `gazeforge sculpt apply`, compared by sha256). Measured on the same head with 5,449 brow card
+vertices: a brow pulled up 4.8 mm moved the cards by 4.5 mm at most, and their distance to the skin (median 1.0 mm)
+changed by 0.17 mm at most; a layer made with `--cards` from cards that another tool had placed gave those cards back
+within 0.001 mm.
+Locks: "Lock the neck edge" (on at the start) holds the lowest open edge of the skin where it is and lets the skin
+within 10 mm of it move less, so the head still fits its body. The mask brush (the fifth brush) paints a lock on the
+skin: no brush moves locked skin, Ctrl removes the lock, "Clear mask" removes all of it; while the mask brush is
+chosen the view shows locked skin in blue. A mask stroke and "Clear mask" are steps of the undo history.
+"Stretch view" colours the skin by how far each triangle is stretched against the source (the larger of its two
+stretch factors; red is stretched, blue is squeezed); the panel shows the largest and smallest factor and names a new
+bake of the face map as a separate step when a factor passes 1.5. Measured on the same head: a grab of 8 mm with a
+radius of 40 mm next to the neck edge left the 92 edge vertices where they were (they moved 4.1 mm with the lock off)
+and changed nothing beyond the 10 mm band; under a full mask the skin stayed exactly in place while the same grab moved
+it 6 mm without the mask; a brush step in the stretch view took 8.4 to 14.3 ms.
+Save writes the painted mask into the layer (one value per skin vertex after the offsets; a layer without a mask
+keeps the bytes it had), and Load brings the mask of a layer back in the same undo step as its offsets; `gazeforge
+sculpt apply` reports `mask_vertices` and does not use the mask.
+Limits of this version: Load and Clear replace
+the sculpt and do not look at the locks; the eye tool still moves an eyeball whose lids are locked; the edge of a lock
+can leave a steep step in the skin (the stretch view shows it); the stretch view takes the place of the face map while
+it is on; a brow card follows the skin under each of its vertices, so a stroke that stretches the skin
+makes the band of hairs taller; the studio draws the cards in one colour with a hard cut, not as hair, and draws the
+source's own face map, so a brow painted for a reshaped head is not shown; no tool moves the
+teeth; a lash card turns with the skin triangle under its root, so a steep stroke can swing it; the guard acts only on
+vertices that a stroke touches; the layer is a file of its own and is not part of a studio project; scripted steps
+(`{"op": "sculpt", "do": "open" | "brush" | "stroke" | "pick" | "load" | "save" | "export" | "clear" | "mask_clear" | "close"}`)
+drive the same code without a window.
+
+`sources.list` and `sources.show` are the same reads through the registry (`show` takes `verify: true`). `show`
+without verify compares sizes only, so it does not see a changed byte that keeps the size. This repository holds the
+reader and no source: you bring a head you have the right to use.
+
 ### Macros (Python reference)
 
 `tools/macros/macro_weights.py` turns MakeHuman macro slider values (gender, age, muscle, weight, proportions, height,
@@ -1918,6 +2014,7 @@ Each milestone ends on a measured gate, not a declaration.
 | 0.2.0 | Facial animation: a video or a face-capture take to an expression clip on the character (per-frame gate, calibration, smoothing, retarget to the blend shapes and the face rig) | jitter on a still segment, reprojection onto the source landmarks, eyelid and facing gates per frame | experimental in 0.2.0: works end to end; reprojection, eyelid and head-pitch gates open |
 | Next | Wearables: MakeHuman clothes, any garment bound to a character, rigid items on bones, then physics (cloth and spring-bone data for any engine, Godot and VRM readers, baked animation) | every item fitted, layered and skinned on every LOD; a physics item moving in Godot | in progress: clothes, any garment, rigid items, the physics data and the Godot reader (spring bones and cloth) done; VRM done (T-pose, humanoid, expressions, spring bones); spring and cloth bakes done |
 | Next | Native studio: a native client over the in-process core, with a scripted offscreen mode for every check | the viewport matches the browser viewer's pixels; settles equal the registry's byte for byte | in progress: viewport, render modes, layouts, in-process loading, the shape input layer, live preview, worker-thread settles, undo, save and a Godot render mode done |
+| Next | Sculpt a face: a brush in the native studio on a head source (a finished rigged head kept on your machine), saved as a layer of offsets on the source's vertices | a stroke updates inside one frame; undo returns every offset exactly; the sculpted head goes through the game build | started: the local store of head sources, sculpt layers (`gazeforge sculpt from-head / apply`) and the studio mode (grab, inflate, smooth, mirror, undo; lashes and lid meshes follow a stroke; an eye tool moves an eyeball with its lids); brow cards do not follow yet |
 
 ## Development
 

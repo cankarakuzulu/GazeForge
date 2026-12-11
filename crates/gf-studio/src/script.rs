@@ -410,6 +410,7 @@ impl Offscreen {
         let w = &mut self.world;
         let res = match op {
             "skin" => w.skin_script(step, sw, sh)?,
+            "sculpt" => w.sculpt_script(step, sw, sh)?,
             "journal" => {
                 w.tick();
                 w.journal_flush();

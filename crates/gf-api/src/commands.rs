@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::error::{self, ApiError};
 use crate::tasks::api;
-use crate::{CommandDef, Ctx, Kind, anim, body, designer, eyes, fabric, grid, jobs, photo, photo_fit, photo_gate, project, registry, skin, skin_body, skin_work, wear, wizards};
+use crate::{CommandDef, Ctx, Kind, anim, body, designer, eyes, fabric, grid, jobs, photo, photo_fit, photo_gate, project, registry, skin, skin_body, skin_work, sources, wear, wizards};
 
 pub static REGISTRY: &[CommandDef] = &[
     CommandDef {
@@ -248,6 +248,24 @@ pub static REGISTRY: &[CommandDef] = &[
         input: fabric::list_input,
         output: fabric::list_output,
         run: fabric::list,
+    },
+    CommandDef {
+        name: "sources.list",
+        kind: Kind::Query,
+        summary: "The head sources in a local folder: per source its name, origin, the head's primitives with vertex and triangle counts, its joint count, and the names of its maps and cards. A head source is a finished rigged head (skin, teeth, eyeballs, lashes) with its texture maps, kept on this machine as the start shape for sculpting.",
+        limits: "Reads each source.json (format gazeforge.store.source/1) and the JSON part of each head glb; compares file sizes with the manifest and reads no file whole. A folder without source.json is skipped; a manifest this reader refuses is listed under unreadable. The folder is the sources field, then the GAZEFORGE_SOURCES environment variable, then data/sources under the working directory.",
+        input: sources::list_input,
+        output: sources::list_output,
+        run: sources::list,
+    },
+    CommandDef {
+        name: "sources.show",
+        kind: Kind::Query,
+        summary: "One head source: its manifest, the head's counts, and the state of every file (present, size as in the manifest; with verify also its sha256).",
+        limits: "Without verify a changed byte that keeps the file's size is not seen. With verify every file is read whole. A problem is reported in problems with intact false; the command itself succeeds.",
+        input: sources::show_input,
+        output: sources::show_output,
+        run: sources::show,
     },
     CommandDef {
         name: "wearable.texture",

@@ -325,6 +325,11 @@ impl Jobs {
         Jobs { tx, slopes, samples: samples_tx, samples_stop, samples_drop, slopes_pending, rx, slot, wake }
     }
 
+    pub fn waker(&self) -> Box<dyn Fn() + Send> {
+        let wake = self.wake.clone();
+        Box::new(move || notify(&wake))
+    }
+
     pub fn set_wake(&self, f: Box<dyn Fn() + Send>) {
         if let Ok(mut w) = self.wake.lock() {
             *w = Some(f);

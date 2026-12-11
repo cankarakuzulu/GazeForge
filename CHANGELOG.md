@@ -8,6 +8,72 @@ open, with its last measurement, rather than left out.
 
 ### Added
 
+- **Head sources: a local store and its reader (`sources.list`, `sources.show`, `gazeforge sources list / show /
+  verify`).** A head source is a finished rigged head from another character tool with its texture maps and brow
+  cards, kept in a folder on your machine with a `source.json` (`gazeforge.store.source/1`: every file with its size
+  and sha256). `list` reports each head's primitives (mesh, material, vertices, triangles) and its joint count from the
+  JSON part of the glb, and compares file sizes; `verify` reads every file and fails on a changed byte (watched: one
+  flipped bit that kept the size passed `show` and failed `verify`). The folder is `--sources`, then
+  `GAZEFORGE_SOURCES`, then `data/sources`. This is the first step of the sculpt mode; the repository holds no source.
+- **Sculpt layers (`gazeforge sculpt from-head`, `gazeforge sculpt apply`).** A sculpt layer
+  (`NAME.gfsculpt.json` with a blob beside it, `gazeforge.sculpt/1`) holds one offset in millimetres per vertex of a
+  head source, for each of its primitives (skin, teeth, eyeballs, lashes), and names the source and the sha256 of its
+  head. `from-head` makes a layer from a head that has the source's vertex order; `apply` writes the source's head
+  glb with the moved vertices. A normal is the authored one turned by the turn of the surface at its vertex, so a zero
+  layer gives the source back bit for bit and authored detail stays. Measured on one head of 34,659 vertices in nine
+  primitives: a layer made from a reshaped head and applied again gave every position back exactly. The brush maths
+  for the studio mode is in `gf_geom::sculpt` (grab, inflate, smooth; a brush reaches along the surface, so it does
+  not move a lid or a lip that is only near in space; the mirror reflects the brush position, because a measured face
+  had no partner inside 0.5 mm for 43 % of its vertices; undo returns every offset bit for bit).
+- **Sculpt mode in the native studio (`gazeforge-studio --source NAME`, the Sculpt panel).** The studio draws a head
+  source with its base colour maps and sculpts its skin: grab, inflate (Ctrl reverses it) and smooth, a radius in
+  millimetres, a strength, and a mirror. One stroke is one step of the undo history; Load and Clear are steps too.
+  Save writes the layer, Write head the sculpted head glb (the same bytes as `gazeforge sculpt apply`, compared by
+  sha256). The manifest of a source takes an optional `parts` list (role, base colour map, hidden, alpha cut per
+  primitive); a reader older than this change refuses a manifest that has it. Script steps `{"op": "sculpt", ...}`
+  and `ui_drag` drive it without a window. Measured on one head of 24,414 skin vertices on one machine: a brush step
+  3.4 to 4.5 ms at 10 to 25 mm radius, 8.1 ms at most at 80 mm with the mirror on; a window run of 3 s drew 354
+  frames. The layer is not part of a studio project.
+- **Sculpt mode: followers, the eye tool and the eyeball guard.** A part of a source with `follow` in the manifest
+  keeps its place on the skin during a stroke (`"surface"`: vertex by vertex, for eye shells and lid edge meshes;
+  `"pieces"`: each connected piece rigid, for lash cards), in the same undo step (`gf_geom::follow`). The eye tool
+  moves an eyeball marked `eyeball: true` with its lids as one piece, fades the move over the radius setting and keeps
+  the middle of the face between the eyes; with the mirror on the other eye moves the mirrored way. A guard moves a
+  touched skin vertex back out when it went deeper into an eyeball than at rest. Measured on one head: an eye move of
+  5 mm moved the eyeballs, the lid zone, the eye shells and the lid edge meshes by 5.002 mm and the lash cards by 5.002
+  to 5.016 mm; a rigid test move of the skin carried every follower vertex within 0.002 mm; a lid pulled 5.4 mm over
+  the eye entered the eyeball by 0.043 mm at most. Limits: no tool moves the teeth, and a lash card turns with the
+  skin triangle under its root.
+- **Sculpt mode: the brow cards of a source follow.** The manifest of a source takes an optional `card_parts` list
+  (a key of `cards`, `follow`, a `cover` image whose red channel is the coverage, `hidden`); a reader older than this
+  change refuses a manifest that has it. The studio draws those cards on the head and moves them with a stroke in the
+  same undo step. A sculpt layer can hold the cards' own offsets (`cards` in the file; a layer without them keeps its
+  bytes): with them the cards go exactly where the layer puts them, without them they follow the skin's offsets.
+  `gazeforge sculpt from-head --cards KEY=CARDS.glb` records them, `gazeforge sculpt apply` and the studio's Write
+  head write each card part beside the head as `HEAD.KEY.glb` (same bytes from both, compared by sha256). Measured on
+  one head with 5,449 brow card vertices: a brow pulled up 4.8 mm moved the cards 4.5 mm at most and changed their
+  distance to the skin by 0.17 mm at most; cards placed by another tool came back from their layer within 0.001 mm.
+  Limits: a stroke that stretches the skin makes the band of hairs taller, and the studio draws the cards in one
+  colour with a hard cut.
+- **Sculpt mode: the neck edge lock, a mask brush and a stretch view.** "Lock the neck edge" (on at the start) holds
+  the lowest open edge of the skin and fades the brushes over the 10 mm above it, so a sculpted head still fits its
+  body. The mask brush paints a lock that no brush moves (Ctrl removes it, "Clear mask" removes all of it; both are
+  undo steps), shown in blue while the brush is chosen. "Stretch view" colours each skin triangle by its stretch
+  against the source (`gf_geom::sculpt::stretch`: the two stretch factors of a triangle), and the panel names a new
+  bake of the face map when a factor passes 1.5. Measured on one head: the 92 edge vertices stayed exactly in place
+  under a grab that moved them 4.1 mm with the lock off; skin under a full mask stayed exactly in place under a grab
+  of 6 mm; a brush step in the stretch view took 8.4 to 14.3 ms. Save writes the mask into the layer
+  (optional `mask_vertices` in the header, one value per skin vertex after the offsets; a layer without a mask keeps
+  its bytes) and Load brings it back in the same undo step. Limits: Load and Clear do not look at the locks, and the
+  eye tool still moves an eyeball whose lids are locked.
+- **Fixed: the studio cut every alpha-tested mesh at 0.5 and did not use the mesh's own cut value.** The shader
+  now cuts at the value of the material (a dressed item's `alpha_cutoff`, 0.25 for the lashes and brow cards of a
+  head source). At 0.5 thin hairs fell under the cut in the smaller texture levels: on one lash map 2.8 % of the
+  texels passed at full size and 0.3 % three levels down, so lashes and brow hairs looked sparse in the sculpt
+  mode. An item whose cut value is 0.5 is drawn as before.
+- **Fixed: the studio stopped at the first frame when a mesh without a material was drawn and no character was
+  loaded.** The default material was made only with a character's head. Found by the first window run of the sculpt
+  mode; an offscreen script reproduces the old stop and passes now.
 - **Photo fit: a level front, per-region landmark error, and two opt-in fit modes.** `photo.views` (and
   `character.from_photos`, `level`) rotates a front photo whose eye line tilts until it is level, and every later stage
   reads the levelled image (measured: eye-line tilts of -1.0 and -1.3 deg left 0.11 and 0.05 deg). A profile's pitch is
