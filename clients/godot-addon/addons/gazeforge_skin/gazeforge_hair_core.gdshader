@@ -15,6 +15,9 @@ void vertex() {
 }
 
 void fragment() {
+	if (hair_near_dissolved(VERTEX, FRAGCOORD.xy)) {
+		discard;
+	}
 	vec4 c = hair_surface(UV);
 	strand_view = hair_strand(strand_vertex, NORMAL);
 	card_weight = hair_card_weight(VERTEX, UV);
