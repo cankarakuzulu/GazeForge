@@ -26,7 +26,7 @@ function labelled(text, input, attrs) {
 }
 
 export function mountTimeline(root, pose, api) {
-  const A = { engine: null, clip: emptyClip("clip"), handle: null, t: 0, playing: false, loop: true, speed: 1, picks: [], drag: null, auto: false, gltf: null, sha: "", last: 0, curveDrag: null };
+  const A = { engine: null, clip: emptyClip("clip"), handle: null, t: 0, playing: false, loop: true, speed: 1, picks: [], drag: null, auto: false, gltf: null, sha: "", bytes: null, file: "", last: 0, curveDrag: null };
   const box = el("details", { open: "" });
   box.appendChild(el("summary", {}, tr("anim.title")));
   const status = el("div", { class: "muted" }, tr("anim.status_loading"));
@@ -60,11 +60,12 @@ export function mountTimeline(root, pose, api) {
   easeRow.append(labelled(tr("anim.ease"), easeSel, {}), curve);
   const newBtn = el("button", {}, tr("anim.new"));
   const saveBtn = el("button", {}, tr("anim.save"));
+  const exportBtn = el("button", { title: tr("anim.export_glb_tip") }, tr("anim.export_glb"));
   const clipInput = el("input", { type: "file", accept: ".json", "aria-label": tr("anim.load") });
   const animSel = el("select", { "aria-label": tr("anim.from_character") });
   const importBtn = el("button", {}, tr("anim.import"));
   const fileRow = el("div", { class: "row" });
-  fileRow.append(newBtn, saveBtn, labelled(tr("anim.load"), clipInput, {}));
+  fileRow.append(newBtn, saveBtn, exportBtn, labelled(tr("anim.load"), clipInput, {}));
   const importRow = el("div", { class: "row" });
   importRow.append(labelled(tr("anim.from_character"), animSel, {}), importBtn);
   box.append(status, meta, transport, keyRow, sheet, easeInfo, easeRow, fileRow, importRow);
@@ -338,11 +339,21 @@ export function mountTimeline(root, pose, api) {
   lenIn.addEventListener("change", lengthChange);
   fpsIn.addEventListener("change", lengthChange);
   newBtn.addEventListener("click", () => edit(emptyClip(A.clip.name, A.clip.fps, A.clip.length), tr("anim.undo_new")));
-  saveBtn.addEventListener("click", () => {
-    const clip = { ...A.clip, ...(A.sha ? { character: { glb_sha256: A.sha } } : {}) };
-    const a = el("a", { href: URL.createObjectURL(new Blob([JSON.stringify(clip, null, 1)], { type: "application/json" })), download: `${A.clip.name}.anim.json` });
+  const fullClip = () => ({ ...A.clip, ...(A.sha ? { character: { glb_sha256: A.sha } } : {}) });
+  const download = (data, type, filename) => {
+    const a = el("a", { href: URL.createObjectURL(new Blob([data], { type })), download: filename });
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  saveBtn.addEventListener("click", () => download(JSON.stringify(fullClip(), null, 1), "application/json", `${A.clip.name}.anim.json`));
+  exportBtn.addEventListener("click", () => {
+    if (!A.engine || !A.bytes) return;
+    try {
+      const out = A.engine.bake(fullClip(), A.bytes, A.clip.name);
+      download(out, "model/gltf-binary", `${A.file.replace(/\.glb$/i, "") || "character"}_${A.clip.name}.glb`);
+    } catch (err) {
+      api.toast(message(err));
+    }
   });
   clipInput.addEventListener("change", async () => {
     const f = clipInput.files && clipInput.files[0];
@@ -368,9 +379,11 @@ export function mountTimeline(root, pose, api) {
     }
   });
 
-  pose.onLoad((gltf, sha) => {
+  pose.onLoad((gltf, sha, bytes, file) => {
     A.gltf = gltf;
     A.sha = sha;
+    A.bytes = bytes;
+    A.file = file || "";
     A.playing = false;
     animSel.textContent = "";
     const names = animationNames(gltf);

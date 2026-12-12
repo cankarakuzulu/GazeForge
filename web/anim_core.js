@@ -56,6 +56,20 @@ export class ClipEngine {
     };
   }
 
+  bake(clip, glb, name) {
+    const w = this.w;
+    const put = (bytes) => {
+      const p = w.gf_alloc(bytes.length);
+      new Uint8Array(w.memory.buffer, p, bytes.length).set(bytes);
+      return [p, bytes.length];
+    };
+    const args = [put(this.enc.encode(JSON.stringify(clip))), put(glb), put(this.enc.encode(name))];
+    const n = w.gf_clip_bake(...args.flat());
+    for (const [p, len] of args) w.gf_free(p, len);
+    if (!n) throw new ClipError("anim.error.bake", { reason: this.text(w.gf_clip_error_ptr(), w.gf_clip_error_len()) });
+    return new Uint8Array(w.memory.buffer, w.gf_clip_bake_ptr(), n).slice();
+  }
+
   ease(name, u, handles = DEFAULT_HANDLES) {
     const k = EASES.indexOf(name);
     return this.w.gf_ease(k < 0 ? 999 : k, u, handles[0], handles[1], handles[2], handles[3]);

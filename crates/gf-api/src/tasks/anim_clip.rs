@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 
 use super::Options;
 use super::pose::{BonePose, Pose};
-use crate::anim_glb::{self as ag, Channel};
 
 const FLOAT: u64 = 5126;
 
@@ -71,76 +70,12 @@ pub fn edit_doc(mut doc: Value, ops: &[Value], out: &str) -> Result<Value, Strin
     Ok(json!({"ok": true, "command": "anim-edit", "ops": ops.len(), "tracks": clip.tracks.len(), "length": clip.length, "fps": clip.fps, "out": out}))
 }
 
-struct MeshNode {
-    node: usize,
-    names: Vec<String>,
-    defaults: Vec<f64>,
-}
-
-fn mesh_nodes(doc: &Value, mesh: &str) -> Vec<MeshNode> {
-    let mut out = Vec::new();
-    for (node, names) in ag::morph_nodes(doc) {
-        let m = &doc["meshes"][doc["nodes"][node]["mesh"].as_u64().unwrap_or(0) as usize];
-        if m["name"].as_str() != Some(mesh) {
-            continue;
-        }
-        let defaults = (0..names.len()).map(|i| m["weights"][i].as_f64().unwrap_or(0.0)).collect();
-        out.push(MeshNode { node, names, defaults });
-    }
-    out
-}
 
 pub fn bake_clip(bytes: &[u8], clip: &Clip, name: &str) -> Result<(Vec<u8>, Value), String> {
-    let (doc, _) = gf_io::gltf::chunks(bytes)?;
-    let times = clip.frame_times();
-    let samples: Vec<clip::Sample> = times.iter().map(|&t| clip.sample(t)).collect();
-    let mut channels = Vec::new();
-    let mut weight_meshes: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for track in &clip.tracks {
-        match track {
-            Track::Rotate { bone, .. } => {
-                let node = ag::node_index(&doc, bone).ok_or(format!("the clip moves bone {bone}, which the character has no node for"))?;
-                channels.push(Channel { node, path: "rotation", values: samples.iter().flat_map(|s| s.rotations[bone].map(|x| x as f32)).collect() });
-            }
-            Track::Move { bone, .. } => {
-                let node = ag::node_index(&doc, bone).ok_or(format!("the clip moves bone {bone}, which the character has no node for"))?;
-                channels.push(Channel { node, path: "translation", values: samples.iter().flat_map(|s| s.translations[bone].map(|x| x as f32)).collect() });
-            }
-            Track::Weight { mesh, target, .. } => weight_meshes.entry(mesh.clone()).or_default().push(target.clone()),
-            Track::Number { .. } => {}
-        }
-    }
-    for (mesh, targets) in &weight_meshes {
-        let nodes = mesh_nodes(&doc, mesh);
-        if nodes.is_empty() {
-            return Err(format!("the clip keys morph weights of mesh {mesh}, which the character has no node with morph targets for"));
-        }
-        for n in &nodes {
-            for t in targets {
-                if !n.names.contains(t) {
-                    return Err(format!("the clip keys target {t} of mesh {mesh}; its targets are {}", n.names.join(", ")));
-                }
-            }
-            let mut values = Vec::with_capacity(samples.len() * n.names.len());
-            for s in &samples {
-                for (k, tn) in n.names.iter().enumerate() {
-                    values.push(s.weights.get(&(mesh.clone(), tn.clone())).copied().unwrap_or(n.defaults[k]) as f32);
-                }
-            }
-            channels.push(Channel { node: n.node, path: "weights", values });
-        }
-    }
-    let values: BTreeMap<String, Vec<f64>> = clip.tracks.iter().filter_map(|t| match t {
-        Track::Number { name, .. } => Some((name.clone(), samples.iter().map(|s| s.values[name]).collect())),
-        _ => None,
-    }).collect();
-    let extras = json!({"gazeforge_anim": {"format": clip::FORMAT, "clip": clip.to_json(), "fps": clip.fps, "values": values,
-                                           "events": clip.events.iter().map(|e| json!({"t": e.t, "name": e.name})).collect::<Vec<_>>()}});
-    let n_channels = channels.len();
-    let out = ag::append(bytes, &[ag::Clip { name: name.to_string(), times: times.iter().map(|&t| t as f32).collect(), channels, extras }])?;
-    let want = clip.character["glb_sha256"].as_str();
-    Ok((out, json!({"frames": times.len(), "channels": n_channels, "values": values.keys().collect::<Vec<_>>(), "events": clip.events.len(),
-                    "clip_character_sha256": want, "character_matches_clip": want.map(|h| h == hash(bytes))})))
+    let (out, mut report) = gf_geom::clip_glb::bake(bytes, clip, name)?;
+    let want = clip.character["glb_sha256"].as_str().map(str::to_string);
+    report["character_matches_clip"] = json!(want.map(|h| h == hash(bytes)));
+    Ok((out, report))
 }
 
 pub fn bake_command(opts: &Options) -> Result<Value, String> {

@@ -352,6 +352,44 @@ pub unsafe extern "C" fn gf_clip_close(h: *mut ClipHandle) {
     }
 }
 
+static BAKE_OUT: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+
+fn bake_out() -> std::sync::MutexGuard<'static, Vec<u8>> {
+    BAKE_OUT.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub fn clip_bake(clip_text: &[u8], glb: &[u8], name: &str) -> Result<Vec<u8>, String> {
+    let v: serde_json::Value = serde_json::from_slice(clip_text).map_err(|e| e.to_string())?;
+    let clip = gf_geom::clip::Clip::from_json(&v)?;
+    gf_geom::clip_glb::bake(glb, &clip, name).map(|(bytes, _)| bytes)
+}
+
+/// # Safety
+/// Each pointer addresses the byte count of its length argument, as written by the caller. The result stays in
+/// `gf_clip_bake_ptr` until the next bake.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gf_clip_bake(clip: *const u8, clip_len: usize, glb: *const u8, glb_len: usize, name: *const u8, name_len: usize) -> usize {
+    let name = String::from_utf8_lossy(&copy(name, name_len)).to_string();
+    match clip_bake(&copy(clip, clip_len), &copy(glb, glb_len), &name) {
+        Ok(bytes) => {
+            clip_error().clear();
+            let n = bytes.len();
+            *bake_out() = bytes;
+            n
+        }
+        Err(msg) => {
+            *clip_error() = msg.into_bytes();
+            bake_out().clear();
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gf_clip_bake_ptr() -> *const u8 {
+    bake_out().as_ptr()
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn gf_ease(kind: u32, u: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
     let Some(name) = gf_geom::clip::EASES.get(kind as usize) else { return f64::NAN };
@@ -375,7 +413,7 @@ mod tests {
         let s = h.sample(0.5).to_vec();
         assert_eq!(s, vec![0.0, 0.0, 0.0, 1.0, 5.0, 1.0]);
         assert!(clip_open(b"{}").is_err());
-        assert_eq!(gf_ease(3, 0.5, 0.0, 0.0, 1.0, 1.0), (std::f64::consts::PI / 4.0).sin());
+        assert!((gf_ease(3, 0.5, 0.0, 0.0, 1.0, 1.0) - (std::f64::consts::PI / 4.0).sin()).abs() < 1e-15);
         assert!(gf_ease(99, 0.5, 0.0, 0.0, 1.0, 1.0).is_nan());
     }
 

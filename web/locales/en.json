@@ -1981,5 +1981,8 @@
  "sculpt.undo.mask": "Sculpt: mask",
  "sculpt.undo.mask_clear": "Sculpt: clear mask",
  "sculpt.undo.clear": "Sculpt: clear",
- "sculpt.undo.load": "Sculpt: load layer"
+ "sculpt.undo.load": "Sculpt: load layer",
+ "anim.export_glb": "Export with the character (.glb)",
+ "anim.export_glb_tip": "Write a copy of the character file with this clip as a glTF animation, for a game engine",
+ "anim.error.bake": "The clip did not export: {reason}"
 }

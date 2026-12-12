@@ -428,9 +428,9 @@ function mount(root, api) {
   };
 
   const loadCharacter = async (file) => {
-    let rig, gltf, sha = "", textures = [];
+    let rig, gltf, sha = "", textures = [], buffer = null;
     try {
-      const buffer = await file.arrayBuffer();
+      buffer = await file.arrayBuffer();
       gltf = parseGlb(buffer);
       sha = await sha256Hex(buffer).catch(() => "");
       rig = new Rig(gltf);
@@ -490,7 +490,7 @@ function mount(root, api) {
     }
     api.frameMeshes(all);
     draw();
-    for (const f of hooks.load) f(gltf, sha);
+    for (const f of hooks.load) f(gltf, sha, new Uint8Array(buffer), file.name);
   };
 
   const pickBone = (hit) => {
