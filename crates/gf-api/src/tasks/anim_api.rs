@@ -1,0 +1,92 @@
+use serde_json::{Value, json};
+
+use crate::Ctx;
+use crate::commands::{obj, shape};
+use crate::error::ApiError;
+
+use super::Options;
+use super::anim_clip;
+
+fn text(description: &str) -> Value {
+    json!({"type": "string", "minLength": 1, "description": description})
+}
+
+fn run(input: &Value, task: fn(&Options) -> Result<Value, String>) -> Result<Value, ApiError> {
+    task(&super::api::options(input)).map_err(|e| ApiError::invalid(e).hint("commands.list shows the input schema of each animation command"))
+}
+
+pub fn sample_input() -> Value {
+    obj(
+        json!({"clip": text("path of a gazeforge-anim/1 clip file"),
+               "t": {"type": "number", "description": "time in seconds; outside the clip it holds the first or last key"},
+               "out": text("optional path to write the sampled pose as a gazeforge-pose/1 file")}),
+        &["clip", "t"],
+    )
+}
+
+pub fn sample_output() -> Value {
+    shape(json!({"pose": {"description": "gazeforge-pose/1: q_local / t_local per bone"},
+                 "weights": {"type": "array", "description": "morph weights {mesh, target, v}"},
+                 "values": {"description": "named values"}, "length": {"type": "number"}}))
+}
+
+pub fn sample(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
+    run(input, anim_clip::sample_command)
+}
+
+pub fn edit_input() -> Value {
+    obj(
+        json!({"clip": text("optional path of the clip to edit; without it the edit starts from an empty clip (30 fps, 2 s)"),
+               "ops": {"type": "array", "minItems": 1, "items": {"type": "object"},
+                       "description": "edits in order, the designer timeline's own: {op: new, name, fps, length} | {op: key, track, t, value, ease?, handles?} | {op: remove, picks} | {op: move, picks, dt} | {op: ease, picks, ease, handles?} | {op: length, length, fps} | {op: name, name}. track is a track header: {kind: bone, bone} (value q_local [x, y, z, w]), {kind: move, bone} (t_local [x, y, z]), {kind: weight, mesh, target} or {kind: value, name} (a number). picks is [{id, t}] with id bone/NAME, move/NAME, weight/MESH/TARGET or value/NAME. A key snaps to the frame; handles are 4 numbers for the cubic ease"},
+               "out": text("path to write the edited clip")}),
+        &["ops", "out"],
+    )
+}
+
+pub fn edit_output() -> Value {
+    shape(json!({"ops": {"type": "integer"}, "tracks": {"type": "integer"}, "length": {"type": "number"}, "fps": {"type": "number"}, "out": {"type": "string"}}))
+}
+
+pub fn edit(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
+    let ops = input["ops"].as_array().cloned().unwrap_or_default();
+    let base = match input["clip"].as_str() {
+        Some(p) => serde_json::from_str(&std::fs::read_to_string(p).map_err(|e| ApiError::invalid(format!("{p}: {e}")))?).map_err(|e| ApiError::invalid(format!("{p}: {e}")))?,
+        None => gf_geom::clip_edit::empty_clip("clip", 30.0, 2.0),
+    };
+    let out = input["out"].as_str().unwrap_or_default();
+    anim_clip::edit_doc(base, &ops, out).map_err(|e| ApiError::invalid(e).hint("each op is one the designer timeline makes; the error names the op index"))
+}
+
+pub fn import_input() -> Value {
+    obj(
+        json!({"character": text("path of a .glb that holds the animation"),
+               "animation": text("name of the animation in the file"),
+               "out": text("path to write the clip"),
+               "fps": {"type": "number", "minimum": 0.001, "description": "frame rate of the clip (default: estimated from the key times)"},
+               "frames": {"type": "string", "enum": ["on", "off"], "description": "on: a key on every frame as in the file; off (default): keys reduced where linear interpolation holds"}}),
+        &["character", "animation", "out"],
+    )
+}
+
+pub fn import(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
+    run(input, anim_clip::import_command)
+}
+
+pub fn bake_input() -> Value {
+    obj(
+        json!({"clip": text("path of a gazeforge-anim/1 clip file"),
+               "character": text("path of the character .glb to add the animation to"),
+               "out": text("path to write the .glb with the animation"),
+               "name": text("name of the animation in the .glb (default: the clip name)")}),
+        &["clip", "character", "out"],
+    )
+}
+
+pub fn bake(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
+    run(input, anim_clip::bake_command)
+}
+
+pub fn file_output() -> Value {
+    shape(json!({"out": {"type": "string"}, "report": {"description": "what was written and what was skipped"}}))
+}

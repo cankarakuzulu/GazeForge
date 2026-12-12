@@ -11,7 +11,7 @@ use gf_io::store::Store;
 use serde_json::{Map, Value, json};
 
 use crate::error::{self, ApiError};
-use crate::tasks::api;
+use crate::tasks::{anim_api, api};
 use crate::{CommandDef, Ctx, Kind, anim, body, designer, eyes, fabric, grid, jobs, photo, photo_fit, photo_gate, project, registry, skin, skin_body, skin_work, sources, wear, wizards};
 
 pub static REGISTRY: &[CommandDef] = &[
@@ -698,6 +698,42 @@ pub static REGISTRY: &[CommandDef] = &[
         input: anim::csv_input,
         output: anim::output,
         run: anim::from_csv,
+    },
+    CommandDef {
+        name: "animation.sample",
+        kind: Kind::Query,
+        summary: "Sample a gazeforge-anim/1 clip at a time: the pose (q_local / t_local per bone, a gazeforge-pose/1 document), morph weights and named values (argv anim-sample).",
+        limits: "Reach and face tracks are refused until they are built. With out, the pose is also written as a file.",
+        input: anim_api::sample_input,
+        output: anim_api::sample_output,
+        run: anim_api::sample,
+    },
+    CommandDef {
+        name: "animation.edit",
+        kind: Kind::Mutation,
+        summary: "Apply the designer timeline's key edits (new, key, remove, move, ease, length, name) to a clip, in order, and write the result (argv anim-edit; the same functions as the designer).",
+        limits: "Keys snap to the clip's frames; a key on a frame that has one replaces it. The result is checked as a clip before it is written; a failed op names its index and nothing is written.",
+        input: anim_api::edit_input,
+        output: anim_api::edit_output,
+        run: anim_api::edit,
+    },
+    CommandDef {
+        name: "animation.import",
+        kind: Kind::Mutation,
+        summary: "Read an animation of a .glb into a gazeforge-anim/1 clip: rotation, translation and morph weight channels (argv anim-import).",
+        limits: "Scale channels are listed as ignored in the report; CUBICSPLINE channels are refused. A .glb made by animation.bake gives back its clip exactly (it is stored in the animation extras).",
+        input: anim_api::import_input,
+        output: anim_api::file_output,
+        run: anim_api::import,
+    },
+    CommandDef {
+        name: "animation.bake",
+        kind: Kind::Mutation,
+        summary: "Write a clip into a copy of a character .glb as a glTF animation (sampled at the clip's fps), for a game engine (argv anim-bake).",
+        limits: "Every track must name a bone, mesh or morph target the file has, or the bake is refused with the name. The clip is also stored in the animation extras, so animation.import gives it back exactly.",
+        input: anim_api::bake_input,
+        output: anim_api::file_output,
+        run: anim_api::bake,
     },
     CommandDef {
         name: "store.import_pack",
