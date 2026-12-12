@@ -44,8 +44,8 @@ impl World {
         if !keep_picks {
             b.picks.clear();
         }
-        let tracks = b.clip["tracks"].as_array().cloned().unwrap_or_default();
-        b.picks.retain(|p| tracks.iter().any(|t| clip_edit::track_id(t) == p.id && t["keys"].as_array().is_some_and(|k| k.iter().any(|k| k["t"].as_f64() == Some(p.t)))));
+        let clip = b.clip.clone();
+        b.picks.retain(|p| clip_edit::has_pick(&clip, p));
         b.t = b.t.min(b.length());
         let label = b.label.clone();
         self.pose_show_sample();
@@ -122,6 +122,81 @@ impl World {
         let label = trf("anim.undo_key_reach", &[("bone", &b.reach_end), ("t", &format!("{:.3}", b.t))]);
         match clip_edit::key_at(&b.clip, &spec, b.t, value, "linear", None) {
             Some(next) => self.anim_edit(next, label, true),
+            None => Ok(()),
+        }
+    }
+
+    pub fn anim_key_weight(&mut self) -> Result<(), String> {
+        let b = &self.body;
+        if b.morph_mesh.is_empty() || b.morph_target.is_empty() {
+            return Ok(());
+        }
+        let spec = json!({"kind": "weight", "mesh": b.morph_mesh, "target": b.morph_target});
+        let label = trf("anim.undo_key_weight", &[("target", &b.morph_target), ("mesh", &b.morph_mesh), ("t", &format!("{:.3}", b.t))]);
+        match clip_edit::key_at(&b.clip, &spec, b.t, json!(b.morph_value), "linear", None) {
+            Some(next) => self.anim_edit(next, label, true),
+            None => Ok(()),
+        }
+    }
+
+    pub fn anim_preview_weight(&mut self) {
+        let b = &mut self.body;
+        if b.morph_mesh.is_empty() || b.morph_target.is_empty() {
+            return;
+        }
+        b.morph_weights.insert((b.morph_mesh.clone(), b.morph_target.clone()), b.morph_value);
+        b.dirty = true;
+    }
+
+    pub fn anim_key_value(&mut self) -> Result<(), String> {
+        let b = &self.body;
+        let name = b.value_name.trim().to_string();
+        if name.is_empty() {
+            return Ok(());
+        }
+        let label = trf("anim.undo_key_value", &[("name", &name), ("t", &format!("{:.3}", b.t))]);
+        match clip_edit::key_at(&b.clip, &json!({"kind": "value", "name": name}), b.t, json!(b.value_number), "linear", None) {
+            Some(next) => self.anim_edit(next, label, true),
+            None => Ok(()),
+        }
+    }
+
+    pub fn anim_add_event(&mut self) -> Result<(), String> {
+        let b = &self.body;
+        let name = b.event_name.trim().to_string();
+        if name.is_empty() {
+            return Ok(());
+        }
+        let label = trf("anim.undo_event", &[("name", &name), ("t", &format!("{:.3}", b.t))]);
+        match clip_edit::add_event(&b.clip, b.t, &name) {
+            Some(next) => self.anim_edit(next, label, true),
+            None => Ok(()),
+        }
+    }
+
+    pub fn anim_face_load(&mut self, path: &str) -> Result<(), String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let take: Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+        let name = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |f| f.to_string_lossy().to_string());
+        let Some(next) = clip_edit::set_face(&self.body.clip, &name, self.body.face_start, Some(&take))? else { return Ok(()) };
+        let clip = Clip::from_json(&next).map_err(|e| trf("anim.error.clip", &[("reason", &e)]))?;
+        clip.sample(0.0, self.body.character.as_ref().map(|c| &c.rig))?;
+        self.anim_edit(next, trf("anim.undo_face", &[("name", &name)]), true)
+    }
+
+    pub fn anim_face_start(&mut self, start: f64) -> Result<(), String> {
+        let Some(name) = self.body.face_track().and_then(|t| t["clip"].as_str().map(str::to_string)) else {
+            return Err(tr("anim.error.no_face").to_string());
+        };
+        match clip_edit::set_face(&self.body.clip, &name, start, None)? {
+            Some(next) => self.anim_edit(next, trf("anim.undo_face_start", &[("start", &format!("{start:.3}"))]), true),
+            None => Ok(()),
+        }
+    }
+
+    pub fn anim_face_remove(&mut self) -> Result<(), String> {
+        match clip_edit::remove_face(&self.body.clip) {
+            Some(next) => self.anim_edit(next, tr("anim.undo_face_remove").to_string(), true),
             None => Ok(()),
         }
     }
@@ -249,6 +324,46 @@ impl World {
                 }
                 self.anim_key_reach()?;
             }
+            "weight" | "key_weight" => {
+                let b = &mut self.body;
+                if let Some(v) = text("mesh") {
+                    b.morph_mesh = v.into();
+                }
+                if let Some(v) = text("target") {
+                    b.morph_target = v.into();
+                }
+                if let Some(v) = num("v") {
+                    b.morph_value = v;
+                }
+                if text("do") == Some("weight") {
+                    self.anim_preview_weight();
+                } else {
+                    self.anim_key_weight()?;
+                }
+            }
+            "key_value" => {
+                if let Some(v) = text("name") {
+                    self.body.value_name = v.into();
+                }
+                if let Some(v) = num("v") {
+                    self.body.value_number = v;
+                }
+                self.anim_key_value()?;
+            }
+            "event" => {
+                if let Some(v) = text("name") {
+                    self.body.event_name = v.into();
+                }
+                self.anim_add_event()?;
+            }
+            "face" => {
+                if let Some(v) = num("start") {
+                    self.body.face_start = v;
+                }
+                self.anim_face_load(text("path").ok_or("anim face needs path")?)?;
+            }
+            "face_start" => self.anim_face_start(num("start").ok_or("anim face_start needs start")?)?,
+            "face_remove" => self.anim_face_remove()?,
             "auto" => self.body.auto = step["on"] != false,
             "pick" => {
                 let p = Pick { id: text("id").ok_or("anim pick needs id")?.to_string(), t: num("t").ok_or("anim pick needs t")? };
@@ -286,10 +401,11 @@ impl World {
                 let clip = self.body.compiled.as_ref().ok_or("the clip does not compile")?;
                 let rig = self.body.character.as_ref().map(|c| &c.rig);
                 let s = clip.sample(num("t").unwrap_or(self.body.t), rig)?;
-                return Ok(json!({"rotations": s.rotations, "translations": s.translations}));
+                let weights: Vec<Value> = s.weights.iter().map(|((m, t), v)| json!({"mesh": m, "target": t, "v": v})).collect();
+                return Ok(json!({"rotations": s.rotations, "translations": s.translations, "weights": weights, "values": s.values, "face": s.face}));
             }
             "state" => {}
-            other => return Err(format!("unknown anim step {other:?} (load, import, time, key_bone, key_all, key_reach, auto, pick, ease, move, delete, rename, length, new, save, play, sample, state)")),
+            other => return Err(format!("unknown anim step {other:?} (load, import, time, key_bone, key_all, key_reach, weight, key_weight, key_value, event, face, face_start, face_remove, auto, pick, ease, move, delete, rename, length, new, save, play, sample, state)")),
         }
         self.body_pose_poll();
         let picks: Vec<Value> = self.body.picks.iter().map(|p| json!({"id": p.id, "t": p.t})).collect();
@@ -468,6 +584,7 @@ impl Studio<'_> {
             }
         });
         self.reach_rows(ui, c);
+        self.morph_rows(ui, c);
         self.key_sheet(ui);
         let picks = self.world.body.picks.len();
         ui.label(egui::RichText::new(if picks > 0 { trf("anim.keys_picked", &[("n", &picks)]) } else { tr("anim.no_keys_picked").to_string() }).weak());
@@ -579,6 +696,117 @@ impl Studio<'_> {
         }
     }
 
+    fn morph_rows(&mut self, ui: &mut egui::Ui, c: &crate::body_pose::Character) {
+        let meshes = c.morph_meshes();
+        let b = &mut self.world.body;
+        let pick = b.picks.first().cloned().filter(|p| p.id.starts_with("weight/") || p.id.starts_with("value/"));
+        if pick != b.value_shown {
+            if let (Some(p), Some(k)) = (&pick, b.first_pick())
+                && let Some(t) = b.clip["tracks"].as_array().and_then(|ts| ts.iter().find(|t| clip_edit::track_id(t) == p.id)).cloned()
+            {
+                let v = k["v"].as_f64().unwrap_or(0.0);
+                if t["kind"] == "weight" {
+                    b.morph_mesh = t["mesh"].as_str().unwrap_or_default().into();
+                    b.morph_target = t["target"].as_str().unwrap_or_default().into();
+                    b.morph_value = v;
+                } else {
+                    b.value_name = t["name"].as_str().unwrap_or_default().into();
+                    b.value_number = v;
+                }
+            }
+            b.value_shown = pick;
+        }
+        let mut shown = false;
+        ui.horizontal(|ui| {
+            ui.label(tr("anim.morph_mesh"));
+            egui::ComboBox::from_id_salt("anim_morph_mesh").width(130.0).selected_text(b.morph_mesh.clone()).show_ui(ui, |ui| {
+                for m in meshes.keys() {
+                    if ui.selectable_value(&mut b.morph_mesh, m.clone(), m).changed() {
+                        shown = true;
+                    }
+                }
+            });
+            ui.label(tr("anim.morph_target"));
+            let targets = meshes.get(&b.morph_mesh).cloned().unwrap_or_default();
+            if !targets.contains(&b.morph_target) {
+                b.morph_target = targets.first().cloned().unwrap_or_default();
+                shown = true;
+            }
+            egui::ComboBox::from_id_salt("anim_morph_target").width(150.0).selected_text(b.morph_target.clone()).show_ui(ui, |ui| {
+                for n in &targets {
+                    if ui.selectable_value(&mut b.morph_target, n.clone(), n).changed() {
+                        shown = true;
+                    }
+                }
+            });
+        });
+        if shown {
+            let d = c.parts.iter().find(|p| p.mesh_name == b.morph_mesh).and_then(|p| p.target_names.iter().position(|n| *n == b.morph_target).map(|k| p.defaults[k])).unwrap_or(0.0);
+            b.morph_value = b.weight_of(&b.morph_mesh, &b.morph_target, d);
+        }
+        let (mut preview, mut key_w, mut key_v, mut event) = (false, false, false, false);
+        ui.horizontal(|ui| {
+            ui.label(tr("anim.morph_value"));
+            preview = ui.add(egui::DragValue::new(&mut b.morph_value).speed(0.01).max_decimals(3)).changed();
+            key_w = ui.add_enabled(!b.morph_mesh.is_empty() && !b.morph_target.is_empty(), egui::Button::new(tr("anim.key_weight"))).on_hover_text(tr("anim.key_weight_tip")).clicked();
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr("anim.value_name"));
+            ui.add(egui::TextEdit::singleline(&mut b.value_name).desired_width(110.0));
+            ui.label(tr("anim.value_number"));
+            ui.add(egui::DragValue::new(&mut b.value_number).speed(0.01).max_decimals(3));
+            key_v = ui.add_enabled(!b.value_name.trim().is_empty(), egui::Button::new(tr("anim.key_value"))).on_hover_text(tr("anim.key_value_tip")).clicked();
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr("anim.event_name"));
+            ui.add(egui::TextEdit::singleline(&mut b.event_name).desired_width(110.0));
+            event = ui.add_enabled(!b.event_name.trim().is_empty(), egui::Button::new(tr("anim.add_event"))).on_hover_text(tr("anim.add_event_tip")).clicked();
+        });
+
+        ui.horizontal(|ui| {
+            browse::field(ui, &mut self.s.browse, "anim.face_take", &mut self.world.body.face_file, tr("anim.face_take"), FilePick::Open(".json".into()));
+        });
+        let b = &mut self.world.body;
+        let face = b.face_track().map(|t| t["start"].as_f64().unwrap_or(0.0));
+        if face != b.face_shown {
+            if let Some(st) = face {
+                b.face_start = st;
+            }
+            b.face_shown = face;
+        }
+        let (mut start_done, mut remove, mut load_btn) = (false, false, false);
+        ui.horizontal(|ui| {
+            ui.label(tr("anim.face_start"));
+            let r = ui.add(egui::DragValue::new(&mut b.face_start).speed(0.01).max_decimals(3).range(0.0..=f64::MAX));
+            start_done = face.is_some() && (r.drag_stopped() || r.lost_focus()) && face != Some(b.face_start);
+            load_btn = ui.add_enabled(!b.face_file.trim().is_empty(), egui::Button::new(tr("anim.load"))).on_hover_text(tr("anim.face_take_tip")).clicked();
+            remove = ui.add_enabled(face.is_some(), egui::Button::new(tr("anim.face_remove"))).clicked();
+        });
+        let start = b.face_start;
+        let path = b.face_file.trim().to_string();
+        let r = if preview {
+            self.world.anim_preview_weight();
+            Ok(())
+        } else if key_w {
+            self.world.anim_key_weight()
+        } else if key_v {
+            self.world.anim_key_value()
+        } else if event {
+            self.world.anim_add_event()
+        } else if load_btn && !path.is_empty() {
+            self.world.anim_face_load(&path)
+        } else if start_done {
+            self.world.anim_face_start(start)
+        } else if remove {
+            self.world.anim_face_remove()
+        } else {
+            Ok(())
+        };
+        if let Err(e) = r {
+            self.world.body.message = e;
+        }
+    }
+
     fn key_sheet(&mut self, ui: &mut egui::Ui) {
         let rows = self.world.body.track_rows();
         let len = self.world.body.length().max(1e-6);
@@ -618,10 +846,17 @@ impl Studio<'_> {
             for (r, (id, label, keys)) in rows.iter().enumerate() {
                 let y = rect.top() + RULER_H + r as f32 * ROW_H + ROW_H / 2.0;
                 p.text(egui::pos2(rect.left() + 4.0, y), egui::Align2::LEFT_CENTER, label, font.clone(), egui::Color32::from_gray(200));
+                if id == "face"
+                    && let Some((s0, s1)) = self.world.body.face_span()
+                {
+                    let (x0, x1) = (x_of(s0.clamp(0.0, len)), x_of(s1.clamp(0.0, len)));
+                    p.rect_filled(egui::Rect::from_min_max(egui::pos2(x0, y - 3.0), egui::pos2(x1.max(x0 + 1.0), y + 3.0)), 1.0, egui::Color32::from_rgb(93, 127, 214));
+                }
+                let event_row = id.starts_with("event/");
                 for (t, _) in keys {
                     let picked = self.world.body.picks.iter().any(|q| q.id == *id && q.t == *t);
                     let x = x_of(if picked { (t + drag_dt).clamp(0.0, len) } else { *t });
-                    let c = if picked { egui::Color32::from_rgb(90, 200, 255) } else { egui::Color32::from_rgb(240, 170, 60) };
+                    let c = if picked { egui::Color32::from_rgb(90, 200, 255) } else if event_row { egui::Color32::from_rgb(127, 209, 139) } else { egui::Color32::from_rgb(240, 170, 60) };
                     let d = 4.0;
                     p.add(egui::Shape::convex_polygon(vec![egui::pos2(x, y - d), egui::pos2(x + d, y), egui::pos2(x, y + d), egui::pos2(x - d, y)], c, egui::Stroke::NONE));
                 }

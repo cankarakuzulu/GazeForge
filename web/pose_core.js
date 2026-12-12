@@ -144,7 +144,20 @@ export class Rig {
     return out;
   }
 
-  skinned(pose, only = null, world = false) {
+  morphed(m, weights) {
+    if (!weights || !weights.some((w) => w)) return [m.positions, m.normals];
+    const P = Float32Array.from(m.positions), N = m.normals ? Float32Array.from(m.normals) : null;
+    const t = m.morphs();
+    weights.forEach((w, k) => {
+      if (!w) return;
+      const d = t[k];
+      if (d.positions) for (let i = 0; i < P.length; i++) P[i] += w * d.positions[i];
+      if (N && d.normals) for (let i = 0; i < N.length; i++) N[i] += w * d.normals[i];
+    });
+    return [P, N];
+  }
+
+  skinned(pose, only = null, world = false, weightsOf = null) {
     const G = this.globals(pose);
     const res = [];
     for (const [index, m] of this.meshes.entries()) {
@@ -152,8 +165,9 @@ export class Rig {
       const sk = this.skins.get(m.skin);
       const meshInv = world ? null : inv4(G[m.node]);
       const S = sk.joints.map((j, k) => (world ? mul4(G[j], sk.ibm[k]) : mul4(meshInv, mul4(G[j], sk.ibm[k]))));
-      const n = m.positions.length / 3;
-      const P = new Float32Array(n * 3), N = m.normals ? new Float32Array(n * 3) : null;
+      const [base, baseN] = this.morphed(m, weightsOf && m.targetNames.length ? weightsOf(m) : null);
+      const n = base.length / 3;
+      const P = new Float32Array(n * 3), N = baseN ? new Float32Array(n * 3) : null;
       const acc = new Float64Array(12);
       for (let v = 0; v < n; v++) {
         acc.fill(0);
@@ -168,10 +182,10 @@ export class Rig {
           }
         }
         if (tot <= 0) throw new PoseError("pose.error.no_weight", { mesh: m.name, vertex: v });
-        const x = m.positions[v * 3], y = m.positions[v * 3 + 1], z = m.positions[v * 3 + 2];
+        const x = base[v * 3], y = base[v * 3 + 1], z = base[v * 3 + 2];
         for (let r = 0; r < 3; r++) P[v * 3 + r] = (acc[r * 4] * x + acc[r * 4 + 1] * y + acc[r * 4 + 2] * z + acc[r * 4 + 3]) / tot;
         if (N) {
-          const a = m.normals[v * 3], b = m.normals[v * 3 + 1], c = m.normals[v * 3 + 2];
+          const a = baseN[v * 3], b = baseN[v * 3 + 1], c = baseN[v * 3 + 2];
           const nx = acc[0] * a + acc[1] * b + acc[2] * c, ny = acc[4] * a + acc[5] * b + acc[6] * c, nz = acc[8] * a + acc[9] * b + acc[10] * c;
           const l = Math.hypot(nx, ny, nz) || 1;
           N[v * 3] = nx / l; N[v * 3 + 1] = ny / l; N[v * 3 + 2] = nz / l;

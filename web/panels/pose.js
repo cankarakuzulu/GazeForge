@@ -71,7 +71,7 @@ async function imageRgba(gltf, imageIndex) {
 }
 
 function mount(root, api) {
-  const S = { rig: null, name: "", degrees: {}, root: null, moves: new Map(), bone: "", drawn: 0, textures: [], pending: false, joints: true, turn: 1, shown: new Set(), rings: true, ringR: 0.08, globals: null, grab: null, ik: null, ikArm: false, keepEnd: true };
+  const S = { rig: null, name: "", degrees: {}, root: null, moves: new Map(), bone: "", drawn: 0, textures: [], pending: false, joints: true, turn: 1, shown: new Set(), rings: true, ringR: 0.08, globals: null, grab: null, ik: null, ikArm: false, keepEnd: true, morph: { weights: new Map(), face: new Map() } };
   const status = el("div", { class: "muted" }, tr("pose.status_empty"));
   const glbInput = el("input", { type: "file", accept: ".glb", "aria-label": tr("pose.load_character") });
   const loadRow = el("label", { class: "row" }, `${tr("pose.load_character")} `);
@@ -194,6 +194,13 @@ function mount(root, api) {
   const jointName = (i) => S.rig.nodes[i].name;
   const posable = () => [...S.rig.jointSet].filter((i) => jointName(i) !== undefined && S.rig.byName.get(jointName(i)) === i).sort((a, b) => a - b);
 
+  const weightsOf = (m) => m.targetNames.map((n, k) => {
+    const w = S.morph.weights.get(`${m.meshName}/${n}`);
+    if (w !== undefined) return w;
+    const f = S.morph.face.get(n);
+    return f !== undefined ? f : m.defaults[k];
+  });
+
   const drawnPose = () => {
     const p = S.rig.poseFromDegrees(S.degrees, S.root);
     for (const [name, t] of S.moves) {
@@ -208,7 +215,7 @@ function mount(root, api) {
     let out;
     try {
       const p = drawnPose();
-      out = S.rig.skinned(p, S.shown, true);
+      out = S.rig.skinned(p, S.shown, true, weightsOf);
     } catch (err) {
       api.toast(message(err));
       return;
@@ -341,6 +348,12 @@ function mount(root, api) {
       return api.toClient([S.turn * m[3], -S.turn * m[11], m[7]], r.left + r.width / 2, r.top + r.height / 2);
     },
     ik: () => (S.ik ? { miss: S.ik.miss, reachable: S.ik.reachable, swivel: S.ik.swivel } : null),
+    meshWorld: (name) => {
+      const k = S.rig ? S.rig.meshes.findIndex((m) => m.name === name) : -1;
+      if (k < 0) return null;
+      const r = S.rig.skinned(drawnPose(), new Set([k]), true, weightsOf).meshes[0];
+      return { positions: Array.from(r.positions), weights: weightsOf(S.rig.meshes[k]) };
+    },
     world: () => {
       if (!S.rig || !S.globals) return null;
       const out = {};
@@ -465,6 +478,7 @@ function mount(root, api) {
     S.degrees = {};
     S.root = null;
     S.moves = new Map();
+    S.morph = { weights: new Map(), face: new Map() };
     S.bone = "";
     S.turn = facesBack(rig) ? -1 : 1;
     turnBox.checked = S.turn < 0;
@@ -581,6 +595,20 @@ function mount(root, api) {
   mountTimeline(root, {
     rig: () => S.rig,
     globals: () => (S.rig ? S.rig.globals(drawnPose()) : null),
+    morphMeshes: () => {
+      const out = new Map();
+      if (S.rig) for (const m of S.rig.meshes) if (m.targetNames.length && !out.has(m.meshName)) out.set(m.meshName, m.targetNames.slice());
+      return out;
+    },
+    weight: (mesh, target) => {
+      const w = S.morph.weights.get(`${mesh}/${target}`);
+      if (w !== undefined) return w;
+      const m = S.rig && S.rig.meshes.find((x) => x.meshName === mesh);
+      const k = m ? m.targetNames.indexOf(target) : -1;
+      const f = S.morph.face.get(target);
+      return f !== undefined ? f : k >= 0 ? m.defaults[k] : 0;
+    },
+    previewWeight: (mesh, target, w) => { S.morph.weights.set(`${mesh}/${target}`, w); schedule(); },
     bone: () => S.bone,
     posedBones: () => [...new Set([...Object.keys(S.degrees), ...(S.root && S.root.name ? [S.root.name] : []), ...S.moves.keys()])],
     boneValue: (name) => {
@@ -593,6 +621,7 @@ function mount(root, api) {
       return out;
     },
     showSample: (s) => {
+      S.morph = { weights: s.weights || new Map(), face: s.face || new Map() };
       for (const [name, q] of s.rotations) {
         const i = restIndex(name);
         if (i < 0) continue;

@@ -1,5 +1,5 @@
 import { tr } from "../i18n.js";
-import { EASES, DEFAULT_HANDLES, ClipError, loadClipEngine, emptyClip, keyAt, removeKeys, moveKeys, setEase, setLength, trackId, animationNames, importAnimation } from "../anim_core.js";
+import { EASES, DEFAULT_HANDLES, ClipError, loadClipEngine, emptyClip, keyAt, removeKeys, moveKeys, setEase, setLength, trackId, eventId, setFace, removeFace, addEvent, animationNames, importAnimation } from "../anim_core.js";
 import { inv4 } from "../pose_core.js";
 
 const SPEEDS = [0.25, 0.5, 1, 2];
@@ -68,6 +68,26 @@ export function mountTimeline(root, pose, api) {
   const reachRow2 = el("div", { class: "row" });
   reachRow2.append(labelled(tr("anim.reach_swivel"), swivelIn, together), labelled(tr("anim.reach_weight"), weightIn, together),
     labelled(tr("anim.reach_keep_end"), keepBox, { ...together, title: tr("anim.reach_keep_end_tip") }), keyReach);
+  const morphMesh = el("select", { "aria-label": tr("anim.morph_mesh") });
+  const morphTarget = el("select", { "aria-label": tr("anim.morph_target") });
+  const morphIn = el("input", { type: "number", min: "0", max: "1", step: "0.05", value: "0", style: "width:4.5em", "aria-label": tr("anim.morph_value") });
+  const keyWeight = el("button", { title: tr("anim.key_weight_tip") }, tr("anim.key_weight"));
+  const weightRow = el("div", { class: "row" });
+  weightRow.append(labelled(tr("anim.morph_mesh"), morphMesh, together), labelled(tr("anim.morph_target"), morphTarget, together),
+    labelled(tr("anim.morph_value"), morphIn, together), keyWeight);
+  const valueName = el("input", { type: "text", value: "", style: "width:8em", "aria-label": tr("anim.value_name") });
+  const valueIn = el("input", { type: "number", step: "0.05", value: "0", style: "width:4.5em", "aria-label": tr("anim.value_number") });
+  const keyValue = el("button", { title: tr("anim.key_value_tip") }, tr("anim.key_value"));
+  const eventName = el("input", { type: "text", value: "", style: "width:8em", "aria-label": tr("anim.event_name") });
+  const addEventBtn = el("button", { title: tr("anim.add_event_tip") }, tr("anim.add_event"));
+  const valueRow = el("div", { class: "row" });
+  valueRow.append(labelled(tr("anim.value_name"), valueName, together), labelled(tr("anim.value_number"), valueIn, together), keyValue,
+    labelled(tr("anim.event_name"), eventName, together), addEventBtn);
+  const faceInput = el("input", { type: "file", accept: ".json", "aria-label": tr("anim.face_take") });
+  const faceStart = el("input", { type: "number", step: "0.05", value: "0", style: "width:4.5em", "aria-label": tr("anim.face_start") });
+  const faceRemove = el("button", {}, tr("anim.face_remove"));
+  const faceRow = el("div", { class: "row" });
+  faceRow.append(labelled(tr("anim.face_take"), faceInput, { ...together, title: tr("anim.face_take_tip") }), labelled(tr("anim.face_start"), faceStart, together), faceRemove);
   const sheet = el("canvas", { width: "560", height: "120", style: "width:100%;height:120px;background:#15171b;border:1px solid #333;cursor:pointer", "aria-label": tr("anim.sheet") });
   const easeSel = el("select", { "aria-label": tr("anim.ease") });
   for (const e of EASES) easeSel.appendChild(el("option", { value: e }, tr(`anim.ease.${e}`)));
@@ -85,7 +105,7 @@ export function mountTimeline(root, pose, api) {
   fileRow.append(newBtn, saveBtn, exportBtn, labelled(tr("anim.load"), clipInput, {}));
   const importRow = el("div", { class: "row" });
   importRow.append(labelled(tr("anim.from_character"), animSel, {}), importBtn);
-  box.append(status, meta, transport, keyRow, reachRow, reachRow2, sheet, easeInfo, easeRow, fileRow, importRow);
+  box.append(status, meta, transport, keyRow, reachRow, reachRow2, weightRow, valueRow, faceRow, sheet, easeInfo, easeRow, fileRow, importRow);
   root.appendChild(box);
 
   const bindRig = () => {
@@ -109,6 +129,21 @@ export function mountTimeline(root, pose, api) {
   };
 
   const tracks = () => A.clip.tracks;
+  const faceTrack = () => A.clip.tracks.find((t2) => t2.kind === "face");
+  const rows = () => {
+    const out = A.clip.tracks.map((t2) => ({ id: trackId(t2), track: t2, keys: t2.keys || [] }));
+    const names = [...new Set((A.clip.events || []).map((e) => e.name))];
+    for (const n of names) out.push({ id: eventId({ name: n }), event: n, keys: A.clip.events.filter((e) => e.name === n) });
+    return out;
+  };
+  const rowLabel = (r) => {
+    if (r.event !== undefined) return `${r.event} · ${tr("anim.kind.event")}`;
+    const t2 = r.track;
+    return `${t2.bone || t2.name || t2.chain_end || t2.clip || `${t2.mesh}/${t2.target}`} · ${tr(`anim.kind.${t2.kind}`)}`;
+  };
+  const hasPick = (clip, p) => p.id.startsWith("event/")
+    ? (clip.events || []).some((e) => eventId(e) === p.id && e.t === p.t)
+    : clip.tracks.some((t2) => trackId(t2) === p.id && (t2.keys || []).some((k) => k.t === p.t));
   const fieldOf = (tr2) => ({ bone: "q_local", move: "t_local" }[tr2.kind] || "v");
 
   const sync = () => {
@@ -136,6 +171,27 @@ export function mountTimeline(root, pose, api) {
       weightIn.value = String(rk.weight ?? 1);
     }
     reachBone.disabled = reachTarget.value !== "bone";
+    const wk = rp && (rp.id.startsWith("weight/") || rp.id.startsWith("value/")) ? firstPick() : null;
+    if (wk && A.shownPick !== `${rp.id}@${rp.t}`) {
+      const t2 = tracks().find((x) => trackId(x) === rp.id);
+      if (t2.kind === "weight") {
+        morphMesh.value = t2.mesh;
+        fillTargets();
+        morphTarget.value = t2.target;
+        morphIn.value = String(wk.v);
+      } else {
+        valueName.value = t2.name;
+        valueIn.value = String(wk.v);
+      }
+    }
+    A.shownPick = rp ? `${rp.id}@${rp.t}` : "";
+    keyWeight.disabled = !has || !A.engine || !morphMesh.value || !morphTarget.value;
+    keyValue.disabled = !A.engine || !valueName.value.trim();
+    addEventBtn.disabled = !A.engine || !eventName.value.trim();
+    const ft = faceTrack();
+    faceRemove.disabled = !ft;
+    faceStart.disabled = !ft;
+    if (ft && document.activeElement !== faceStart) faceStart.value = String(ft.start);
     delBtn.disabled = !A.picks.length;
     easeSel.disabled = !A.picks.length;
     const k = firstPick();
@@ -148,7 +204,7 @@ export function mountTimeline(root, pose, api) {
   const setClip = (clip, keepPicks = false) => {
     A.clip = clip;
     if (!keepPicks) A.picks = [];
-    A.picks = A.picks.filter((p) => clip.tracks.some((t2) => trackId(t2) === p.id && t2.keys.some((k) => k.t === p.t)));
+    A.picks = A.picks.filter((p) => hasPick(clip, p));
     A.t = Math.min(A.t, clip.length);
     reopen();
     show();
@@ -165,21 +221,22 @@ export function mountTimeline(root, pose, api) {
   const show = () => {
     if (!A.handle || !pose.rig()) return;
     pose.showSample(A.handle.sample(A.t));
+    showWeight();
   };
 
   const firstPick = () => {
     const p = A.picks[0];
     if (!p) return null;
     const t2 = tracks().find((x) => trackId(x) === p.id);
-    return t2 && t2.keys.find((k) => k.t === p.t);
+    return t2 && t2.keys && t2.keys.find((k) => k.t === p.t);
   };
 
   const xOf = (t) => LABEL_W + (t / A.clip.length) * (sheet.width - LABEL_W - 8);
   const tOf = (x) => Math.max(0, Math.min(A.clip.length, ((x - LABEL_W) / (sheet.width - LABEL_W - 8)) * A.clip.length));
 
   const drawSheet = () => {
-    const rows = Math.max(1, tracks().length);
-    const h = Math.max(60, 18 + rows * ROW_H);
+    const list = rows();
+    const h = Math.max(60, 18 + Math.max(1, list.length) * ROW_H);
     const w = Math.max(240, Math.round(sheet.clientWidth || 560));
     if (sheet.width !== w) sheet.width = w;
     if (sheet.height !== h) { sheet.height = h; sheet.style.height = `${h}px`; }
@@ -192,16 +249,23 @@ export function mountTimeline(root, pose, api) {
       g.fillRect(x, 0, 1, sheet.height);
       g.fillText(`${s.toFixed(1)}`, x + 2, 10);
     }
-    tracks().forEach((t2, r) => {
+    list.forEach((row, r) => {
       const y = 18 + r * ROW_H + ROW_H / 2;
       g.fillStyle = "#bbb";
-      g.fillText(`${t2.bone || t2.name || t2.chain_end || `${t2.mesh}/${t2.target}`} · ${tr(`anim.kind.${t2.kind}`)}`, 4, y + 4, LABEL_W - 8);
-      const id = trackId(t2);
-      for (const k of t2.keys) {
+      g.fillText(rowLabel(row), 4, y + 4, LABEL_W - 8);
+      const id = row.id;
+      if (row.track && row.track.kind === "face") {
+        const tk = row.track.take.times;
+        const a = Math.max(0, row.track.start), b = Math.min(A.clip.length, row.track.start + tk[tk.length - 1] - tk[0]);
+        g.fillStyle = "#5d7fd6";
+        if (b > a) g.fillRect(xOf(a), y - KEY_R + 1, Math.max(2, xOf(b) - xOf(a)), 2 * KEY_R - 2);
+        return;
+      }
+      for (const k of row.keys) {
         const picked = A.picks.some((p) => p.id === id && p.t === k.t);
         const dx = A.drag && picked ? A.drag.dx : 0;
         const x = xOf(Math.max(0, Math.min(A.clip.length, k.t + dx)));
-        g.fillStyle = picked ? "#ffd24a" : "#e0a84a";
+        g.fillStyle = picked ? "#ffd24a" : row.event !== undefined ? "#7fd18b" : "#e0a84a";
         g.beginPath();
         g.moveTo(x, y - KEY_R); g.lineTo(x + KEY_R, y); g.lineTo(x, y + KEY_R); g.lineTo(x - KEY_R, y);
         g.closePath();
@@ -243,12 +307,12 @@ export function mountTimeline(root, pose, api) {
 
   const keyHit = (x, y) => {
     const r = Math.floor((y - 18) / ROW_H);
-    const t2 = tracks()[r];
-    if (!t2) return null;
+    const row = rows()[r];
+    if (!row) return null;
     let best = null;
-    for (const k of t2.keys) {
+    for (const k of row.keys) {
       const d = Math.abs(xOf(k.t) - x);
-      if (d <= KEY_R + 2 && (!best || d < best.d)) best = { d, id: trackId(t2), t: k.t };
+      if (d <= KEY_R + 2 && (!best || d < best.d)) best = { d, id: row.id, t: k.t };
     }
     return best;
   };
@@ -381,6 +445,67 @@ export function mountTimeline(root, pose, api) {
   };
 
   keyReach.addEventListener("click", keyReachNow);
+
+  const fillMorphs = () => {
+    const meshes = pose.morphMeshes();
+    morphMesh.textContent = "";
+    for (const m of meshes.keys()) morphMesh.appendChild(el("option", { value: m }, m));
+    fillTargets();
+  };
+  const fillTargets = () => {
+    const keep = morphTarget.value;
+    morphTarget.textContent = "";
+    for (const n of pose.morphMeshes().get(morphMesh.value) || []) morphTarget.appendChild(el("option", { value: n }, n));
+    if ([...morphTarget.options].some((o) => o.value === keep)) morphTarget.value = keep;
+    showWeight();
+  };
+  const showWeight = () => {
+    if (morphMesh.value && morphTarget.value && document.activeElement !== morphIn) morphIn.value = String(pose.weight(morphMesh.value, morphTarget.value));
+  };
+  const numberOf = (inp) => (inp.value !== "" && Number.isFinite(Number(inp.value)) ? Number(inp.value) : null);
+  morphMesh.addEventListener("change", () => { fillTargets(); sync(); });
+  morphTarget.addEventListener("change", () => { showWeight(); sync(); });
+  morphIn.addEventListener("input", () => {
+    const w = numberOf(morphIn);
+    if (w !== null && morphMesh.value && morphTarget.value) pose.previewWeight(morphMesh.value, morphTarget.value, w);
+  });
+  keyWeight.addEventListener("click", () => {
+    const w = numberOf(morphIn);
+    if (w === null || !morphMesh.value || !morphTarget.value) return;
+    const spec = { kind: "weight", mesh: morphMesh.value, target: morphTarget.value };
+    edit(keyAt(A.clip, spec, A.t, w), tr("anim.undo_key_weight", { target: spec.target, mesh: spec.mesh, t: A.t.toFixed(3) }), true);
+  });
+  valueName.addEventListener("input", () => sync());
+  eventName.addEventListener("input", () => sync());
+  keyValue.addEventListener("click", () => {
+    const v = numberOf(valueIn), name = valueName.value.trim();
+    if (v === null || !name) return;
+    edit(keyAt(A.clip, { kind: "value", name }, A.t, v), tr("anim.undo_key_value", { name, t: A.t.toFixed(3) }), true);
+  });
+  addEventBtn.addEventListener("click", () => {
+    const name = eventName.value.trim();
+    if (!name) return;
+    edit(addEvent(A.clip, A.t, name), tr("anim.undo_event", { name, t: A.t.toFixed(3) }), true);
+  });
+  faceInput.addEventListener("change", async () => {
+    const f = faceInput.files && faceInput.files[0];
+    faceInput.value = "";
+    if (!f || !A.engine) return;
+    try {
+      const take = JSON.parse(await f.text());
+      const next = setFace(A.clip, f.name, numberOf(faceStart) ?? 0, take);
+      A.engine.open(next, A.rig).close();
+      edit(next, tr("anim.undo_face", { name: f.name }), true);
+    } catch (err) {
+      api.toast(message(err));
+    }
+  });
+  faceStart.addEventListener("change", () => {
+    const ft = faceTrack(), start = numberOf(faceStart);
+    if (!ft || start === null) { sync(); return; }
+    edit(setFace(A.clip, ft.clip, start), tr("anim.undo_face_start", { start: start.toFixed(3) }), true);
+  });
+  faceRemove.addEventListener("click", () => edit(removeFace(A.clip), tr("anim.undo_face_remove"), true));
   reachTarget.addEventListener("change", () => sync());
 
   playBtn.addEventListener("click", () => {
@@ -463,6 +588,7 @@ export function mountTimeline(root, pose, api) {
     A.rig = null;
     bindRig();
     fillReach();
+    fillMorphs();
     reopen();
     A.playing = false;
     animSel.textContent = "";

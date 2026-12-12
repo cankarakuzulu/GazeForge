@@ -66,6 +66,18 @@ pub struct BodyPose {
     pub reach_weight: f64,
     pub reach_keep: bool,
     pub reach_shown: Option<Pick>,
+    pub morph_mesh: String,
+    pub morph_target: String,
+    pub morph_value: f64,
+    pub value_name: String,
+    pub value_number: f64,
+    pub event_name: String,
+    pub face_file: String,
+    pub face_start: f64,
+    pub face_shown: Option<f64>,
+    pub value_shown: Option<Pick>,
+    pub morph_weights: BTreeMap<(String, String), f64>,
+    pub morph_face: BTreeMap<String, f64>,
 }
 
 impl Default for BodyPose {
@@ -112,6 +124,18 @@ impl Default for BodyPose {
             reach_weight: 1.0,
             reach_keep: false,
             reach_shown: None,
+            morph_mesh: String::new(),
+            morph_target: String::new(),
+            morph_value: 0.0,
+            value_name: String::new(),
+            value_number: 0.0,
+            event_name: String::new(),
+            face_file: String::new(),
+            face_start: 0.0,
+            face_shown: None,
+            value_shown: None,
+            morph_weights: BTreeMap::new(),
+            morph_face: BTreeMap::new(),
         }
     }
 }
@@ -171,11 +195,45 @@ impl BodyPose {
             .into_iter()
             .flatten()
             .map(|t| {
-                let label = format!("{} · {}", t["bone"].as_str().or(t["name"].as_str()).or(t["chain_end"].as_str()).map_or_else(|| format!("{}/{}", t["mesh"].as_str().unwrap_or_default(), t["target"].as_str().unwrap_or_default()), str::to_string), tr(&format!("anim.kind.{}", t["kind"].as_str().unwrap_or_default())));
+                let label = format!("{} · {}", t["bone"].as_str().or(t["name"].as_str()).or(t["chain_end"].as_str()).or(t["clip"].as_str()).map_or_else(|| format!("{}/{}", t["mesh"].as_str().unwrap_or_default(), t["target"].as_str().unwrap_or_default()), str::to_string), tr(&format!("anim.kind.{}", t["kind"].as_str().unwrap_or_default())));
                 let keys = t["keys"].as_array().into_iter().flatten().map(|k| (k["t"].as_f64().unwrap_or(0.0), k["ease"].as_str().unwrap_or("linear").to_string())).collect();
                 (clip_edit::track_id(t), label, keys)
             })
+            .chain({
+                let events = self.clip["events"].as_array().cloned().unwrap_or_default();
+                let mut names: Vec<String> = Vec::new();
+                for e in &events {
+                    let n = e["name"].as_str().unwrap_or_default().to_string();
+                    if !names.contains(&n) {
+                        names.push(n);
+                    }
+                }
+                names.into_iter().map(move |n| {
+                    let keys = events.iter().filter(|e| e["name"].as_str() == Some(n.as_str())).map(|e| (e["t"].as_f64().unwrap_or(0.0), String::new())).collect();
+                    (clip_edit::event_id(&json!({"name": n})), format!("{n} · {}", tr("anim.kind.event")), keys)
+                })
+            })
             .collect()
+    }
+
+    pub fn face_track(&self) -> Option<&Value> {
+        self.clip["tracks"].as_array()?.iter().find(|t| t["kind"] == "face")
+    }
+
+    pub fn face_span(&self) -> Option<(f64, f64)> {
+        let t = self.face_track()?;
+        let start = t["start"].as_f64()?;
+        let times = t["take"]["times"].as_array()?;
+        let d = times.last()?.as_f64()? - times.first()?.as_f64()?;
+        Some((start, start + d))
+    }
+
+    pub fn weight_of(&self, mesh: &str, target: &str, default: f64) -> f64 {
+        self.morph_weights.get(&(mesh.to_string(), target.to_string())).or_else(|| self.morph_face.get(target)).copied().unwrap_or(default)
+    }
+
+    pub fn part_weights(&self, c: &Character) -> Vec<Vec<f64>> {
+        c.parts.iter().map(|p| p.target_names.iter().zip(&p.defaults).map(|(n, d)| self.weight_of(&p.mesh_name, n, *d)).collect()).collect()
     }
 
     pub fn first_pick(&self) -> Option<Value> {
@@ -234,6 +292,13 @@ impl World {
         b.moves.clear();
         b.playing = false;
         b.picks.clear();
+        b.morph_weights.clear();
+        b.morph_face.clear();
+        let meshes = c.morph_meshes();
+        if !meshes.contains_key(&b.morph_mesh) {
+            b.morph_mesh = meshes.keys().next().cloned().unwrap_or_default();
+            b.morph_target = meshes.get(&b.morph_mesh).and_then(|t| t.first().cloned()).unwrap_or_default();
+        }
         b.character = Some(Arc::new(c));
         b.dirty = true;
         self.pose_present();
@@ -309,6 +374,8 @@ impl World {
             }
         };
         let b = &mut self.body;
+        b.morph_weights = s.weights.clone();
+        b.morph_face = s.face.clone();
         for (name, q) in &s.rotations {
             let Some(&i) = c.by_name.get(name) else { continue };
             let d = q_euler_near(qmul(qconj(c.nodes[i].q), *q), b.current(name));
@@ -331,7 +398,7 @@ impl World {
         self.body.dirty = false;
         let Some(c) = self.body.character.clone() else { return };
         let g = c.globals(&self.body.pose());
-        let skinned = c.skin(&g);
+        let skinned = c.skin(&g, &self.body.part_weights(&c));
         for (k, ((positions, normals), part)) in skinned.into_iter().zip(&c.parts).enumerate() {
             let id = format!("{EXTRA_PREFIX}{k}");
             if !self.move_extra(&id, positions.clone(), normals.clone()) {
@@ -525,7 +592,8 @@ impl World {
                 self.body_pose_poll();
                 let c = self.body.character.clone().ok_or("no character is loaded")?;
                 let g = c.globals(&self.body.pose());
-                let parts: Vec<Value> = c.skin(&g).into_iter().zip(&c.parts).map(|((p, _), part)| json!({"name": part.name, "vertices": p.len() / 3, "positions": p})).collect();
+                let weights = self.body.part_weights(&c);
+                let parts: Vec<Value> = c.skin(&g, &weights).into_iter().zip(&c.parts).zip(&weights).map(|(((p, _), part), w)| json!({"name": part.name, "mesh": part.mesh_name, "vertices": p.len() / 3, "positions": p, "weights": w})).collect();
                 return Ok(json!({"parts": parts, "turned": c.turned}));
             }
             "state" => {}

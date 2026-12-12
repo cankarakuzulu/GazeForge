@@ -686,7 +686,7 @@ fn accessor_bytes<'a>(doc: &Value, bin: &'a [u8], view: &Value, offset: u64, len
     bin.get(start..start + length).ok_or_else(|| "an accessor runs past the binary chunk".to_string())
 }
 
-fn read_vec3(doc: &Value, bin: &[u8], index: u64) -> Result<Vec<[f32; 3]>, String> {
+pub fn read_vec3(doc: &Value, bin: &[u8], index: u64) -> Result<Vec<[f32; 3]>, String> {
     let a = &doc["accessors"][index as usize];
     if a["componentType"].as_u64() != Some(FLOAT as u64) || a["type"] != "VEC3" {
         return Err(format!("accessor {index} is not a float VEC3"));

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use gf_io::gltf::{chunks, read_indices, read_plain};
+use gf_io::gltf::{chunks, read_indices, read_plain, read_vec3};
 use rayon::prelude::*;
 use serde_json::Value;
 
@@ -14,6 +14,8 @@ pub fn view(p: [f64; 3], turned: bool) -> [f64; 3] {
     [p[0], -p[2], p[1]]
 }
 
+pub type Morph = (Vec<[f32; 3]>, Vec<[f32; 3]>);
+
 pub struct Part {
     pub name: String,
     pub skin: usize,
@@ -24,6 +26,11 @@ pub struct Part {
     pub sets: Vec<(Vec<u16>, Vec<f32>)>,
     pub material: Option<ExtraMaterial>,
     pub colour: [f32; 3],
+    pub mesh_name: String,
+    pub target_names: Vec<String>,
+    pub defaults: Vec<f64>,
+    pub morphs: Vec<Morph>,
+    morph_src: Vec<(Option<u64>, Option<u64>)>,
 }
 
 pub struct Skin {
@@ -47,6 +54,7 @@ pub struct Character {
     pub meshes_all: usize,
     pub turned: bool,
     pub problems: Vec<String>,
+    pub morph_all: BTreeMap<String, Vec<String>>,
 }
 
 fn f64s(v: &Value, n: usize) -> Option<Vec<f64>> {
@@ -96,6 +104,31 @@ pub fn finest_lods(names: &[&str]) -> BTreeSet<usize> {
         }
     }
     best.values().map(|v| v.0).collect()
+}
+
+impl Part {
+    pub fn morphed(&self, weights: &[f64]) -> (Vec<f32>, Vec<f32>) {
+        let mut pos: Vec<f64> = self.positions.iter().map(|&x| x as f64).collect();
+        let mut nor: Vec<f64> = self.normals.iter().map(|&x| x as f64).collect();
+        for ((dp, dn), &w) in self.morphs.iter().zip(weights) {
+            if w == 0.0 {
+                continue;
+            }
+            for (v, d) in dp.iter().enumerate() {
+                for c in 0..3 {
+                    pos[v * 3 + c] += w * d[c] as f64;
+                }
+            }
+            if nor.len() == dn.len() * 3 {
+                for (v, d) in dn.iter().enumerate() {
+                    for c in 0..3 {
+                        nor[v * 3 + c] += w * d[c] as f64;
+                    }
+                }
+            }
+        }
+        (pos.into_iter().map(|x| x as f32).collect(), nor.into_iter().map(|x| x as f32).collect())
+    }
 }
 
 impl Character {
@@ -191,11 +224,34 @@ impl Character {
                 let stem = n["name"].as_str().filter(|x| !x.is_empty()).or(doc["meshes"][mesh as usize]["name"].as_str().filter(|x| !x.is_empty())).unwrap_or("mesh");
                 let name = if prims > 1 { format!("{stem}.{pi}") } else { stem.to_string() };
                 let _ = ni;
-                parts.push(Part { name, skin, positions, normals, indices, corner_uvs, sets, material, colour });
+                let m = &doc["meshes"][mesh as usize];
+                let morph_src: Vec<(Option<u64>, Option<u64>)> = prim["targets"].as_array().into_iter().flatten().map(|t| (t["POSITION"].as_u64(), t["NORMAL"].as_u64())).collect();
+                let names: Vec<String> = m["extras"]["targetNames"].as_array().map(|a| a.iter().map(|v| v.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default();
+                let target_names = if names.len() == morph_src.len() { names } else { (0..morph_src.len()).map(|k| format!("target_{k}")).collect() };
+                let defaults = (0..morph_src.len()).map(|k| m["weights"][k].as_f64().unwrap_or(0.0)).collect();
+                let mesh_name = m["name"].as_str().unwrap_or_default().to_string();
+                parts.push(Part { name, skin, positions, normals, indices, corner_uvs, sets, material, colour, mesh_name, target_names, defaults, morphs: Vec::new(), morph_src });
             }
         }
         let keep = finest_lods(&parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>());
-        let parts: Vec<Part> = parts.into_iter().enumerate().filter(|(k, _)| keep.contains(k)).map(|(_, p)| p).collect();
+        let mut parts: Vec<Part> = parts.into_iter().enumerate().filter(|(k, _)| keep.contains(k)).map(|(_, p)| p).collect();
+        for p in &mut parts {
+            let n = p.positions.len() / 3;
+            for (pos, nor) in std::mem::take(&mut p.morph_src) {
+                let dp = match pos {
+                    Some(a) => read_vec3(&doc, bin, a)?,
+                    None => vec![[0.0; 3]; n],
+                };
+                let dn = match nor {
+                    Some(a) => read_vec3(&doc, bin, a)?,
+                    None => Vec::new(),
+                };
+                if dp.len() != n || (!dn.is_empty() && dn.len() != n) {
+                    return Err(format!("{path}: a morph target of {} has {} positions for {n} vertices", p.name, dp.len()));
+                }
+                p.morphs.push((dp, dn));
+            }
+        }
         if parts.is_empty() {
             return Err(crate::i18n::tr("pose.error.no_skin").to_string());
         }
@@ -206,7 +262,16 @@ impl Character {
         let ends: Vec<String> = joint_names.iter().filter(|n| gf_geom::rig::chain_to(&rig.nodes, &rig.joints, rig.names[*n]).is_some()).cloned().collect();
         let first: Vec<String> = ["hand_l", "hand_r", "foot_l", "foot_r"].iter().map(|s| s.to_string()).filter(|n| ends.contains(n)).collect();
         let reach_ends = [first.clone(), ends.into_iter().filter(|n| !first.contains(n)).collect()].concat();
-        let mut c = Character { name, sha256: sha256_hex(&bytes), bytes: Arc::new(bytes.clone()), nodes, by_name, rig, reach_ends, joint_names, parts, skins, joints, animations, meshes_all, turned: false, problems };
+        let morph_all = gf_geom::clip_glb::morph_nodes(&doc)
+            .into_iter()
+            .filter_map(|(n, names)| {
+                let mesh = &doc["meshes"][doc["nodes"][n]["mesh"].as_u64()? as usize];
+                let count = mesh["primitives"][0]["targets"].as_array()?.len();
+                let names = if names.len() == count { names } else { (0..count).map(|k| format!("target_{k}")).collect() };
+                Some((mesh["name"].as_str().filter(|x| !x.is_empty())?.to_string(), names))
+            })
+            .collect();
+        let mut c = Character { name, sha256: sha256_hex(&bytes), bytes: Arc::new(bytes.clone()), nodes, by_name, rig, reach_ends, joint_names, parts, skins, joints, animations, meshes_all, turned: false, problems, morph_all };
         let g = c.globals(&Pose::new());
         if let (Some(&ball), Some(&foot)) = (c.by_name.get("ball_l"), c.by_name.get("foot_l")) {
             c.turned = g[ball][11] - g[foot][11] < 0.0;
@@ -218,11 +283,18 @@ impl Character {
         gf_geom::rig::globals(&self.nodes, pose)
     }
 
-    pub fn skin(&self, g: &[M4]) -> Vec<(Vec<f32>, Vec<f32>)> {
+    pub fn morph_meshes(&self) -> BTreeMap<String, Vec<String>> {
+        self.morph_all.clone()
+    }
+
+    pub fn skin(&self, g: &[M4], weights: &[Vec<f64>]) -> Vec<(Vec<f32>, Vec<f32>)> {
         let turned = self.turned;
         self.parts
             .par_iter()
-            .map(|p| {
+            .enumerate()
+            .map(|(k, p)| {
+                let morphed = weights.get(k).filter(|w| w.iter().any(|x| *x != 0.0)).map(|w| p.morphed(w));
+                let (positions, normals) = morphed.as_ref().map_or((&p.positions, &p.normals), |(a, b)| (a, b));
                 let sk = &self.skins[p.skin];
                 let s: Vec<M4> = sk.joints.iter().zip(&sk.ibm).map(|(&j, ibm)| mul4(&g[j], ibm)).collect();
                 let n = p.positions.len() / 3;
@@ -248,12 +320,12 @@ impl Character {
                         acc = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
                         tot = 1.0;
                     }
-                    let x = [p.positions[v * 3] as f64, p.positions[v * 3 + 1] as f64, p.positions[v * 3 + 2] as f64];
+                    let x = [positions[v * 3] as f64, positions[v * 3 + 1] as f64, positions[v * 3 + 2] as f64];
                     let w: [f64; 3] = std::array::from_fn(|r| (acc[r * 4] * x[0] + acc[r * 4 + 1] * x[1] + acc[r * 4 + 2] * x[2] + acc[r * 4 + 3]) / tot);
                     let q = view(w, turned);
                     po.copy_from_slice(&[q[0] as f32, q[1] as f32, q[2] as f32]);
-                    if p.normals.len() == n * 3 {
-                        let a = [p.normals[v * 3] as f64, p.normals[v * 3 + 1] as f64, p.normals[v * 3 + 2] as f64];
+                    if normals.len() == n * 3 {
+                        let a = [normals[v * 3] as f64, normals[v * 3 + 1] as f64, normals[v * 3 + 2] as f64];
                         let k: [f64; 3] = std::array::from_fn(|r| acc[r * 4] * a[0] + acc[r * 4 + 1] * a[1] + acc[r * 4 + 2] * a[2]);
                         let l = (k[0] * k[0] + k[1] * k[1] + k[2] * k[2]).sqrt().max(1e-12);
                         let q = view([k[0] / l, k[1] / l, k[2] / l], turned);

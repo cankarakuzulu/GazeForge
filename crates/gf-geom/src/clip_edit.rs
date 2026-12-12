@@ -64,12 +64,19 @@ fn events(clip: &mut Value) -> &mut Vec<Value> {
     clip["events"].as_array_mut().expect("events is an array")
 }
 
-fn event_id(e: &Value) -> String {
+pub fn event_id(e: &Value) -> String {
     format!("event/{}", e["name"].as_str().unwrap_or_default())
 }
 
 fn time(k: &Value) -> f64 {
     k["t"].as_f64().unwrap_or(f64::NAN)
+}
+
+pub fn has_pick(clip: &Value, p: &Pick) -> bool {
+    if p.id.starts_with("event/") {
+        return clip["events"].as_array().is_some_and(|e| e.iter().any(|e| event_id(e) == p.id && time(e) == p.t));
+    }
+    clip["tracks"].as_array().is_some_and(|t| t.iter().any(|t| track_id(t) == p.id && t["keys"].as_array().is_some_and(|k| k.iter().any(|k| time(k) == p.t))))
 }
 
 fn picked(picks: &[Pick], id: &str, k: &Value) -> bool {
