@@ -18,6 +18,7 @@ pub fn track_id(t: &Value) -> String {
         "move" => format!("move/{}", s("bone")),
         "weight" => format!("weight/{}/{}", s("mesh"), s("target")),
         "reach" => format!("reach/{}", s("chain_end")),
+        "face" => "face".to_string(),
         kind => format!("{kind}/{}", s("name")),
     }
 }
@@ -50,6 +51,21 @@ fn keys(track: &mut Value) -> &mut Vec<Value> {
         track["keys"] = json!([]);
     }
     track["keys"].as_array_mut().expect("keys is an array")
+}
+
+fn keyed(track: &Value) -> bool {
+    track["kind"].as_str() != Some("face")
+}
+
+fn events(clip: &mut Value) -> &mut Vec<Value> {
+    if !clip["events"].is_array() {
+        clip["events"] = json!([]);
+    }
+    clip["events"].as_array_mut().expect("events is an array")
+}
+
+fn event_id(e: &Value) -> String {
+    format!("event/{}", e["name"].as_str().unwrap_or_default())
 }
 
 fn time(k: &Value) -> f64 {
@@ -151,16 +167,17 @@ pub fn key_at(clip: &Value, spec: &Value, t: f64, value: Value, ease: &str, hand
 }
 
 fn drop_empty(clip: &mut Value) {
-    tracks(clip).retain(|tr| tr["keys"].as_array().is_some_and(|k| !k.is_empty()));
+    tracks(clip).retain(|tr| !keyed(tr) || tr["keys"].as_array().is_some_and(|k| !k.is_empty()));
 }
 
 pub fn remove_keys(clip: &Value, picks: &[Pick]) -> Value {
     let mut out = clip.clone();
-    for tr in tracks(&mut out).iter_mut() {
+    for tr in tracks(&mut out).iter_mut().filter(|tr| keyed(tr)) {
         let id = track_id(tr);
         keys(tr).retain(|k| !picked(picks, &id, k));
     }
     drop_empty(&mut out);
+    events(&mut out).retain(|e| !picked(picks, &event_id(e), e));
     out
 }
 
@@ -168,7 +185,15 @@ pub fn move_keys(clip: &Value, picks: &[Pick], dt: f64) -> Value {
     let mut out = clip.clone();
     let (rate, length) = (fps(&out), out["length"].as_f64().unwrap_or(0.0));
     let snap = |t: f64| (t * rate).round() / rate;
-    for tr in tracks(&mut out).iter_mut() {
+    for e in events(&mut out).iter_mut() {
+        if picked(picks, &event_id(e), e) {
+            e["t"] = json!(snap(time(e) + dt).clamp(0.0, length));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    events(&mut out).retain(|e| seen.insert(format!("{}@{:.9}", event_id(e), time(e))));
+    sort_keys(events(&mut out));
+    for tr in tracks(&mut out).iter_mut().filter(|tr| keyed(tr)) {
         let id = track_id(tr);
         let all = std::mem::take(keys(tr));
         let (mut moving, mut staying): (Vec<Value>, Vec<Value>) = all.into_iter().partition(|k| picked(picks, &id, k));
@@ -195,7 +220,7 @@ pub fn move_keys(clip: &Value, picks: &[Pick], dt: f64) -> Value {
 
 pub fn set_ease(clip: &Value, picks: &[Pick], ease: &str, handles: Option<[f64; 4]>) -> Value {
     let mut out = clip.clone();
-    for tr in tracks(&mut out).iter_mut() {
+    for tr in tracks(&mut out).iter_mut().filter(|tr| keyed(tr)) {
         let id = track_id(tr);
         for k in keys(tr).iter_mut() {
             if !picked(picks, &id, k) {
@@ -217,7 +242,7 @@ pub fn set_length(clip: &Value, length: f64, rate: f64) -> Value {
     let mut out = clip.clone();
     out["length"] = json!(length);
     out["fps"] = json!(rate);
-    for tr in tracks(&mut out).iter_mut() {
+    for tr in tracks(&mut out).iter_mut().filter(|tr| keyed(tr)) {
         keys(tr).retain(|k| time(k) <= length + 1e-9);
     }
     drop_empty(&mut out);
@@ -248,6 +273,43 @@ fn read_handles(op: &Value) -> Result<Option<[f64; 4]>, String> {
     }
 }
 
+pub fn set_face(clip: &Value, name: &str, start: f64, take: Option<&Value>) -> Result<Option<Value>, String> {
+    let mut out = clip.clone();
+    let at = tracks(&mut out).iter().position(|tr| !keyed(tr));
+    let take = match (take, at) {
+        (Some(t), _) => t.clone(),
+        (None, Some(i)) => out["tracks"][i]["take"].clone(),
+        (None, None) => return Err("the clip has no face track to change; give its take".into()),
+    };
+    let track = json!({"kind": "face", "clip": name, "start": start, "take": take});
+    match at {
+        Some(i) if same_value(&out["tracks"][i], &track) => return Ok(None),
+        Some(i) => out["tracks"][i] = track,
+        None => tracks(&mut out).push(track),
+    }
+    Ok(Some(out))
+}
+
+pub fn remove_face(clip: &Value) -> Option<Value> {
+    let mut out = clip.clone();
+    let before = tracks(&mut out).len();
+    tracks(&mut out).retain(keyed);
+    (tracks(&mut out).len() != before).then_some(out)
+}
+
+pub fn add_event(clip: &Value, t: f64, name: &str) -> Option<Value> {
+    let mut out = clip.clone();
+    let rate = fps(&out);
+    let t = ((t * rate).round() / rate).clamp(0.0, out["length"].as_f64().unwrap_or(0.0));
+    let e = json!({"t": t, "name": name});
+    if events(&mut out).iter().any(|x| event_id(x) == event_id(&e) && (time(x) - t).abs() < 0.5 / rate) {
+        return None;
+    }
+    events(&mut out).push(e);
+    sort_keys(events(&mut out));
+    Some(out)
+}
+
 pub fn apply_op(clip: &Value, op: &Value) -> Result<Value, String> {
     let num = |k: &str| op[k].as_f64().ok_or_else(|| format!("the {} op has no number {k}", op["op"]));
     Ok(match op["op"].as_str().unwrap_or_default() {
@@ -262,7 +324,11 @@ pub fn apply_op(clip: &Value, op: &Value) -> Result<Value, String> {
             out["name"] = json!(op["name"].as_str().ok_or("the name op has no name")?);
             out
         }
-        other => return Err(format!("unknown clip edit op {other:?} (known: new, key, remove, move, ease, length, name)")),
+        "face" => set_face(clip, op["clip"].as_str().ok_or("the face op has no clip name")?, num("start")?, op.get("take").filter(|t| !t.is_null()))?
+            .unwrap_or_else(|| clip.clone()),
+        "face_remove" => remove_face(clip).unwrap_or_else(|| clip.clone()),
+        "event" => add_event(clip, num("t")?, op["name"].as_str().filter(|n| !n.is_empty()).ok_or("the event op has no name")?).unwrap_or_else(|| clip.clone()),
+        other => return Err(format!("unknown clip edit op {other:?} (known: new, key, remove, move, ease, length, name, face, face_remove, event)")),
     })
 }
 
@@ -338,5 +404,49 @@ mod tests {
         c = key_at(&c, &arm(), 0.0, json!([0, 0, 0, 1]), "linear", None).unwrap();
         let out = move_keys(&c, &pick("bone/arm", 0.0), 0.29);
         assert!((out["tracks"][0]["keys"][0]["t"].as_f64().unwrap() - 0.3).abs() < 1e-12);
+    }
+
+    fn take() -> Value {
+        json!({"format": crate::clip::TAKE_FORMAT, "times": [0.0, 0.5], "names": ["jawOpen"], "weights": [[0.0], [1.0]]})
+    }
+
+    #[test]
+    fn a_face_track_is_set_moved_kept_by_key_edits_and_removed() {
+        let mut c = empty_clip("f", 30.0, 2.0);
+        c = key_at(&c, &arm(), 0.0, json!([0, 0, 0, 1]), "linear", None).unwrap();
+        c = apply_op(&c, &json!({"op": "face", "clip": "a.clip.json", "start": 0.5, "take": take()})).unwrap();
+        assert_eq!(c["tracks"][1]["kind"], "face");
+        let moved = apply_op(&c, &json!({"op": "face", "clip": "a.clip.json", "start": 1.0})).unwrap();
+        assert_eq!(moved["tracks"][1]["start"], 1.0);
+        assert_eq!(moved["tracks"][1]["take"], take());
+        assert!(set_face(&moved, "a.clip.json", 1.0, None).unwrap().is_none());
+        assert!(set_face(&empty_clip("x", 30.0, 1.0), "a", 0.0, None).is_err());
+        for op in [json!({"op": "remove", "picks": [{"id": "bone/arm", "t": 0.0}]}), json!({"op": "move", "picks": [], "dt": 0.1}),
+                   json!({"op": "ease", "picks": [], "ease": "step"}), json!({"op": "length", "length": 1.0, "fps": 30})] {
+            let out = apply_op(&moved, &op).unwrap();
+            let face: Vec<&Value> = out["tracks"].as_array().unwrap().iter().filter(|t| t["kind"] == "face").collect();
+            assert_eq!(face, vec![&moved["tracks"][1]], "{op}");
+            assert!(crate::clip::Clip::from_json(&out).is_ok(), "{op}");
+        }
+        let gone = apply_op(&moved, &json!({"op": "face_remove"})).unwrap();
+        assert_eq!(gone["tracks"].as_array().unwrap().len(), 1);
+        assert!(remove_face(&gone).is_none());
+    }
+
+    #[test]
+    fn events_are_added_on_a_frame_picked_moved_and_removed_like_keys() {
+        let mut c = empty_clip("e", 10.0, 2.0);
+        c = add_event(&c, 0.52, "grip").unwrap();
+        assert_eq!(c["events"], json!([{"t": 0.5, "name": "grip"}]));
+        assert!(add_event(&c, 0.5, "grip").is_none());
+        c = add_event(&c, 0.2, "step").unwrap();
+        assert_eq!(c["events"][0]["name"], "step");
+        let moved = move_keys(&c, &pick("event/grip", 0.5), 0.31);
+        assert_eq!(moved["events"], json!([{"t": 0.2, "name": "step"}, {"t": 0.8, "name": "grip"}]));
+        let onto = move_keys(&add_event(&c, 0.8, "grip").unwrap(), &pick("event/grip", 0.5), 0.3);
+        assert_eq!(onto["events"], json!([{"t": 0.2, "name": "step"}, {"t": 0.8, "name": "grip"}]));
+        let removed = remove_keys(&moved, &pick("event/step", 0.2));
+        assert_eq!(removed["events"], json!([{"t": 0.8, "name": "grip"}]));
+        assert!(crate::clip::Clip::from_json(&removed).is_ok());
     }
 }

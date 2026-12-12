@@ -270,6 +270,7 @@ fn clip_fill(s: &gf_geom::clip::Sample, out: &mut Vec<f64>) {
     }
     out.extend(s.weights.values());
     out.extend(s.values.values());
+    out.extend(s.face.values());
 }
 
 pub fn rig_open(text: &[u8]) -> Result<gf_geom::rig::Rig, String> {
@@ -286,6 +287,7 @@ pub fn clip_open(text: &[u8], rig: Option<&gf_geom::rig::Rig>) -> Result<ClipHan
         "translations": s.translations.keys().collect::<Vec<_>>(),
         "weights": s.weights.keys().map(|(m, t)| [m, t]).collect::<Vec<_>>(),
         "values": s.values.keys().collect::<Vec<_>>(),
+        "face": s.face.keys().collect::<Vec<_>>(),
         "fps": clip.fps,
         "length": clip.length,
     });

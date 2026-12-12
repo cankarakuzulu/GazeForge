@@ -10,7 +10,7 @@ pub const EASES: [&str; 15] = [
     "step", "linear", "sin_in", "sin_out", "sin_in_out", "exp_in", "exp_out", "exp_in_out", "bounce_in", "bounce_out",
     "bounce_in_out", "elastic_in", "elastic_out", "elastic_in_out", "cubic",
 ];
-pub const KINDS_LATER: [&str; 1] = ["face"];
+pub const TAKE_FORMAT: &str = "gazeforge.clip/1";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ease {
@@ -243,6 +243,70 @@ pub enum Track {
     Weight { mesh: String, target: String, keys: Vec<Key<f64>> },
     Number { name: String, keys: Vec<Key<f64>> },
     Reach { end: String, keep_end: bool, keys: Vec<Key<ReachKey>> },
+    Face { clip: String, start: f64, take: Take },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Take {
+    pub times: Vec<f64>,
+    pub names: Vec<String>,
+    pub weights: Vec<Vec<f64>>,
+    pub head: Option<Vec<[f64; 4]>>,
+    pub neck_share: f64,
+    pub source: Value,
+}
+
+impl Take {
+    pub fn from_json(v: &Value, what: &str) -> Result<Take, String> {
+        if v["format"].as_str() != Some(TAKE_FORMAT) {
+            return Err(format!("{what}: the take has \"format\": \"{TAKE_FORMAT}\" (found {})", v["format"]));
+        }
+        let times: Vec<f64> = v["times"].as_array().map(Vec::as_slice).unwrap_or(&[]).iter().map(Value::as_f64).collect::<Option<_>>()
+            .filter(|t: &Vec<f64>| !t.is_empty() && t.iter().all(|x| x.is_finite()) && t.windows(2).all(|w| w[1] > w[0]))
+            .ok_or_else(|| format!("{what}: the take's times are not increasing finite numbers"))?;
+        let names: Vec<String> = v["names"].as_array().map(Vec::as_slice).unwrap_or(&[]).iter().map(|n| n.as_str().filter(|s| !s.is_empty()).map(str::to_string))
+            .collect::<Option<_>>().filter(|n: &Vec<String>| !n.is_empty()).ok_or_else(|| format!("{what}: the take's names are not a list of names"))?;
+        if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
+            return Err(format!("{what}: the take names a target twice"));
+        }
+        let rows = v["weights"].as_array().filter(|r| r.len() == times.len()).ok_or_else(|| format!("{what}: the take has not one weight row per time"))?;
+        let mut weights = Vec::with_capacity(rows.len());
+        for (f, row) in rows.iter().enumerate() {
+            let r: Vec<f64> = row.as_array().filter(|r| r.len() == names.len()).and_then(|r| r.iter().map(|x| x.as_f64().filter(|x| x.is_finite())).collect())
+                .ok_or_else(|| format!("{what}: weight row {f} is not one finite number per name"))?;
+            weights.push(r);
+        }
+        let (head, neck_share) = match &v["head"] {
+            Value::Null => (None, 0.0),
+            h => {
+                let qs = h["rotation_xyzw"].as_array().filter(|r| r.len() == times.len()).ok_or_else(|| format!("{what}: the take's head has not one rotation per time"))?;
+                let qs = qs.iter().enumerate().map(|(f, q)| unit_quat(numbers::<4>(q, &format!("{what}: head rotation {f}"))?, what)).collect::<Result<Vec<_>, _>>()?;
+                let share = h["neck_share"].as_f64().unwrap_or(0.0);
+                if !(0.0..=1.0).contains(&share) {
+                    return Err(format!("{what}: the take's neck_share is not in [0, 1]"));
+                }
+                (Some(qs), share)
+            }
+        };
+        Ok(Take { times, names, weights, head, neck_share, source: v.clone() })
+    }
+
+    pub fn duration(&self) -> f64 {
+        self.times[self.times.len() - 1] - self.times[0]
+    }
+
+    fn frame(&self, u: f64) -> Option<(usize, usize, f64)> {
+        let n = self.times.len();
+        if u < self.times[0] - 1e-9 || u > self.times[n - 1] + 1e-9 {
+            return None;
+        }
+        if n == 1 {
+            return Some((0, 0, 0.0));
+        }
+        let j = self.times.partition_point(|x| *x <= u).clamp(1, n - 1);
+        let i = j - 1;
+        Some((i, j, ((u - self.times[i]) / (self.times[j] - self.times[i])).clamp(0.0, 1.0)))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -281,6 +345,7 @@ pub struct Sample {
     pub translations: BTreeMap<String, [f64; 3]>,
     pub weights: BTreeMap<(String, String), f64>,
     pub values: BTreeMap<String, f64>,
+    pub face: BTreeMap<String, f64>,
 }
 
 fn numbers<const N: usize>(v: &Value, what: &str) -> Result<[f64; N], String> {
@@ -395,8 +460,12 @@ impl Clip {
                     };
                     Track::Reach { keys: keys(t, &what, length, reach_key)?, end, keep_end }
                 }
-                k if KINDS_LATER.contains(&k) => return Err(format!("{what}: this build does not evaluate {k} tracks yet")),
-                other => return Err(format!("track {i}: unknown kind {other:?} (known: bone, move, weight, value, reach)")),
+                "face" => {
+                    let clip = text(t, "clip", &what)?;
+                    let start = t["start"].as_f64().filter(|x| x.is_finite()).ok_or_else(|| format!("{what}: start (seconds) is not a number"))?;
+                    Track::Face { take: Take::from_json(&t["take"], &what)?, clip, start }
+                }
+                other => return Err(format!("track {i}: unknown kind {other:?} (known: bone, move, weight, value, reach, face)")),
             };
             let id = match &track {
                 Track::Rotate { bone, .. } => format!("bone/{bone}"),
@@ -404,6 +473,7 @@ impl Clip {
                 Track::Weight { mesh, target, .. } => format!("weight/{mesh}/{target}"),
                 Track::Number { name, .. } => format!("value/{name}"),
                 Track::Reach { end, .. } => format!("reach/{end}"),
+                Track::Face { .. } => "face".to_string(),
             };
             if !seen.insert(id.clone()) {
                 return Err(format!("{what}: a second track for {id}"));
@@ -455,6 +525,7 @@ impl Clip {
                 }
                 v
             }
+            Track::Face { clip, start, take } => json!({"kind": "face", "clip": clip, "start": start, "take": take.source}),
         }).collect();
         let mut v = json!({"format": FORMAT, "name": self.name, "fps": self.fps, "length": self.length, "tracks": tracks,
                            "events": self.events.iter().map(|e| json!({"t": e.t, "name": e.name})).collect::<Vec<_>>()});
@@ -479,8 +550,12 @@ impl Clip {
         self.tracks.iter().any(|t| matches!(t, Track::Reach { .. }))
     }
 
+    pub fn needs_rig(&self) -> bool {
+        self.has_reach() || self.tracks.iter().any(|t| matches!(t, Track::Face { take, .. } if take.head.is_some()))
+    }
+
     pub fn sample(&self, t: f64, rig: Option<&Rig>) -> Result<Sample, String> {
-        let mut s = self.fk(t);
+        let mut s = self.layered(t, rig)?;
         if !self.has_reach() {
             return Ok(s);
         }
@@ -510,8 +585,38 @@ impl Clip {
         Ok(chains)
     }
 
+    fn layered(&self, t: f64, rig: Option<&Rig>) -> Result<Sample, String> {
+        let mut s = self.fk(t);
+        for track in &self.tracks {
+            let Track::Face { start, take, .. } = track else { continue };
+            let frame = take.frame(t - start);
+            for (k, n) in take.names.iter().enumerate() {
+                s.face.insert(n.clone(), frame.map_or(0.0, |(i, j, e)| take.weights[i][k] + (take.weights[j][k] - take.weights[i][k]) * e));
+            }
+            let Some(head) = &take.head else { continue };
+            let rig = rig.ok_or("the clip's face track turns the head; sampling it needs the character's rig")?;
+            let Some(&h) = rig.names.get("head") else { continue };
+            let q = frame.map_or([0.0, 0.0, 0.0, 1.0], |(i, j, e)| slerp(&head[i], &head[j], e));
+            let neck = rig.nodes[h].parent.filter(|p| rig.joints.contains(p) && take.neck_share > 0.0);
+            let (qn, qh) = match neck {
+                Some(_) => {
+                    let n = slerp(&[0.0, 0.0, 0.0, 1.0], &q, take.neck_share);
+                    (n, rig::qnorm(rig::qmul(rig::qconj(n), q)))
+                }
+                None => ([0.0, 0.0, 0.0, 1.0], q),
+            };
+            for (i, d) in [(Some(h), qh), (neck, qn)] {
+                let Some(i) = i else { continue };
+                let name = &rig.nodes[i].name;
+                let base = s.rotations.get(name).copied().unwrap_or(rig.nodes[i].q);
+                s.rotations.insert(name.clone(), rig::qnorm(rig::qmul(base, d)));
+            }
+        }
+        Ok(s)
+    }
+
     fn posed(&self, rig: &Rig, t: f64, upto: usize) -> Result<rig::Pose, String> {
-        let s = self.fk(t);
+        let s = self.layered(t, Some(rig))?;
         let mut pose = rig::Pose::new();
         for (b, q) in &s.rotations {
             if let Some(&i) = rig.names.get(b) {
@@ -584,7 +689,7 @@ impl Clip {
                 Track::Number { name, keys } => {
                     s.values.insert(name.clone(), at(keys, t, |a, b, e| a + (b - a) * e));
                 }
-                Track::Reach { .. } => {}
+                Track::Reach { .. } | Track::Face { .. } => {}
             }
         }
         s
@@ -845,5 +950,96 @@ mod tests {
         for b in bad {
             assert!(Clip::from_json(&b).is_err(), "{b}");
         }
+    }
+
+    fn take(head: Option<Value>) -> Value {
+        let mut t = json!({"format": TAKE_FORMAT, "times": [0.0, 0.5, 1.0], "names": ["jawOpen", "smile"],
+                           "weights": [[0.2, 0.0], [1.0, 0.5], [0.0, 1.0]]});
+        if let Some(h) = head {
+            t["head"] = h;
+        }
+        t
+    }
+
+    fn face_clip(head: Option<Value>, more: Vec<Value>) -> Clip {
+        let mut tracks = vec![json!({"kind": "face", "clip": "take.clip.json", "start": 0.5, "take": take(head)})];
+        tracks.extend(more);
+        Clip::from_json(&json!({"format": FORMAT, "name": "f", "fps": 30, "length": 2.0, "tracks": tracks})).unwrap()
+    }
+
+    fn head_rig() -> Rig {
+        Rig::from_doc(&json!({
+            "nodes": [
+                {"name": "root", "children": [1, 3]},
+                {"name": "neck_01", "translation": [0.0, 1.5, 0.0], "rotation": [0.0, 0.0, 0.0998334, 0.9950042], "children": [2]},
+                {"name": "head", "translation": [0.0, 0.1, 0.0], "rotation": [0.0998334, 0.0, 0.0, 0.9950042]},
+                {"name": "body", "mesh": 0, "skin": 0}],
+            "skins": [{"joints": [1, 2]}]}))
+    }
+
+    fn close(a: [f64; 4], b: [f64; 4]) -> bool {
+        let norm = |q: [f64; 4]| q.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let d = a.iter().zip(&b).map(|(x, y)| x * y).sum::<f64>().abs() / (norm(a) * norm(b));
+        (1.0 - d).abs() < 1e-12
+    }
+
+    #[test]
+    fn face_weights_follow_the_take_at_its_start_and_are_zero_outside() {
+        let c = face_clip(None, vec![]);
+        let at = |t: f64| {
+            let s = c.sample(t, None).unwrap();
+            (s.face["jawOpen"], s.face["smile"])
+        };
+        assert_eq!(at(0.25), (0.0, 0.0));
+        assert_eq!(at(0.5), (0.2, 0.0));
+        assert!((at(0.75).0 - 0.6).abs() < 1e-12 && (at(0.75).1 - 0.25).abs() < 1e-12);
+        assert_eq!(at(1.0), (1.0, 0.5));
+        assert_eq!(at(1.5), (0.0, 1.0));
+        assert_eq!(at(1.75), (0.0, 0.0));
+        let back = Clip::from_json(&c.to_json()).unwrap();
+        assert_eq!(back, c);
+    }
+
+    #[test]
+    fn the_face_head_turn_layers_on_the_keyed_head_and_splits_into_the_neck() {
+        let half = [0.0, 0.258819, 0.0, 0.9659258];
+        let head = json!({"rotation_xyzw": [[0.0, 0.0, 0.0, 1.0], [0.0, 0.258819, 0.0, 0.9659258], [0.0, 0.258819, 0.0, 0.9659258]], "neck_share": 0.0});
+        let rig = head_rig();
+        assert!(face_clip(Some(head.clone()), vec![]).sample(1.0, None).is_err());
+        let rest_head = rig.nodes[2].q;
+        let s = face_clip(Some(head.clone()), vec![]).sample(1.0, Some(&rig)).unwrap();
+        assert!(close(s.rotations["head"], rig::qnorm(rig::qmul(rest_head, half))));
+        assert!(!s.rotations.contains_key("neck_01"));
+        let s = face_clip(Some(head.clone()), vec![]).sample(0.25, Some(&rig)).unwrap();
+        assert!(close(s.rotations["head"], rig::qnorm(rest_head)));
+        let keyed = [0.0, 0.0, 0.3826834, 0.9238795];
+        let s = face_clip(Some(head.clone()), vec![json!({"kind": "bone", "bone": "head", "keys": [{"t": 0.0, "q_local": keyed}]})]).sample(1.0, Some(&rig)).unwrap();
+        assert!(close(s.rotations["head"], rig::qnorm(rig::qmul(keyed, half))));
+        let mut shared = head;
+        shared["neck_share"] = json!(0.5);
+        let s = face_clip(Some(shared), vec![]).sample(1.0, Some(&rig)).unwrap();
+        let (n, h) = (rig::qmul(rig::qconj(rig.nodes[1].q), s.rotations["neck_01"]), rig::qmul(rig::qconj(rest_head), s.rotations["head"]));
+        assert!(close(n, slerp(&[0.0, 0.0, 0.0, 1.0], &half, 0.5)));
+        assert!(close(rig::qmul(n, h), half));
+    }
+
+    #[test]
+    fn bad_takes_are_refused() {
+        let bad = [
+            json!({"format": "x"}),
+            json!({"format": TAKE_FORMAT, "times": [0.0, 0.0], "names": ["a"], "weights": [[0.0], [0.0]]}),
+            json!({"format": TAKE_FORMAT, "times": [0.0, 1.0], "names": ["a", "a"], "weights": [[0.0, 0.0], [0.0, 0.0]]}),
+            json!({"format": TAKE_FORMAT, "times": [0.0, 1.0], "names": ["a"], "weights": [[0.0]]}),
+            json!({"format": TAKE_FORMAT, "times": [0.0, 1.0], "names": ["a"], "weights": [[0.0], [0.0, 1.0]]}),
+            json!({"format": TAKE_FORMAT, "times": [0.0, 1.0], "names": ["a"], "weights": [[0.0], [0.0]], "head": {"rotation_xyzw": [[0, 0, 0, 1]]}}),
+            json!({"format": TAKE_FORMAT, "times": [0.0, 1.0], "names": ["a"], "weights": [[0.0], [0.0]], "head": {"rotation_xyzw": [[0, 0, 0, 1], [0, 0, 0, 1]], "neck_share": 2}}),
+        ];
+        for t in bad {
+            let c = json!({"format": FORMAT, "name": "f", "fps": 30, "length": 1.0, "tracks": [{"kind": "face", "clip": "x", "start": 0, "take": t}]});
+            assert!(Clip::from_json(&c).is_err(), "{t}");
+        }
+        let two = json!({"format": FORMAT, "name": "f", "fps": 30, "length": 1.0, "tracks": [
+            {"kind": "face", "clip": "a", "start": 0, "take": take(None)}, {"kind": "face", "clip": "b", "start": 0, "take": take(None)}]});
+        assert!(Clip::from_json(&two).is_err());
     }
 }

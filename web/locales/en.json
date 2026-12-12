@@ -1998,5 +1998,6 @@
  "anim.reach_keep_end_tip": "The hand or foot keeps the turn the clip gives it; without this, it turns with the bone above it.",
  "anim.key_reach": "Key reach",
  "anim.key_reach_tip": "Write a reach key at the current time: the two bones above the end turn so that the end is on the target.",
- "anim.undo_key_reach": "Key reach {bone} at {t} s"
+ "anim.undo_key_reach": "Key reach {bone} at {t} s",
+ "anim.error.no_face": "The clip has no face track to change. Load a face take first."
 }

@@ -49,7 +49,8 @@ export class ClipEngine {
     w.gf_free(p, bytes.length);
     if (!h) throw new ClipError("anim.error.clip", { reason: this.text(w.gf_clip_error_ptr(), w.gf_clip_error_len()) });
     const layout = JSON.parse(this.text(w.gf_clip_layout_ptr(h), w.gf_clip_layout_len(h)));
-    const n = 4 * layout.rotations.length + 3 * layout.translations.length + layout.weights.length + layout.values.length;
+    const face = layout.face || [];
+    const n = 4 * layout.rotations.length + 3 * layout.translations.length + layout.weights.length + layout.values.length + face.length;
     let open = true;
     return {
       layout,
@@ -57,11 +58,12 @@ export class ClipEngine {
         if (!open) throw new ClipError("anim.error.closed");
         const s = new Float64Array(w.memory.buffer, w.gf_clip_sample(h, t), n);
         let k = 0;
-        const out = { rotations: new Map(), translations: new Map(), weights: new Map(), values: new Map() };
+        const out = { rotations: new Map(), translations: new Map(), weights: new Map(), values: new Map(), face: new Map() };
         for (const b of layout.rotations) { out.rotations.set(b, [s[k], s[k + 1], s[k + 2], s[k + 3]]); k += 4; }
         for (const b of layout.translations) { out.translations.set(b, [s[k], s[k + 1], s[k + 2]]); k += 3; }
         for (const [m, t2] of layout.weights) out.weights.set(`${m}/${t2}`, s[k++]);
         for (const v of layout.values) out.values.set(v, s[k++]);
+        for (const f of face) out.face.set(f, s[k++]);
         return out;
       },
       close: () => { if (open) { w.gf_clip_close(h); open = false; } },
@@ -93,8 +95,13 @@ export function trackId(t) {
   if (t.kind === "move") return `move/${t.bone}`;
   if (t.kind === "weight") return `weight/${t.mesh}/${t.target}`;
   if (t.kind === "reach") return `reach/${t.chain_end}`;
+  if (t.kind === "face") return "face";
   return `${t.kind}/${t.name}`;
 }
+
+const keyed = (tr) => tr.kind !== "face";
+export const eventId = (e) => `event/${e.name}`;
+const isPicked = (picks, id, k) => picks.some((p) => p.id === id && p.t === k.t);
 
 export function emptyClip(name, fps = 30, length = 2) {
   return { format: ANIM_FORMAT, name, fps, length, tracks: [], events: [] };
@@ -150,18 +157,24 @@ export function keyAt(clip, spec, t, value, ease = "linear", handles = null) {
 
 export function removeKeys(clip, picks) {
   const out = JSON.parse(JSON.stringify(clip));
-  for (const tr of out.tracks) {
+  for (const tr of out.tracks.filter(keyed)) {
     const id = trackId(tr);
-    tr.keys = tr.keys.filter((k) => !picks.some((p) => p.id === id && p.t === k.t));
+    tr.keys = tr.keys.filter((k) => !isPicked(picks, id, k));
   }
-  out.tracks = out.tracks.filter((tr) => tr.keys.length);
+  out.tracks = out.tracks.filter((tr) => !keyed(tr) || tr.keys.length);
+  out.events = (out.events || []).filter((e) => !isPicked(picks, eventId(e), e));
   return out;
 }
 
 export function moveKeys(clip, picks, dt) {
   const out = JSON.parse(JSON.stringify(clip));
   const snap = (t) => Math.round(t * out.fps) / out.fps;
-  for (const tr of out.tracks) {
+  out.events = out.events || [];
+  for (const e of out.events) if (isPicked(picks, eventId(e), e)) e.t = Math.min(out.length, Math.max(0, snap(e.t + dt)));
+  const seenEvents = new Set();
+  out.events = out.events.filter((e) => { const key = `${eventId(e)}@${e.t.toFixed(9)}`; if (seenEvents.has(key)) return false; seenEvents.add(key); return true; });
+  out.events.sort((a, b) => a.t - b.t);
+  for (const tr of out.tracks.filter(keyed)) {
     const id = trackId(tr);
     const moving = tr.keys.filter((k) => picks.some((p) => p.id === id && p.t === k.t));
     if (!moving.length) continue;
@@ -179,7 +192,7 @@ export function moveKeys(clip, picks, dt) {
 
 export function setEase(clip, picks, ease, handles = null) {
   const out = JSON.parse(JSON.stringify(clip));
-  for (const tr of out.tracks) {
+  for (const tr of out.tracks.filter(keyed)) {
     const id = trackId(tr);
     for (const k of tr.keys) {
       if (!picks.some((p) => p.id === id && p.t === k.t)) continue;
@@ -194,9 +207,35 @@ export function setLength(clip, length, fps) {
   const out = JSON.parse(JSON.stringify(clip));
   out.length = length;
   out.fps = fps;
-  for (const tr of out.tracks) tr.keys = tr.keys.filter((k) => k.t <= length + 1e-9);
-  out.tracks = out.tracks.filter((tr) => tr.keys.length);
+  for (const tr of out.tracks.filter(keyed)) tr.keys = tr.keys.filter((k) => k.t <= length + 1e-9);
+  out.tracks = out.tracks.filter((tr) => !keyed(tr) || tr.keys.length);
   out.events = (out.events || []).filter((e) => e.t <= length + 1e-9);
+  return out;
+}
+
+export function setFace(clip, name, start, take = null) {
+  const at = clip.tracks.findIndex((tr) => !keyed(tr));
+  if (!take && at < 0) throw new ClipError("anim.error.no_face");
+  const track = { kind: "face", clip: name, start, take: clone(take || clip.tracks[at].take) };
+  if (at >= 0 && sameValue(clip.tracks[at], track)) return clip;
+  const out = JSON.parse(JSON.stringify(clip));
+  if (at >= 0) out.tracks[at] = track; else out.tracks.push(track);
+  return out;
+}
+
+export function removeFace(clip) {
+  if (!clip.tracks.some((tr) => !keyed(tr))) return clip;
+  const out = JSON.parse(JSON.stringify(clip));
+  out.tracks = out.tracks.filter(keyed);
+  return out;
+}
+
+export function addEvent(clip, t, name) {
+  const at = Math.min(clip.length, Math.max(0, Math.round(t * clip.fps) / clip.fps));
+  const e = { t: at, name };
+  if ((clip.events || []).some((x) => eventId(x) === eventId(e) && Math.abs(x.t - at) < 0.5 / clip.fps)) return clip;
+  const out = JSON.parse(JSON.stringify(clip));
+  out.events = [...(out.events || []), e].sort((a, b) => a.t - b.t);
   return out;
 }
 

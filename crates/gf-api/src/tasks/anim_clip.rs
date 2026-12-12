@@ -51,7 +51,7 @@ pub fn sample_command(opts: &Options) -> Result<Value, String> {
         std::fs::write(out, serde_json::to_string_pretty(&pose).map_err(|e| e.to_string())?).map_err(|e| format!("{out}: {e}"))?;
     }
     let weights: Vec<Value> = s.weights.iter().map(|((m, k), v)| json!({"mesh": m, "target": k, "v": v})).collect();
-    Ok(json!({"ok": true, "command": "anim-sample", "clip": path, "t": t, "length": clip.length, "pose": pose, "weights": weights, "values": s.values,
+    Ok(json!({"ok": true, "command": "anim-sample", "clip": path, "t": t, "length": clip.length, "pose": pose, "weights": weights, "values": s.values, "face": s.face,
               "out": opts.get("out")}))
 }
 
