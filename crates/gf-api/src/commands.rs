@@ -745,6 +745,15 @@ pub static REGISTRY: &[CommandDef] = &[
         run: anim_api::capture_solve,
     },
     CommandDef {
+        name: "animation.reduce",
+        kind: Kind::Mutation,
+        summary: "Remove keys from a clip while every bone stays within a rotation tolerance and every move track within a distance of the original at each of its key times (argv anim-reduce); default 0.5 degrees and 2 mm.",
+        limits: "Only bone and move tracks whose keys are all linear are reduced; others are kept as they are and listed. The tolerance holds per track in local space, so a chain of bones can add up in world space.",
+        input: anim_api::reduce_input,
+        output: anim_api::reduce_output,
+        run: anim_api::reduce,
+    },
+    CommandDef {
         name: "animation.compare",
         kind: Kind::Query,
         summary: "Angle between two clips' bone rotations at every frame of the first (argv anim-compare): median, 95th percentile and maximum per bone and overall, local and (with character) world.",

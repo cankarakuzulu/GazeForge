@@ -117,7 +117,10 @@ pub fn capture_solve_input() -> Value {
                "name": text("clip name (default capture)"),
                "min_vis": text("points under this visibility are not used (0 to 1, default 0.5)"),
                "smooth": text("smooth the points over frames before the solve: a centred local line fit, Gaussian weights of this many frames (sigma; default 2, 0 = off)"),
-               "ground": text("on (default) or off: find foot contacts, hold each contact foot on the floor with a reach track, and move the hips up and down so the highest contact foot is on the floor and every contact foot is within reach (in place: no travel)")}),
+               "ground": text("on (default) or off: find foot contacts, hold each contact foot on the floor with a reach track, and move the hips up and down so the highest contact foot is on the floor and every contact foot is within reach (in place: no travel)"),
+               "reduce": text("on (default) or off: remove keys while every bone stays within reduce_deg and the hips within reduce_mm of the one-key-per-frame result at every frame"),
+               "reduce_deg": text("rotation tolerance of the key reduction, degrees (default 0.5)"),
+               "reduce_mm": text("translation tolerance of the key reduction, millimetres (default 2)")}),
         &["take", "character", "out"],
     )
 }
@@ -126,11 +129,31 @@ pub fn capture_solve_output() -> Value {
     shape(json!({"out": {"type": "string"}, "preset": {"type": "string", "description": "the humanoid map found on the rig"},
                  "solved_frames": {"type": "integer"}, "skipped_frames": {"type": "array", "description": "frames without both hips and both shoulders"},
                  "keys": {"description": "keys written per bone (move/<hips> and reach/<foot> for grounding)"},
-                 "ground": {"description": "with ground on: contacts (frame runs per foot), take (leg length found in the take, metres), hips_dy_m (lowest and highest hips move); null with ground off"}}))
+                 "ground": {"description": "with ground on: contacts (frame runs per foot), take (leg length found in the take, metres), hips_dy_m (lowest and highest hips move); null with ground off"},
+                 "reduced": {"description": "with reduce on: deg, mm, keys_before, keys_after, tracks (keys before and after per track), not_linear (tracks left as they are); null with reduce off"}}))
 }
 
 pub fn capture_solve(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     run(input, super::anim_capture::solve_command)
+}
+
+pub fn reduce_input() -> Value {
+    obj(
+        json!({"clip": text("path of the clip"),
+               "out": text("path to write the reduced clip"),
+               "deg": text("rotation tolerance, degrees (default 0.5)"),
+               "mm": text("translation tolerance, millimetres (default 2)")}),
+        &["clip", "out"],
+    )
+}
+
+pub fn reduce_output() -> Value {
+    shape(json!({"out": {"type": "string"},
+                 "reduced": {"description": "deg, mm, keys_before, keys_after, tracks (keys before and after per track), not_linear (bone and move tracks with a non-linear ease, left as they are)"}}))
+}
+
+pub fn reduce(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
+    run(input, super::anim_capture::reduce_command)
 }
 
 pub fn compare_input() -> Value {

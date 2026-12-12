@@ -1009,6 +1009,8 @@ under `skipped`. A clip that records its character (`character.glb_sha256`) is r
 
 ```
 gazeforge anim-capture-solve --take TAKE.json --character CHARACTER.glb --out CLIP.json [--name NAME] [--min-vis 0.5] [--smooth 2] [--ground on|off]
+                             [--reduce on|off] [--reduce-deg 0.5] [--reduce-mm 2]
+gazeforge anim-reduce --clip CLIP.json --out CLIP.json [--deg 0.5] [--mm 2]
 gazeforge anim-compare --a CLIP.json --b CLIP.json [--character CHARACTER.glb] [--bones A,B] [--out REPORT.json]
 ```
 
@@ -1028,8 +1030,14 @@ contact's median place, blended in and out over 3 frames. The hips get a move tr
 solved legs is put on the floor (the lowest foot when no foot is in contact), and the hips never go higher than a
 contact foot can reach. The clip stays in place: the hips go up and down but do not travel. The report lists the
 contact frames. `anim-compare` also reports `step`,
-how much the error changes from one frame to the next (jitter). Limits: no hips travel, no key reduction, no fingers
+how much the error changes from one frame to the next (jitter). Limits: no hips travel, no fingers
 yet; a jump is not seen (the lowest foot is on the floor in every frame); the forearm and shin twist stays at rest; a frame without both hips and both shoulders is skipped.
+
+`anim-reduce` removes keys from a clip: on each bone and move track whose keys are all linear, a key is kept only
+where leaving it out would move the track more than the tolerance (0.5 degrees, 2 mm by default) at one of its key
+times. The solve reduces its result the same way unless `--reduce off`; the report gives the keys before and after
+per track. The tolerance is per track in local space: down a chain of bones the world error can add up (measure it
+with `anim-compare --character`).
 
 `anim-compare` measures two clips against each other: the angle between their bone rotations at every frame of the
 first, as median, 95th percentile and maximum per bone and overall (local, and world with `--character`).

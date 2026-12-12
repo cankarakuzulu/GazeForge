@@ -112,11 +112,16 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
               matched by name, or through the humanoid map when the skeletons differ); moves and reach points are
               scaled by leg length; tracks the other character cannot take are listed under skipped
   anim-capture-solve --take TAKE.json --character CHARACTER.glb --out CLIP.json [--name NAME] [--min-vis 0.5] [--smooth 2] [--ground on|off]
+                     [--reduce on|off] [--reduce-deg 0.5] [--reduce-mm 2]
               a capture take (gazeforge-take/1 with 3D points per frame) as a clip: hips, spine, head and limb
               rotations from the points, one key per frame; frames without hips and shoulders are skipped;
               --smooth: a centred line fit over frames (Gaussian sigma in frames, 0 = off);
               --ground (on by default): foot contacts hold the foot on the floor (reach tracks), the hips move up and
-              down to put the highest contact foot on the floor within every contact foot's reach, in place
+              down to put the highest contact foot on the floor within every contact foot's reach, in place;
+              --reduce (on by default): keys are removed while each bone stays within --reduce-deg and the hips
+              within --reduce-mm of the one-key-per-frame result
+  anim-reduce --clip CLIP.json --out CLIP.json [--deg 0.5] [--mm 2]
+              remove keys from linear bone and move tracks while every key time stays within the tolerance
   anim-compare --a CLIP.json --b CLIP.json [--character CHARACTER.glb] [--bones A,B] [--out REPORT.json]
               the angle between two clips' bone rotations at every frame of a: median, 95th percentile, maximum
   dress-gate --character BUILD.glb --source SOURCE.glb (--posed POSED_BONES.json | --frames FRAMES.glb) [--build-info BUILD_INFO.json]
@@ -179,6 +184,7 @@ fn run(args: &[String]) -> Result<Value, String> {
         Some("anim-retarget") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::retarget_command(&o)),
         Some("anim-capture-solve") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_capture::solve_command(&o)),
         Some("anim-compare") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_capture::compare_command(&o)),
+        Some("anim-reduce") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_capture::reduce_command(&o)),
         Some("anim-edit") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::edit_command(&o)),
         Some("gates") => match args.get(1).map(String::as_str) {
             Some("shell") => options(&args[2..]).and_then(|o| mesh::gates_shell(&o)),

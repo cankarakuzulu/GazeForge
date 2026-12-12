@@ -5,6 +5,7 @@ pub mod cancel;
 pub mod capture;
 pub mod clip;
 pub mod clip_compare;
+pub mod clip_reduce;
 pub mod clip_edit;
 pub mod clip_glb;
 pub mod clip_retarget;
