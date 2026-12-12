@@ -1920,7 +1920,8 @@ gazeforge call animation.from_csv --input '{"csv": "TAKE.csv", "fps": 60, "out":
   same on the neutral segment, the head's largest angles) and, with `glb`, `<out>.glb`: a copy of the character with
   one animation (`name`, default `capture`): a `weights` channel on every head mesh node (LINEAR keys at the source
   frame times) and, when the character has a rig, a rotation channel on the `head` joint (`neck_share` gives part of it
-  to `neck`). Head translation is not exported. `return_clip` also puts the clip in the result.
+  to the joint above `head`, such as `neck` or `neck_01`). Head translation is not exported. `return_clip` also puts
+  the clip in the result.
 - **Joint tracks (approximate).** With a face-rigged character (`export-glb --rig face`), `joint_tracks: true` adds a
   second animation `<name>_joints` driving the facial joints instead of the blend shapes: per joint, the rest plus each
   shape's fitted pose difference times its weight (rotations summed as quaternion differences and normalised). This is an

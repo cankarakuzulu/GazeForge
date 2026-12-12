@@ -764,7 +764,8 @@ fn node_rotation(doc: &Value, node: usize) -> Quat {
 fn head_channels(doc: &Value, p: &Processed, share: f64, extra_head: Option<&[Quat]>) -> (Vec<Channel>, Vec<String>) {
     let (mut out, mut used) = (Vec::new(), Vec::new());
     let Some(head) = &p.head else { return (out, used) };
-    let (Some(h), neck) = (ag::node_index(doc, "head"), ag::node_index(doc, "neck")) else { return (out, used) };
+    let Some(h) = ag::node_index(doc, "head") else { return (out, used) };
+    let neck = parent_joint(doc, h);
     let (rh, rn) = (node_rotation(doc, h), neck.map(|k| node_rotation(doc, k)).unwrap_or(IDENTITY));
     let mut hv = Vec::with_capacity(head.len() * 4);
     let mut nv = Vec::with_capacity(head.len() * 4);
@@ -780,9 +781,16 @@ fn head_channels(doc: &Value, p: &Processed, share: f64, extra_head: Option<&[Qu
     used.push("head".to_string());
     if let (Some(k), true) = (neck, share > 0.0) {
         out.push(Channel { node: k, path: "rotation", values: nv });
-        used.push("neck".to_string());
+        used.push(doc["nodes"][k]["name"].as_str().unwrap_or("neck").to_string());
     }
     (out, used)
+}
+
+fn parent_joint(doc: &Value, child: usize) -> Option<usize> {
+    let nodes = doc["nodes"].as_array()?;
+    let parent = nodes.iter().position(|n| n["children"].as_array().is_some_and(|c| c.iter().any(|x| x.as_u64() == Some(child as u64))))?;
+    let joint = doc["skins"].as_array()?.iter().any(|s| s["joints"].as_array().is_some_and(|j| j.iter().any(|x| x.as_u64() == Some(parent as u64))));
+    joint.then_some(parent)
 }
 
 fn weight_channels(doc: &Value, p: &Processed) -> Vec<Channel> {
@@ -1113,7 +1121,7 @@ fn common_props() -> Map<String, Value> {
         "sides": {"type": "string", "enum": ["as_is", "swap"], "description": "swap every Left/Right channel pair (default as_is)"},
         "mirror": {"type": "boolean", "description": "the input is mirrored (a selfie view): swaps the sides and mirrors the head rotation"},
         "head": {"type": "boolean", "description": "write the head rotation (default true when the source has one)"},
-        "neck_share": {"type": "number", "minimum": 0, "maximum": 1, "description": "fraction of the head rotation given to the neck joint (default 0)"},
+        "neck_share": {"type": "number", "minimum": 0, "maximum": 1, "description": "fraction of the head rotation given to the joint above head, such as neck or neck_01 (default 0)"},
         "joint_tracks": {"type": "boolean", "description": "with a face-rigged glb, also write <name>_joints: joint tracks blended from each shape's fitted pose by its weight (approximate)"},
         "return_clip": {"type": "boolean", "description": "include the clip in the result"},
         "plant": {"type": "object", "additionalProperties": false, "properties": {"noise": {"type": "number", "minimum": 0}, "seed": {"type": "number", "minimum": 1}},
@@ -1296,6 +1304,11 @@ mod tests {
 
     #[test]
     fn a_rigged_glb_gets_head_rotation_and_blended_joint_tracks() {
+        rigged_head_case("neck");
+        rigged_head_case("neck_01");
+    }
+
+    fn rigged_head_case(neck_name: &str) {
         use gf_io::gltf as g;
         let lod = g::Lod {
             name: "Head_LOD0".into(),
@@ -1310,7 +1323,7 @@ mod tests {
         };
         let pose = [0.0, 0.0, (0.2f32).sin(), (0.2f32).cos()];
         let rig = g::Rig {
-            names: vec!["neck".into(), "head".into(), "jaw".into()],
+            names: vec![neck_name.into(), "head".into(), "jaw".into()],
             parents: vec![None, Some(0), Some(1)],
             global: vec![[0.0, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.05, 0.05]],
             attachments: vec![],
@@ -1322,7 +1335,7 @@ mod tests {
         take.rotations = (0..10).map(|i| Some(from_euler(2.0 * i as f64, 0.0, 0.0))).collect();
         let p = process(&take, &json!({"smoothing": {"enabled": false}, "neutral_frames": 1}), Some(&doc)).unwrap();
         let (hc, used) = head_channels(&doc, &p, 0.5, None);
-        assert_eq!(used, vec!["head", "neck"]);
+        assert_eq!(used, vec!["head", neck_name]);
         let compose = |f: usize| {
             let h = &hc[0].values[4 * f..4 * f + 4];
             let n = &hc[1].values[4 * f..4 * f + 4];
