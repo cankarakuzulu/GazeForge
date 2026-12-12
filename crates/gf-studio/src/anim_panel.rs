@@ -332,6 +332,14 @@ impl World {
         std::fs::write(path, serde_json::to_string_pretty(&self.anim_file_value()).map_err(|e| e.to_string())?).map_err(|e| format!("{path}: {e}"))
     }
 
+    pub fn anim_export(&self, path: &str) -> Result<usize, String> {
+        let c = self.body.character.clone().ok_or_else(|| tr("pose.status_empty").to_string())?;
+        let clip = gf_geom::clip::Clip::from_json(&self.anim_file_value())?;
+        let (bytes, _) = gf_geom::clip_glb::bake(&c.bytes, &clip, self.body.clip["name"].as_str().unwrap_or("clip"))?;
+        std::fs::write(path, &bytes).map_err(|e| format!("{path}: {e}"))?;
+        Ok(bytes.len())
+    }
+
     pub fn anim_script(&mut self, step: &Value) -> Result<Value, String> {
         let text = |k: &str| step[k].as_str();
         let num = |k: &str| step[k].as_f64();
@@ -435,6 +443,10 @@ impl World {
             "length" => self.anim_length(num("length").unwrap_or(self.body.length()), num("fps").unwrap_or(self.body.fps())),
             "new" => self.anim_new(),
             "save" => self.anim_save(text("path").ok_or("anim save needs path")?)?,
+            "export" => {
+                let n = self.anim_export(text("path").ok_or("anim export needs path")?)?;
+                return Ok(json!({"bytes": n}));
+            }
             "play" => {
                 self.pose_play(true);
                 let frames = step["frames"].as_u64().unwrap_or(30);
@@ -686,6 +698,13 @@ impl Studio<'_> {
         let path = self.world.body.save_file.trim().to_string();
         if ui.add_enabled(!path.is_empty(), egui::Button::new(tr("anim.save"))).clicked() {
             self.world.body.message = self.world.anim_save(&path).err().unwrap_or_default();
+        }
+        let stem = std::path::Path::new(&self.world.body.path).file_stem().and_then(|x| x.to_str()).unwrap_or("character").to_string();
+        let suggested = format!("{stem}_{}.glb", self.world.body.clip["name"].as_str().unwrap_or("clip"));
+        ui.horizontal(|ui| browse::field(ui, &mut self.s.browse, "anim.export_glb", &mut self.world.body.export_file, &suggested, FilePick::Save(".glb".into())));
+        let path = self.world.body.export_file.trim().to_string();
+        if ui.add_enabled(!path.is_empty(), egui::Button::new(tr("anim.export_glb"))).on_hover_text(tr("anim.export_glb_tip")).clicked() {
+            self.world.body.message = self.world.anim_export(&path).err().unwrap_or_default();
         }
         if !self.world.body.clip_error.is_empty() {
             ui.colored_label(egui::Color32::LIGHT_RED, &self.world.body.clip_error);

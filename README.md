@@ -954,6 +954,64 @@ translation. The report counts the posed bones and moved vertices and names the 
 `dress --pose POSE.json` bakes the pose into the character before the items are fitted (the dropped-joint check runs on
 the character as read).
 
+#### Body animation
+
+A clip file (`gazeforge-anim/1`) holds keyed tracks for a skinned character. One evaluator in Rust samples it for the
+CLI, the browser designer (through the wasm) and the native studio, so all three show the same pose at the same time.
+
+```json
+{"format": "gazeforge-anim/1", "name": "wave", "fps": 30, "length": 2.0,
+ "tracks": [
+  {"kind": "bone", "bone": "lowerarm_l", "keys": [{"t": 0, "q_local": [0, 0, 0, 1]}, {"t": 1, "q_local": [0.34, 0, 0, 0.94], "ease": "sin_in_out"}]},
+  {"kind": "move", "bone": "pelvis", "keys": [{"t": 0, "t_local": [0, 0.92, 0.05]}]},
+  {"kind": "reach", "chain_end": "hand_r", "keys": [{"t": 0, "target": {"bone": "head", "offset": [0, 0.08, 0.06]}, "swivel": 10}]},
+  {"kind": "reach", "chain_end": "foot_l", "keep_end": true, "keys": [{"t": 0, "target": {"lock": true}}, {"t": 1.5, "target": {"lock": true}, "weight": 0}]},
+  {"kind": "weight", "mesh": "Head", "target": "jawOpen", "keys": [{"t": 0, "v": 0}, {"t": 1, "v": 1}]},
+  {"kind": "value", "name": "visor", "keys": [{"t": 0, "v": 0}, {"t": 2, "v": 1}]}],
+ "events": [{"t": 1.0, "name": "step"}]}
+```
+
+- **Tracks.** `bone` keys a local rotation, `move` a local translation, `weight` a morph target weight of a glTF mesh
+  (by mesh name), `value` a named number for the game (it goes into the export's extras). `reach` moves the two bones
+  above `chain_end` so that the end reaches its target: a scene point (`{"point": [x, y, z]}`), a point on a bone
+  (`{"bone": NAME, "offset": [x, y, z]}` in that bone's frame) or a lock (`{"lock": true}`: the end holds the place it
+  had where the locked range started). `swivel` turns the elbow or knee about the reach line, `weight` blends the reach
+  in and out, `keep_end` keeps the end bone's world rotation. A `face` track places a facial take (`gazeforge.clip/1`,
+  from the facial animation commands) on the timeline at `start` seconds. `events` are named times.
+- **Keys and eases.** A key's `ease` shapes the span from that key to the next: `step`, `linear` (the default),
+  `sin_*`, `exp_*`, `bounce_*`, `elastic_*` (each `_in`, `_out`, `_in_out`) and `cubic` with `handles: [x1, y1, x2, y2]`.
+  Rotations interpolate as quaternions.
+- **Morph weights** come from a weight track first, then from the face track, then from the mesh's default.
+
+```
+gazeforge anim-sample --clip CLIP.json --t SECONDS [--out POSE.json] [--character CHARACTER.glb]
+gazeforge anim-edit [--clip CLIP.json] --ops OPS.json --out CLIP.json
+gazeforge anim-bake --clip CLIP.json --character CHARACTER.glb --out OUT.glb [--name NAME]
+gazeforge anim-import --character CHARACTER.glb --animation NAME --out CLIP.json [--fps F] [--frames on|off]
+gazeforge anim-retarget --clip CLIP.json --from CHARACTER.glb --to CHARACTER.glb --out CLIP.json
+```
+
+`anim-sample` gives the pose (a `gazeforge-pose/1` document), morph weights, face weights and values at one time; a
+clip with reach tracks needs `--character` (its rig). `anim-edit` applies the same key edits the clients make (new,
+key, remove, move, paste, ease, length, name, face, face_remove, event). `anim-bake` samples the clip at its fps into the character as one glTF
+animation (LINEAR channels; reach and face tracks are baked into bone rotations and morph weights), with the values,
+the events and the clip itself in the animation's `extras.gazeforge_anim`. `anim-import` reads a glTF animation back
+into a clip: the clip a bake stored, or one key per frame. In Godot the baked animation plays in an `AnimationPlayer`
+equal to the designer (joints within 0.01 mm, weights within 1e-4, measured).
+
+`anim-retarget` moves a clip made on one character to another. Each bone keeps its world rotation change from its rest
+pose, so two skeletons with different rest rolls give the same motion. Bones match through a humanoid map when the
+skeletons have one (the rig presets' maps: `game_engine`, `mixamo`, `default`, `cmu_mb` and their variants), otherwise
+by equal name. Pelvis
+moves, reach offsets and scene points scale by the ratio of the leg lengths; a scene point keeps its place relative to
+the space the hips move in. Tracks on bones or morph targets the other character does not have are dropped and listed
+under `skipped`. A clip that records its character (`character.glb_sha256`) is refused with another `--from` file.
+
+In both clients the Body pose panel has an Animation section: a timeline with play, scrub, loop and speed; Key bone
+and Key all (and an auto-key switch); a key sheet where keys are picked, moved, copied and pasted, deleted and given an
+ease, with a curve view; reach, weight, value, event and face-take rows; save, load, import from the character, export a glb with
+the clip; and a Retarget row. Every edit is one undo step.
+
 #### Gates
 
 ```
@@ -1315,7 +1373,9 @@ the sliders follow. "Reach (two-bone IK)": pick a hand or a foot, press "Pick a 
 surface (a prop, the body, the character itself); the bone and its parent and grandparent turn so that the end
 reaches the point (or points at it when it is out of reach). "Swivel" turns the elbow or knee around the line to the
 target, and "Keep the hand or foot rotation" holds the end bone's world rotation. Every edit joins undo and redo. Save
-pose writes a `gazeforge-pose/1` file; Load pose reads one back into the sliders.
+pose writes a `gazeforge-pose/1` file; Load pose reads one back into the sliders. Under the pose controls, the Animation
+section keys and plays body clips (see Body animation under Usage); `window.gfAnimTest` and `window.gfPoseTest` are
+the hooks its gates use.
 
 ### Grid and addresses
 
@@ -1418,6 +1478,10 @@ the face rig (`rig.face`; blend shapes or joints, presets, the 51 shapes, a manu
 stitch (`character.stitch`; the body as an extra mesh, the seam as overlay lines, a head scale shown as a pose), the
 facial animation timeline (clips, capture from video or images, CSV import, playback with the head rotation turning the
 eyes too) and projects (open with relinking, save, save as, characters, notes, autosave and recovery, portable export).
+The Body pose section and its Animation section are the browser's too: bone values, pose files, and clips with every
+track kind, key editing, export and retarget. The studio has no rotate rings, no click on the character to pick a bone
+and no reach target picker in the pose controls (reach keys work). The script ops `pose` and `anim` drive the section,
+and each sample equals the CLI's `anim-sample` on the same clip.
 A project saved by either client opens in the other: the studio writes the face rig, body and timeline states in the
 browser's formats and keeps the panel states and viewer state it does not use. `GAZEFORGE_FACE_MORPHS` and
 `GAZEFORGE_FACE_PREFIX` play the role of the browser's `face_morphs` and `face_prefix`. The script ops `rig`, `stitch`,
@@ -2013,6 +2077,7 @@ Each milestone ends on a measured gate, not a declaration.
 | M5 | Game-ready output: LODs, a rig, expression blend shapes (ARKit-52) | a GazeForge head running in a game | partly: imports and plays in Godot 4.7; the closed eyelid of the blink shapes is a known defect |
 | 0.2.0 | Facial animation: a video or a face-capture take to an expression clip on the character (per-frame gate, calibration, smoothing, retarget to the blend shapes and the face rig) | jitter on a still segment, reprojection onto the source landmarks, eyelid and facing gates per frame | experimental in 0.2.0: works end to end; reprojection, eyelid and head-pitch gates open |
 | Next | Wearables: MakeHuman clothes, any garment bound to a character, rigid items on bones, then physics (cloth and spring-bone data for any engine, Godot and VRM readers, baked animation) | every item fitted, layered and skinned on every LOD; a physics item moving in Godot | in progress: clothes, any garment, rigid items, the physics data and the Godot reader (spring bones and cloth) done; VRM done (T-pose, humanoid, expressions, spring bones); spring and cloth bakes done |
+| Next | Body animation: keyed clips for any skinned character in both clients (bone, move, reach with locks, morph weight, value, face take and event tracks; eases with a curve view), export to glTF, retarget to another character | the frame shown equals the CLI sample (0.01 mm); Godot plays the export equal to the designer (joints 0.01 mm, weights 1e-4); a retargeted reach lands on the same bone-relative target within 2 mm | done in both clients; body capture from video is planned |
 | Next | Native studio: a native client over the in-process core, with a scripted offscreen mode for every check | the viewport matches the browser viewer's pixels; settles equal the registry's byte for byte | in progress: viewport, render modes, layouts, in-process loading, the shape input layer, live preview, worker-thread settles, undo, save and a Godot render mode done |
 | Next | Sculpt a face: a brush in the native studio on a head source (a finished rigged head kept on your machine), saved as a layer of offsets on the source's vertices | a stroke updates inside one frame; undo returns every offset exactly; the sculpted head goes through the game build | started: the local store of head sources, sculpt layers (`gazeforge sculpt from-head / apply`) and the studio mode (grab, inflate, smooth, mirror, undo; lashes and lid meshes follow a stroke; an eye tool moves an eyeball with its lids); brow cards do not follow yet |
 

@@ -112,8 +112,10 @@ export function mountTimeline(root, pose, api) {
   const retargetFrom = el("input", { type: "file", accept: "model/gltf-binary,.glb", "aria-label": tr("anim.retarget_from") });
   const retargetBtn = el("button", { title: tr("anim.retarget_tip") }, tr("anim.retarget"));
   const retargetRow = el("div", { class: "row" });
-  retargetRow.append(labelled(tr("anim.retarget_clip"), retargetClip, {}), labelled(tr("anim.retarget_from"), retargetFrom, {}), retargetBtn);
-  box.append(status, meta, transport, keyRow, reachRow, reachRow2, weightRow, valueRow, faceRow, sheet, easeInfo, easeRow, fileRow, importRow, retargetRow);
+  const retargetRow2 = el("div", { class: "row" });
+  retargetRow.append(labelled(tr("anim.retarget_clip"), retargetClip, {}));
+  retargetRow2.append(labelled(tr("anim.retarget_from"), retargetFrom, {}), retargetBtn);
+  box.append(status, meta, transport, keyRow, reachRow, reachRow2, weightRow, valueRow, faceRow, sheet, easeInfo, easeRow, fileRow, importRow, retargetRow, retargetRow2);
   root.appendChild(box);
 
   const bindRig = () => {
