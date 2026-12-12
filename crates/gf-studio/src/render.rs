@@ -465,7 +465,8 @@ impl Renderer {
         }
         self.ensure_materials(device, queue, None);
         let mut kept = Vec::new();
-        for e in world.extras.iter().filter(|e| e.visible && !e.indices.is_empty()) {
+        let only = world.state.pose_only;
+        for e in world.extras.iter().filter(|e| e.visible && !e.indices.is_empty() && (!only || e.id.starts_with(crate::pose_panel::EXTRA_PREFIX))) {
             match self.extras.iter().position(|g| g.key == e.key) {
                 Some(i) => {
                     let mut g = self.extras.swap_remove(i);
@@ -480,7 +481,7 @@ impl Renderer {
             }
         }
         self.extras = kept;
-        self.overlays = world.overlays.iter().filter(|o| !world.hidden_overlays.contains(&o.id)).map(|o| (o.segments.clone(), o.colour)).collect();
+        self.overlays = world.overlays.iter().filter(|o| !world.hidden_overlays.contains(&o.id) && (!only || o.id.starts_with(crate::pose_panel::EXTRA_PREFIX))).map(|o| (o.segments.clone(), o.colour)).collect();
         self.sync_skin(device, queue, &mut world.skin);
     }
 
@@ -839,7 +840,7 @@ impl Renderer {
             let base = base;
             let lod = self.head.as_ref().map_or(0, |g| slot.lod.min(g.lods.len().saturating_sub(1)));
             let has_head = self.head.is_some();
-            let show_head = has_head && !st.head_hidden;
+            let show_head = has_head && !st.head_hidden && !st.pose_only;
             let o = &st.opts;
             let mut passes = Vec::new();
             let line = |data: &[V3], col: V3, pipe: LinePipe, cap: Option<usize>, uni: &mut Vec<f32>, lines: &mut Vec<f32>| -> Draw {
@@ -883,6 +884,7 @@ impl Renderer {
                 first.draws.push(Draw::Mesh(if o.points { MeshPipe::Biased } else { MeshPipe::Plain }, head_chunk, lod, skin_on));
             }
             if o.eyes
+                && !st.pose_only
                 && !(grid_on && o.eyes_grid == "hide")
                 && let Some(e) = self.head.as_ref().and_then(|g| g.eyes.as_ref())
             {
@@ -1254,7 +1256,7 @@ pub fn pick_triangle(st: &ViewerState, head: &Head, rect: &Rect, px: f64, py: f6
     let lod = &head.lods[level];
     let pos = &head.positions;
     let g = |i: u32| [pos[i as usize * 3] as f64, pos[i as usize * 3 + 1] as f64, pos[i as usize * 3 + 2] as f64];
-    if st.head_hidden {
+    if st.head_hidden || st.pose_only {
         return None;
     }
     let chart = head.chart.as_ref().filter(|c| c.len() == head.n * 3 && st.hidden_regions != 0);
@@ -1295,17 +1297,25 @@ pub fn pick_triangle(st: &ViewerState, head: &Head, rect: &Rect, px: f64, py: f6
     best
 }
 
-pub fn ray_distance(st: &ViewerState, rect: &Rect, px: f64, py: f64, pos: &[f32], idx: &[u32]) -> Option<f64> {
+pub fn view_ray(st: &ViewerState, rect: &Rect, px: f64, py: f64) -> (V3, V3) {
     let nx = (px / rect.w as f64) * 2.0 - 1.0;
     let ny = 1.0 - (py / rect.h as f64) * 2.0;
-    let (o, d) = st.cams[rect.cam].ray(nx, ny, rect.w as f64 / rect.h as f64);
+    st.cams[rect.cam].ray(nx, ny, rect.w as f64 / rect.h as f64)
+}
+
+pub fn ray_distance(st: &ViewerState, rect: &Rect, px: f64, py: f64, pos: &[f32], idx: &[u32]) -> Option<f64> {
+    ray_triangle(st, rect, px, py, pos, idx).map(|h| h.0)
+}
+
+pub fn ray_triangle(st: &ViewerState, rect: &Rect, px: f64, py: f64, pos: &[f32], idx: &[u32]) -> Option<(f64, usize, [f64; 3])> {
+    let (o, d) = view_ray(st, rect, px, py);
     let planes = viewer::planes(&st.opts, &st.bounds);
     let (lo, hi) = viewer::box_world(&st.opts, &st.bounds);
     let cut = |p: V3| planes.iter().any(|q| dot(q.n, p) > q.d) || (st.opts.clip_box.on && (0..3).all(|k| p[k] > lo[k] && p[k] < hi[k]));
     let n = pos.len() / 3;
     let g = |i: u32| [pos[i as usize * 3] as f64, pos[i as usize * 3 + 1] as f64, pos[i as usize * 3 + 2] as f64];
-    let mut best: Option<f64> = None;
-    for t in idx.chunks_exact(3) {
+    let mut best: Option<(f64, usize, [f64; 3])> = None;
+    for (k, t) in idx.chunks_exact(3).enumerate() {
         if t.iter().any(|&v| v as usize >= n) {
             continue;
         }
@@ -1325,10 +1335,10 @@ pub fn ray_distance(st: &ViewerState, rect: &Rect, px: f64, py: f64, pos: &[f32]
             continue;
         }
         let dist = dot(e2, qv) * inv;
-        if dist <= 0.0 || best.is_some_and(|b| dist >= b) || cut(add(o, mul(d, dist))) {
+        if dist <= 0.0 || best.is_some_and(|b| dist >= b.0) || cut(add(o, mul(d, dist))) {
             continue;
         }
-        best = Some(dist);
+        best = Some((dist, k, [1.0 - uu - vv, uu, vv]));
     }
     best
 }

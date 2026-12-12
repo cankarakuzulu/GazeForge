@@ -1479,8 +1479,9 @@ stitch (`character.stitch`; the body as an extra mesh, the seam as overlay lines
 facial animation timeline (clips, capture from video or images, CSV import, playback with the head rotation turning the
 eyes too) and projects (open with relinking, save, save as, characters, notes, autosave and recovery, portable export).
 The Body pose section and its Animation section are the browser's too: bone values, pose files, and clips with every
-track kind, key editing, export and retarget. The studio has no rotate rings, no click on the character to pick a bone
-and no reach target picker in the pose controls (reach keys work). The script ops `pose` and `anim` drive the section,
+track kind, key editing, export and retarget, with the same pose controls: rotate rings, a click on the character to
+pick a bone, the Reach target picker with swivel, and "Show only the posed character". The script ops `pose` and `anim`
+drive the section,
 and each sample equals the CLI's `anim-sample` on the same clip.
 A project saved by either client opens in the other: the studio writes the face rig, body and timeline states in the
 browser's formats and keeps the panel states and viewer state it does not use. `GAZEFORGE_FACE_MORPHS` and

@@ -23,6 +23,7 @@ pub struct Snap {
     pub moves: BTreeMap<String, [f64; 3]>,
     pub clip: Arc<Value>,
     pub label: String,
+    pub ik: Option<crate::pose_tools::Ik>,
 }
 
 pub type TrackRow = (String, String, Vec<(f64, String)>);
@@ -85,13 +86,21 @@ pub struct BodyPose {
     pub morph_face: BTreeMap<String, f64>,
     pub sampled: BTreeSet<String>,
     pub sampled_moves: BTreeSet<String>,
+    pub show_only: bool,
+    pub rings: bool,
+    pub ring_r: f64,
+    pub grab: Option<crate::pose_tools::Grab>,
+    pub ik: Option<crate::pose_tools::Ik>,
+    pub ik_arm: bool,
+    pub keep_end: bool,
+    pub ik_status: String,
 }
 
 impl Default for BodyPose {
     fn default() -> BodyPose {
         let clip = Arc::new(clip_edit::empty_clip("clip", 30.0, 2.0));
         let mut states = BTreeMap::new();
-        states.insert(0, Snap { degrees: BTreeMap::new(), moves: BTreeMap::new(), clip: clip.clone(), label: String::new() });
+        states.insert(0, Snap { degrees: BTreeMap::new(), moves: BTreeMap::new(), clip: clip.clone(), label: String::new(), ik: None });
         BodyPose {
             character: None,
             loading: None,
@@ -125,6 +134,14 @@ impl Default for BodyPose {
             copied: None,
             save_file: String::new(),
             export_file: String::new(),
+            show_only: false,
+            rings: true,
+            ring_r: 0.08,
+            grab: None,
+            ik: None,
+            ik_arm: false,
+            keep_end: false,
+            ik_status: String::new(),
             pose_file: String::new(),
             message: String::new(),
             drag: None,
@@ -172,19 +189,7 @@ impl BodyPose {
     }
 
     pub fn pose(&self) -> Pose {
-        let mut pose = Pose::new();
-        let Some(c) = &self.character else { return pose };
-        for (name, d) in &self.degrees {
-            let Some(&i) = c.by_name.get(name) else { continue };
-            if d.iter().any(|x| *x != 0.0) {
-                pose.entry(i).or_default().q = Some(qnorm(qmul(c.nodes[i].q, euler_q(*d))));
-            }
-        }
-        for (name, t) in &self.moves {
-            let Some(&i) = c.by_name.get(name) else { continue };
-            pose.entry(i).or_default().t = Some(*t);
-        }
-        pose
+        self.character.as_ref().map(|c| crate::pose_tools::pose_from(c, &self.degrees, &self.moves)).unwrap_or_default()
     }
 
     pub fn bone_value(&self, name: &str) -> Option<([f64; 4], Option<[f64; 3]>)> {
@@ -310,6 +315,11 @@ impl World {
         b.morph_face.clear();
         b.sampled.clear();
         b.sampled_moves.clear();
+        b.ik = None;
+        b.ik_arm = false;
+        b.grab = None;
+        b.ik_status.clear();
+        b.ring_r = crate::pose_tools::ring_radius(&c);
         let meshes = c.morph_meshes();
         if !meshes.contains_key(&b.morph_mesh) {
             b.morph_mesh = meshes.keys().next().cloned().unwrap_or_default();
@@ -427,7 +437,11 @@ impl World {
 
     pub fn pose_present(&mut self) {
         self.body.dirty = false;
-        let Some(c) = self.body.character.clone() else { return };
+        self.state.pose_only = self.body.show_only;
+        let Some(c) = self.body.character.clone() else {
+            self.pose_draw_tools();
+            return;
+        };
         let g = c.globals(&self.body.pose());
         let skinned = c.skin(&g, &self.body.part_weights(&c));
         for (k, ((positions, normals), part)) in skinned.into_iter().zip(&c.parts).enumerate() {
@@ -445,6 +459,7 @@ impl World {
         self.set_overlay(BONES_OVERLAY, shown.then(|| (c.segments(&g, None), [1.0, 0.55, 0.1])));
         self.set_overlay(PICK_OVERLAY, pick.filter(|_| shown).map(|p| (c.segments(&g, Some(p)), [0.3, 0.9, 1.0])));
         self.body.globals = g;
+        self.pose_draw_tools();
     }
 
     fn pose_record(&mut self, label: String) {
@@ -452,7 +467,7 @@ impl World {
         b.rev = b.states.keys().next_back().copied().unwrap_or(0).max(b.rev) + 1;
         b.label = label.clone();
         b.shown_sample = false;
-        b.states.insert(b.rev, Snap { degrees: b.degrees.clone(), moves: b.moves.clone(), clip: b.clip.clone(), label });
+        b.states.insert(b.rev, Snap { degrees: b.degrees.clone(), moves: b.moves.clone(), clip: b.clip.clone(), label, ik: b.ik.clone() });
         if b.states.len() > 64 {
             let keep = self.journal_refs("pose");
             let cur = self.body.rev;
@@ -533,6 +548,8 @@ impl World {
         b.degrees = s.degrees;
         b.moves = s.moves;
         b.clip = s.clip;
+        b.ik = s.ik;
+        b.ik_status.clear();
         b.shown_sample = false;
         b.dirty = true;
         if clip_changed {
@@ -600,7 +617,7 @@ impl World {
         Value::Object(out)
     }
 
-    pub fn pose_script(&mut self, step: &Value) -> Result<Value, String> {
+    pub fn pose_script(&mut self, step: &Value, sw: u32, sh: u32) -> Result<Value, String> {
         let text = |k: &str| step[k].as_str();
         match text("do").unwrap_or_default() {
             "load" => {
@@ -614,7 +631,10 @@ impl World {
                 self.pose_set_bone(&bone, std::array::from_fn(|k| d[k].as_f64().unwrap_or(0.0)));
                 self.pose_edited(vec![bone]);
             }
-            "select" => self.body.bone = text("bone").ok_or("pose select needs bone")?.to_string(),
+            "select" => {
+                self.body.bone = text("bone").ok_or("pose select needs bone")?.to_string();
+                self.body.dirty = true;
+            }
             "reset" => self.pose_reset(text("bone")),
             "save" => {
                 let path = text("path").ok_or("pose save needs path")?;
@@ -635,7 +655,7 @@ impl World {
                 return Ok(json!({"parts": parts, "turned": c.turned}));
             }
             "state" => {}
-            other => return Err(format!("unknown pose step {other:?} (load, bone, select, reset, save, open, world, skin, state)")),
+            _ => return self.pose_tools_script(step, sw, sh),
         }
         self.body_pose_poll();
         Ok(json!({"status": self.body.status, "bone": self.body.bone, "degrees": self.body.degrees, "moves": self.body.moves, "rev": self.body.rev}))

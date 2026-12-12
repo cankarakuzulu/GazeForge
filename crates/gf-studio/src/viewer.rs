@@ -611,6 +611,7 @@ pub struct ViewerState {
     pub head_box: Option<(V3, V3)>,
     pub head_hidden: bool,
     pub hidden_regions: u32,
+    pub pose_only: bool,
 }
 
 impl Default for ViewerState {
@@ -626,6 +627,7 @@ impl Default for ViewerState {
             head_box: None,
             head_hidden: false,
             hidden_regions: 0,
+            pose_only: false,
         }
     }
 }

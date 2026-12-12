@@ -18,6 +18,7 @@ mod keymap;
 mod measure_panel;
 mod pins;
 mod pose_panel;
+mod pose_tools;
 mod preview;
 mod probe;
 mod project;

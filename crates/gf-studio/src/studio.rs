@@ -40,6 +40,7 @@ pub struct UiState {
     drag: Option<(usize, bool, f32)>,
     skin_rect: Option<viewer::Rect>,
     sculpt_rect: Option<viewer::Rect>,
+    pose_rect: Option<viewer::Rect>,
     pub skin_colour_layer: Option<usize>,
     pub render_ms: f64,
     pub frame_ms: f64,
@@ -99,6 +100,7 @@ impl UiState {
             drag: None,
             skin_rect: None,
             sculpt_rect: None,
+            pose_rect: None,
             skin_colour_layer: None,
             render_ms: 0.0,
             frame_ms: 0.0,
@@ -742,7 +744,36 @@ impl Studio<'_> {
                 self.world.sculpt_pick(&r, px, py).map(|h| h.1)
             });
         }
-        let skin_owns_drag = self.s.skin_rect.is_some() || self.world.skin_painting() || self.s.sculpt_rect.is_some();
+        if tool == crate::skin::Tool::None && !self.world.sculpt.on && !alt && skin_button && self.world.body.character.is_some() {
+            if resp.drag_started()
+                && self.s.pose_rect.is_none()
+                && let Some(p) = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos())
+            {
+                let r = at(p);
+                let (px, py) = local(p, &r);
+                if self.world.pose_ring_begin(&r, px, py, ppp as f64) {
+                    self.s.pose_rect = Some(r);
+                }
+            }
+            if let (true, Some(r), Some(p)) = (resp.dragged(), self.s.pose_rect, resp.interact_pointer_pos()) {
+                let (px, py) = local(p, &r);
+                self.world.pose_ring_to(px, py);
+            }
+            if resp.clicked()
+                && !resp.double_clicked()
+                && !self.world.probe_mode
+                && let Some(p) = resp.interact_pointer_pos()
+            {
+                let r = at(p);
+                let (px, py) = local(p, &r);
+                self.world.pose_click(&r, px, py);
+            }
+        }
+        if self.s.pose_rect.is_some() && (resp.drag_stopped() || !primary_down) {
+            self.world.pose_ring_end();
+            self.s.pose_rect = None;
+        }
+        let skin_owns_drag = self.s.skin_rect.is_some() || self.world.skin_painting() || self.s.sculpt_rect.is_some() || self.s.pose_rect.is_some();
         if resp.drag_started()
             && !skin_owns_drag
             && let Some(p) = resp.interact_pointer_pos()

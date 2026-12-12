@@ -542,6 +542,7 @@ impl Studio<'_> {
                     }
                 });
             }
+            self.pose_tools_ui(ui);
             ui.horizontal(|ui| browse::field(ui, &mut self.s.browse, "pose.file", &mut self.world.body.pose_file, tr("pose.load_pose"), FilePick::Open(".json".into())));
             ui.horizontal(|ui| {
                 let path = self.world.body.pose_file.trim().to_string();

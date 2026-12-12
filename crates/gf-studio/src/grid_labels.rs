@@ -407,7 +407,7 @@ impl crate::studio::Studio<'_> {
         use eframe::egui;
         let st = &self.world.state;
         let (Some(g), Some(ax), Some(s)) = (&self.world.grid, &self.world.grid_axis, &self.world.session) else { return };
-        if !st.opts.face_grid || !st.opts.grid_labels || st.head_hidden {
+        if !st.opts.face_grid || !st.opts.grid_labels || st.head_hidden || st.pose_only {
             self.s.grid_labels = None;
             return;
         }
