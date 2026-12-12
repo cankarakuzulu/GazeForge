@@ -1008,7 +1008,7 @@ the space the hips move in. Tracks on bones or morph targets the other character
 under `skipped`. A clip that records its character (`character.glb_sha256`) is refused with another `--from` file.
 
 ```
-gazeforge anim-capture-solve --take TAKE.json --character CHARACTER.glb --out CLIP.json [--name NAME] [--min-vis 0.5] [--smooth 2]
+gazeforge anim-capture-solve --take TAKE.json --character CHARACTER.glb --out CLIP.json [--name NAME] [--min-vis 0.5] [--smooth 2] [--ground on|off]
 gazeforge anim-compare --a CLIP.json --b CLIP.json [--character CHARACTER.glb] [--bones A,B] [--out REPORT.json]
 ```
 
@@ -1019,10 +1019,17 @@ z, visibility]`, in `world` space (y up, the person faces +Z) or `camera_cv` spa
 camera) with an optional camera basis. The hips and the chest follow the hip and shoulder lines and the spine bones
 share the turn between them; the head follows the ears (or the eyes) and the nose; an upper arm or thigh follows its
 joint points with its twist set by the elbow or knee bend plane, and the forearm or shin turns about that hinge. The
-result has one key per frame, rotations only. Before the solve the points are smoothed over frames with a centred
-line fit (`--smooth`, Gaussian weights, sigma 2 frames by default; a straight path stays exact). `anim-compare` also
-reports `step`, how much the error changes from one frame to the next (jitter). Limits: no hips travel, no key reduction, no fingers yet; the forearm
-and shin twist stays at rest; a frame without both hips and both shoulders is skipped.
+result has one rotation key per frame. Before the solve the points are smoothed over frames with a centred line fit
+(`--smooth`, Gaussian weights, sigma 2 frames by default; a straight path stays exact). With `--ground on` (the
+default) a foot is in contact where its lowest point (ankle or toe) is near the lowest foot point of the frame and
+it moves slowly against the hips (both measured relative to the body, so a tracker that shakes the whole body does
+not break a contact). A contact becomes a reach track on the foot (`keep_end`) that holds it on the floor at the
+contact's median place, blended in and out over 3 frames. The hips get a move track: the highest contact foot of the
+solved legs is put on the floor (the lowest foot when no foot is in contact), and the hips never go higher than a
+contact foot can reach. The clip stays in place: the hips go up and down but do not travel. The report lists the
+contact frames. `anim-compare` also reports `step`,
+how much the error changes from one frame to the next (jitter). Limits: no hips travel, no key reduction, no fingers
+yet; a jump is not seen (the lowest foot is on the floor in every frame); the forearm and shin twist stays at rest; a frame without both hips and both shoulders is skipped.
 
 `anim-compare` measures two clips against each other: the angle between their bone rotations at every frame of the
 first, as median, 95th percentile and maximum per bone and overall (local, and world with `--character`).

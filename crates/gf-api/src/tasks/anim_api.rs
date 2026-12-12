@@ -116,7 +116,8 @@ pub fn capture_solve_input() -> Value {
                "out": text("path to write the clip (gazeforge-anim/1, one key per solved frame)"),
                "name": text("clip name (default capture)"),
                "min_vis": text("points under this visibility are not used (0 to 1, default 0.5)"),
-               "smooth": text("smooth the points over frames before the solve: a centred local line fit, Gaussian weights of this many frames (sigma; default 2, 0 = off)")}),
+               "smooth": text("smooth the points over frames before the solve: a centred local line fit, Gaussian weights of this many frames (sigma; default 2, 0 = off)"),
+               "ground": text("on (default) or off: find foot contacts, hold each contact foot on the floor with a reach track, and move the hips up and down so the highest contact foot is on the floor and every contact foot is within reach (in place: no travel)")}),
         &["take", "character", "out"],
     )
 }
@@ -124,7 +125,8 @@ pub fn capture_solve_input() -> Value {
 pub fn capture_solve_output() -> Value {
     shape(json!({"out": {"type": "string"}, "preset": {"type": "string", "description": "the humanoid map found on the rig"},
                  "solved_frames": {"type": "integer"}, "skipped_frames": {"type": "array", "description": "frames without both hips and both shoulders"},
-                 "keys": {"description": "keys written per bone"}}))
+                 "keys": {"description": "keys written per bone (move/<hips> and reach/<foot> for grounding)"},
+                 "ground": {"description": "with ground on: contacts (frame runs per foot), take (leg length found in the take, metres), hips_dy_m (lowest and highest hips move); null with ground off"}}))
 }
 
 pub fn capture_solve(_: &Ctx, input: &Value) -> Result<Value, ApiError> {

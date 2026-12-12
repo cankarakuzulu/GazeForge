@@ -22,12 +22,13 @@ pub struct Options {
     pub twist_from_deg: f64,
     pub twist_full_deg: f64,
     pub smooth_frames: f64,
+    pub ground: bool,
     pub name: String,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { min_vis: 0.5, twist_from_deg: 5.0, twist_full_deg: 20.0, smooth_frames: 0.0, name: "capture".into() }
+        Options { min_vis: 0.5, twist_from_deg: 5.0, twist_full_deg: 20.0, smooth_frames: 0.0, ground: false, name: "capture".into() }
     }
 }
 
@@ -74,6 +75,7 @@ pub struct Solved {
     pub skipped_frames: Vec<u64>,
     pub keys: BTreeMap<String, usize>,
     pub preset: &'static str,
+    pub ground: Option<Value>,
 }
 
 fn sub(a: V3, b: V3) -> V3 {
@@ -400,8 +402,206 @@ pub fn solve(rig: &Rig, take: &Take3, opts: &Options) -> Result<Solved, String> 
         tracks.push(json!({"kind": "bone", "bone": rig.nodes[*i].name, "keys": out}));
     }
     let length = length.max(1.0 / take.fps);
-    let clip = json!({"format": crate::clip::FORMAT, "name": opts.name, "fps": take.fps, "length": length, "tracks": tracks, "events": []});
-    Ok(Solved { clip, frames: solved_frames, skipped_frames: skipped, keys: counts, preset: b.preset })
+    let mut clip = json!({"format": crate::clip::FORMAT, "name": opts.name, "fps": take.fps, "length": length, "tracks": tracks, "events": []});
+    let ground = if opts.ground { Some(ground(rig, &b, take, &index, &mut clip, &mut counts)?) } else { None };
+    Ok(Solved { clip, frames: solved_frames, skipped_frames: skipped, keys: counts, preset: b.preset, ground })
+}
+
+const CONTACT_HEIGHT_LEGS: f64 = 0.08;
+const CONTACT_SPEED_LEGS: f64 = 0.5;
+const CONTACT_SPEED_WINDOW: usize = 2;
+const CONTACT_GAP_FRAMES: u64 = 2;
+const CONTACT_MIN_FRAMES: u64 = 3;
+const CONTACT_BLEND_FRAMES: usize = 3;
+
+fn median(mut v: Vec<f64>) -> Option<f64> {
+    v.sort_by(f64::total_cmp);
+    (!v.is_empty()).then(|| v[v.len() / 2])
+}
+
+fn runs(frames: &[u64], on: &[bool]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for k in 0..frames.len() {
+        if !on[k] {
+            continue;
+        }
+        match out.last_mut() {
+            Some((_, e)) if frames[k] - frames[*e] <= CONTACT_GAP_FRAMES + 1 => *e = k,
+            _ => out.push((k, k)),
+        }
+    }
+    out.retain(|(a, e)| frames[*e] - frames[*a] + 1 >= CONTACT_MIN_FRAMES);
+    out
+}
+
+fn contacts(take: &Take3, index: &BTreeMap<&str, usize>, frames: &[u64]) -> (BTreeMap<&'static str, Vec<(usize, usize)>>, Value) {
+    let at: BTreeMap<u64, &Vec<Option<V3>>> = take.frames.iter().map(|(f, p)| (*f, p)).collect();
+    let raw = |f: u64, n: &str| index.get(n).and_then(|&i| at.get(&f).and_then(|p| p[i]));
+    let mut legs = Vec::new();
+    for &f in frames {
+        for s in ["l", "r"] {
+            if let (Some(h), Some(k), Some(a)) = (raw(f, &format!("hip_{s}")), raw(f, &format!("knee_{s}")), raw(f, &format!("ankle_{s}"))) {
+                legs.push(dot(sub(k, h), sub(k, h)).sqrt() + dot(sub(a, k), sub(a, k)).sqrt());
+            }
+        }
+    }
+    let Some(leg) = median(legs) else { return (BTreeMap::new(), json!({"leg_m": null})) };
+    let foot_points = ["ankle_l", "toe_l", "ankle_r", "toe_r"];
+    let origin: BTreeMap<u64, V3> = frames.iter().filter_map(|&f| {
+        let hips = mid(raw(f, "hip_l")?, raw(f, "hip_r")?);
+        let floor = foot_points.iter().filter_map(|n| raw(f, n)).map(|p| p[1]).reduce(f64::min)?;
+        Some((f, [hips[0], floor, hips[2]]))
+    }).collect();
+    let pt = |f: u64, n: &str| Some(sub(raw(f, n)?, *origin.get(&f)?));
+    let mut out = BTreeMap::new();
+    for (s, foot) in [("l", "LeftFoot"), ("r", "RightFoot")] {
+        let names = [format!("ankle_{s}"), format!("toe_{s}")];
+        let speed = |a: u64, b: u64| -> Option<f64> {
+            let dt = (b as f64 - a as f64) / take.fps;
+            names.iter().filter_map(|n| Some(dot(sub(pt(b, n)?, pt(a, n)?), sub(pt(b, n)?, pt(a, n)?)).sqrt() / dt)).reduce(f64::max)
+        };
+        let on: Vec<bool> = (0..frames.len()).map(|k| {
+            let f = frames[k];
+            let near = names.iter().filter_map(|n| pt(f, n)).map(|p| p[1]).reduce(f64::min).is_some_and(|y| y < CONTACT_HEIGHT_LEGS * leg);
+            let (a, e) = (k.saturating_sub(CONTACT_SPEED_WINDOW), (k + CONTACT_SPEED_WINDOW).min(frames.len() - 1));
+            near && a < e && speed(frames[a], frames[e]).is_some_and(|v| v < CONTACT_SPEED_LEGS * leg)
+        }).collect();
+        out.insert(foot, runs(frames, &on));
+    }
+    (out, json!({"leg_m": leg}))
+}
+
+fn ground(rig: &Rig, b: &Bound, take: &Take3, index: &BTreeMap<&str, usize>, clip: &mut Value, counts: &mut BTreeMap<String, usize>) -> Result<Value, String> {
+    let hips = b.profile["Hips"];
+    let feet: Vec<(&'static str, usize, Option<usize>)> = [("LeftFoot", "LeftToes"), ("RightFoot", "RightToes")]
+        .iter()
+        .filter_map(|(f, t)| b.profile.get(f).map(|&i| (*f, i, b.profile.get(t).copied())))
+        .collect();
+    if rig.nodes[hips].matrix.is_some() {
+        return Err("capture solve: the rig's hips bone has a fixed matrix; grounding moves it".into());
+    }
+    let parsed = crate::clip::Clip::from_json(clip)?;
+    let fps = take.fps;
+    let frames: Vec<u64> = clip["tracks"].as_array().into_iter().flatten()
+        .find(|t| t["bone"].as_str() == Some(rig.nodes[hips].name.as_str()))
+        .and_then(|t| t["keys"].as_array())
+        .map(|ks| ks.iter().filter_map(|k| k["t"].as_f64()).map(|t| (t * fps).round() as u64).collect())
+        .unwrap_or_default();
+    if frames.is_empty() {
+        return Ok(json!({"contacts": {}, "note": "no frame was solved"}));
+    }
+    let (found, info) = contacts(take, index, &frames);
+    let mut fk: Vec<Vec<M4>> = Vec::with_capacity(frames.len());
+    for &f in &frames {
+        let s = parsed.sample(f as f64 / fps, None)?;
+        let pose: Pose = s.rotations.iter().filter_map(|(n, q)| rig.names.get(n).map(|&i| (i, crate::rig::Override { q: Some(*q), t: None }))).collect();
+        fk.push(globals(&rig.nodes, &pose));
+    }
+    let n = frames.len();
+    let low = |k: usize, foot: usize, toes: Option<usize>| -> f64 {
+        [Some(foot), toes].into_iter().flatten().map(|i| position(&fk[k][i])[1] - b.rest_pos[i][1]).fold(f64::INFINITY, f64::min)
+    };
+    struct Plan {
+        foot: usize,
+        runs: Vec<(usize, usize, V3)>,
+        weight: Vec<f64>,
+        keys: Vec<(usize, Option<V3>, u8)>,
+    }
+    let mut plans = Vec::new();
+    for (name, foot, toes) in &feet {
+        let (foot, toes) = (*foot, *toes);
+        let tilt = |k: usize| (position(&fk[k][foot])[1] - b.rest_pos[foot][1] - low(k, foot, toes)).max(0.0);
+        let runs: Vec<(usize, usize, V3)> = found.get(name).map(Vec::as_slice).unwrap_or(&[]).iter().map(|&(a, e)| {
+            let m = |c: usize| median((a..=e).map(|k| position(&fk[k][foot])[c]).collect()).unwrap_or(0.0);
+            (a, e, [m(0), b.rest_pos[foot][1] + median((a..=e).map(tilt).collect()).unwrap_or(0.0), m(2)])
+        }).collect();
+        let mut keys: Vec<(usize, Option<V3>, u8)> = Vec::new();
+        let mut free_from = 0usize;
+        for (i, (a, e, p)) in runs.iter().enumerate() {
+            let engage = a.saturating_sub(CONTACT_BLEND_FRAMES).max(free_from);
+            if engage < *a {
+                keys.push((engage, None, 0));
+            }
+            keys.push((*a, Some(*p), 1));
+            if e > a {
+                keys.push((*e, Some(*p), 1));
+            }
+            let room = runs.get(i + 1).map_or(n - 1, |(next, _, _)| e + (next - e) / 2);
+            let release = (e + CONTACT_BLEND_FRAMES).min(room).min(n - 1);
+            if release > *e {
+                keys.push((release, None, 0));
+                free_from = release + 1;
+            }
+        }
+        let mut weight = vec![0.0; n];
+        for pair in keys.windows(2) {
+            let ((k0, _, w0), (k1, _, w1)) = (pair[0], pair[1]);
+            for (k, w) in weight.iter_mut().enumerate().take(k1 + 1).skip(k0) {
+                *w = w0 as f64 + (w1 as f64 - w0 as f64) * (frames[k] - frames[k0]) as f64 / (frames[k1] - frames[k0]).max(1) as f64;
+            }
+        }
+        if let Some(&(k, _, w)) = keys.first() {
+            weight[..k].fill(w as f64);
+        }
+        if let Some(&(k, _, w)) = keys.last() {
+            weight[k..].fill(w as f64);
+        }
+        plans.push(Plan { foot, runs, weight, keys });
+    }
+    let dy: Vec<f64> = (0..n).map(|k| {
+        let lows: Vec<(f64, f64)> = feet.iter().zip(&plans).map(|((_, foot, toes), p)| (low(k, *foot, *toes), p.weight[k])).collect();
+        let base = lows.iter().map(|l| l.0).fold(f64::INFINITY, f64::min);
+        if !base.is_finite() {
+            return 0.0;
+        }
+        let mut d = -(base + lows.iter().map(|(l, w)| w * (l - base)).fold(0.0, f64::max));
+        for p in &plans {
+            let (Some(calf), w) = (rig.nodes[p.foot].parent, p.weight[k]) else { continue };
+            let Some(thigh) = rig.nodes[calf].parent else { continue };
+            let Some(target) = p.runs.iter().find(|(a, e, _)| (frames[*a].saturating_sub(CONTACT_BLEND_FRAMES as u64)..=frames[*e] + CONTACT_BLEND_FRAMES as u64).contains(&frames[k])).map(|r| r.2) else { continue };
+            let length = |x: usize, y: usize| dot(sub(b.rest_pos[x], b.rest_pos[y]), sub(b.rest_pos[x], b.rest_pos[y])).sqrt();
+            let reach = length(calf, thigh) + length(p.foot, calf);
+            let hip = position(&fk[k][thigh]);
+            let flat = (hip[0] - target[0]).powi(2) + (hip[2] - target[2]).powi(2);
+            if w > 0.0 && flat < reach * reach {
+                let bound = target[1] + (reach * reach - flat).sqrt() - hip[1];
+                if bound < d {
+                    d += w * (bound - d);
+                }
+            }
+        }
+        d
+    }).collect();
+    let parent_inv = match rig.nodes[hips].parent {
+        Some(p) => crate::rig::inv4(&globals(&rig.nodes, &Pose::new())[p]).ok_or("capture solve: the hips' parent has no inverse")?,
+        None => crate::rig::IDENTITY,
+    };
+    let rest_t = rig.nodes[hips].t;
+    let mut tracks = vec![json!({"kind": "move", "bone": rig.nodes[hips].name, "keys": frames.iter().zip(&dy).map(|(f, d)| {
+        let local: V3 = std::array::from_fn(|r| rest_t[r] + parent_inv[r * 4 + 1] * d);
+        json!({"t": *f as f64 / fps, "t_local": local, "ease": "linear"})
+    }).collect::<Vec<_>>()})];
+    counts.insert(format!("move/{}", rig.nodes[hips].name), n);
+    let mut report = serde_json::Map::new();
+    for p in &plans {
+        let name = &rig.nodes[p.foot].name;
+        report.insert(name.clone(), json!(p.runs.iter().map(|(a, e, _)| [frames[*a], frames[*e]]).collect::<Vec<_>>()));
+        if p.keys.is_empty() {
+            continue;
+        }
+        let keys: Vec<Value> = p.keys.iter().map(|&(k, target, w)| {
+            let at = position(&fk[k][p.foot]);
+            let point = target.unwrap_or([at[0], at[1] + dy[k], at[2]]);
+            json!({"t": frames[k] as f64 / fps, "target": {"point": point}, "weight": w, "ease": "linear"})
+        }).collect();
+        counts.insert(format!("reach/{name}"), keys.len());
+        tracks.push(json!({"kind": "reach", "chain_end": name, "keep_end": true, "keys": keys}));
+    }
+    if let Some(list) = clip["tracks"].as_array_mut() {
+        list.extend(tracks);
+    }
+    let (lo, hi) = dy.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &d| (l.min(d), h.max(d)));
+    Ok(json!({"contacts": report, "take": info, "hips_dy_m": [lo, hi]}))
 }
 
 #[cfg(test)]
@@ -594,5 +794,111 @@ mod tests {
             assert!((p[k] - expect[k]).abs() < 1e-12, "{p:?} {expect:?}");
         }
         assert!(t.frames[1].1[0].is_none());
+    }
+
+    const CROUCH_FRAMES: usize = 24;
+
+    fn crouch(r: &Rig, k: usize) -> BTreeMap<&'static str, Q> {
+        let g = globals(&r.nodes, &Pose::new());
+        let local = |bone: &str| rot(qconj(mat_q(&g[r.names[bone]])), [1.0, 0.0, 0.0]);
+        let c = k as f64 / (CROUCH_FRAMES - 1) as f64;
+        let lift = if (10..=15).contains(&k) { (std::f64::consts::PI * (k - 9) as f64 / 7.0).sin() } else { 0.0 };
+        let mut pose = BTreeMap::new();
+        for (side, extra) in [("l", 0.0), ("r", lift)] {
+            let a = 30.0 * c;
+            pose.insert(if side == "l" { "thigh_l" } else { "thigh_r" }, axis(local(&format!("thigh_{side}")), -a - 60.0 * extra));
+            pose.insert(if side == "l" { "calf_l" } else { "calf_r" }, axis(local(&format!("calf_{side}")), 2.0 * a + 60.0 * extra));
+            pose.insert(if side == "l" { "foot_l" } else { "foot_r" }, axis(local(&format!("foot_{side}")), -a));
+        }
+        pose
+    }
+
+    fn grounded_take(r: &Rig, knee_jitter: f64) -> (Take3, Vec<f64>) {
+        let rest = posed(r, &BTreeMap::new()).0;
+        let (foot, ball) = (r.names["foot_l"], r.names["ball_l"]);
+        let mut frames = Vec::new();
+        let mut drops = Vec::new();
+        for k in 0..CROUCH_FRAMES {
+            let mut pos = posed(r, &crouch(r, k)).0;
+            let drop = (pos[foot][1] - rest[foot][1]).min(pos[ball][1] - rest[ball][1]);
+            for p in pos.iter_mut() {
+                p[1] -= drop;
+            }
+            pos[r.names["calf_l"]][0] += if k % 2 == 0 { knee_jitter } else { -knee_jitter };
+            frames.push(pos);
+            drops.push(-drop);
+        }
+        (take_from(r, &frames, false), drops)
+    }
+
+    fn sampled_world(r: &Rig, clip: &Value, t: f64) -> Vec<V3> {
+        let s = Clip::from_json(clip).unwrap().sample(t, Some(r)).unwrap();
+        let mut p = Pose::new();
+        for (bone, q) in &s.rotations {
+            p.entry(r.names[bone]).or_default().q = Some(*q);
+        }
+        for (bone, t) in &s.translations {
+            p.entry(r.names[bone]).or_default().t = Some(*t);
+        }
+        globals(&r.nodes, &p).iter().map(position).collect()
+    }
+
+    #[test]
+    fn grounding_drops_the_hips_with_the_legs_and_finds_the_lifted_foot() {
+        let r = rig();
+        let (take, drops) = grounded_take(&r, 0.0);
+        let solved = solve(&r, &take, &Options { ground: true, ..Options::default() }).unwrap();
+        let g = solved.ground.unwrap();
+        assert_eq!(g["contacts"]["foot_l"], json!([[0, 23]]), "{g}");
+        let right = g["contacts"]["foot_r"].as_array().unwrap();
+        assert_eq!(right.len(), 2, "{g}");
+        assert_eq!(right[0][0], json!(0));
+        assert_eq!(right[1][1], json!(23));
+        assert!(right[0][1].as_u64().unwrap() < 11 && right[1][0].as_u64().unwrap() > 14, "{g}");
+        let tracks = solved.clip["tracks"].as_array().unwrap();
+        let mv = tracks.iter().find(|t| t["kind"] == "move" && t["bone"] == "pelvis").unwrap();
+        let rest_t = r.nodes[r.names["pelvis"]].t;
+        assert!(drops.iter().any(|d| *d < -0.05), "the test's crouch must drop the hips: {drops:?}");
+        for (k, key) in mv["keys"].as_array().unwrap().iter().enumerate() {
+            let t: Vec<f64> = key["t_local"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+            assert!((t[1] - rest_t[1] - drops[k]).abs() < 1e-6, "frame {k}: {} against {}", t[1] - rest_t[1], drops[k]);
+            assert!((t[0] - rest_t[0]).abs() < 1e-12 && (t[2] - rest_t[2]).abs() < 1e-12);
+        }
+        let reach: Vec<&str> = tracks.iter().filter(|t| t["kind"] == "reach").map(|t| t["chain_end"].as_str().unwrap()).collect();
+        assert_eq!(reach, vec!["foot_l", "foot_r"]);
+        let mut shaken = take;
+        for (f, pts) in shaken.frames.iter_mut() {
+            let k = *f as f64;
+            let off = [0.03 * (k * 1.7).sin(), 0.04 * (k * 2.3).cos(), 0.06 * (k * 0.9).sin()];
+            for p in pts.iter_mut().flatten() {
+                *p = [p[0] + off[0], p[1] + off[1], p[2] + off[2]];
+            }
+        }
+        let again = solve(&r, &shaken, &Options { ground: true, ..Options::default() }).unwrap();
+        assert_eq!(again.ground.unwrap()["contacts"], g["contacts"], "a whole-body shift per frame changed the contacts");
+        let mv2 = again.clip["tracks"].as_array().unwrap().iter().find(|t| t["kind"] == "move").unwrap().clone();
+        for (a, b) in mv["keys"].as_array().unwrap().iter().zip(mv2["keys"].as_array().unwrap()) {
+            assert!((a["t_local"][1].as_f64().unwrap() - b["t_local"][1].as_f64().unwrap()).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_locked_foot_holds_still_where_the_solved_legs_would_slide_it() {
+        let r = rig();
+        let (take, _) = grounded_take(&r, 0.01);
+        let solved = solve(&r, &take, &Options { ground: true, ..Options::default() }).unwrap();
+        let foot = r.names["foot_l"];
+        let mut free = solved.clip.clone();
+        free["tracks"].as_array_mut().unwrap().retain(|t| t["kind"] != "reach");
+        let start = sampled_world(&r, &solved.clip, 0.0)[foot];
+        let (mut held, mut slid) = (0.0f64, 0.0f64);
+        for k in 0..CROUCH_FRAMES {
+            let t = k as f64 / 30.0;
+            held = held.max(dot(sub(sampled_world(&r, &solved.clip, t)[foot], start), sub(sampled_world(&r, &solved.clip, t)[foot], start)).sqrt());
+            let f = sampled_world(&r, &free, t)[foot];
+            slid = slid.max(dot(sub(f, sampled_world(&r, &free, 0.0)[foot]), sub(f, sampled_world(&r, &free, 0.0)[foot])).sqrt());
+        }
+        assert!(slid > 0.003, "the jittered knee must move the free foot: {slid}");
+        assert!(held < 1e-6, "the locked foot moved {held} m");
     }
 }
