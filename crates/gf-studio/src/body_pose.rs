@@ -7,102 +7,11 @@ use serde_json::Value;
 
 use crate::world::ExtraMaterial;
 
-pub type M4 = [f64; 16];
-
-const IDENTITY: M4 = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
-const D2R: f64 = std::f64::consts::PI / 180.0;
-
-pub fn qmul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
-    let ([ax, ay, az, aw], [bx, by, bz, bw]) = (a, b);
-    [aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz]
-}
-
-pub fn qconj(q: [f64; 4]) -> [f64; 4] {
-    [-q[0], -q[1], -q[2], q[3]]
-}
-
-pub fn qnorm(q: [f64; 4]) -> [f64; 4] {
-    let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    let l = if l == 0.0 { 1.0 } else { l };
-    q.map(|x| x / l)
-}
-
-fn axis_q(axis: usize, deg: f64) -> [f64; 4] {
-    let h = deg * D2R / 2.0;
-    let mut q = [0.0, 0.0, 0.0, h.cos()];
-    q[axis] = h.sin();
-    q
-}
-
-pub fn euler_q(d: [f64; 3]) -> [f64; 4] {
-    qmul(qmul(axis_q(0, d[0]), axis_q(1, d[1])), axis_q(2, d[2]))
-}
-
-fn qmat3(q: [f64; 4]) -> [f64; 9] {
-    let [x, y, z, w] = q;
-    [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w), 2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w), 2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)]
-}
-
-fn wrap(a: f64) -> f64 {
-    let x = ((a + 180.0) % 360.0 + 360.0) % 360.0 - 180.0;
-    if x == -180.0 { 180.0 } else { x }
-}
-
-pub fn q_euler(q: [f64; 4]) -> [f64; 3] {
-    let m = qmat3(qnorm(q));
-    let sy = m[2].clamp(-1.0, 1.0);
-    let c = m[0].hypot(m[1]);
-    let y = sy.atan2(c);
-    let (x, z) = if c > 1e-9 { ((-m[5]).atan2(m[8]), (-m[1]).atan2(m[0])) } else { (m[7].atan2(m[4]), 0.0) };
-    [wrap(x / D2R), wrap(y / D2R), wrap(z / D2R)]
-}
-
-pub fn q_euler_near(q: [f64; 4], prev: [f64; 3]) -> [f64; 3] {
-    let a = q_euler(q);
-    let b = [wrap(a[0] + 180.0), wrap(180.0 - a[1]), wrap(a[2] + 180.0)];
-    let gap = |d: &[f64; 3]| (0..3).map(|k| wrap(d[k] - prev[k]).abs()).sum::<f64>();
-    if gap(&b) < gap(&a) { b } else { a }
-}
-
-fn mat4(q: [f64; 4], t: [f64; 3], s: [f64; 3]) -> M4 {
-    let r = qmat3(q);
-    let mut m = [0.0; 16];
-    for i in 0..3 {
-        for j in 0..3 {
-            m[i * 4 + j] = r[i * 3 + j] * s[j];
-        }
-        m[i * 4 + 3] = t[i];
-    }
-    m[15] = 1.0;
-    m
-}
-
-pub fn mul4(a: &M4, b: &M4) -> M4 {
-    let mut m = [0.0; 16];
-    for i in 0..4 {
-        for j in 0..4 {
-            m[i * 4 + j] = (0..4).map(|k| a[i * 4 + k] * b[k * 4 + j]).sum();
-        }
-    }
-    m
-}
-
-fn col_to_row(c: &[f64]) -> M4 {
-    std::array::from_fn(|k| c[(k % 4) * 4 + k / 4])
-}
+pub use gf_geom::rig::{IDENTITY, M4, Node, Pose, col_to_row, euler_q, mul4, q_euler, q_euler_near, qconj, qmul, qnorm};
 
 pub fn view(p: [f64; 3], turned: bool) -> [f64; 3] {
     let p = if turned { [-p[0], p[1], -p[2]] } else { p };
     [p[0], -p[2], p[1]]
-}
-
-pub struct Node {
-    pub name: String,
-    pub parent: Option<usize>,
-    pub matrix: Option<M4>,
-    pub q: [f64; 4],
-    pub t: [f64; 3],
-    pub s: [f64; 3],
 }
 
 pub struct Part {
@@ -121,14 +30,6 @@ pub struct Skin {
     pub joints: Vec<usize>,
     pub ibm: Vec<M4>,
 }
-
-#[derive(Clone, Copy, Default, PartialEq)]
-pub struct Override {
-    pub q: Option<[f64; 4]>,
-    pub t: Option<[f64; 3]>,
-}
-
-pub type Pose = BTreeMap<usize, Override>;
 
 pub struct Character {
     pub name: String,
@@ -333,34 +234,8 @@ impl Character {
         Ok(c)
     }
 
-    pub fn local(&self, i: usize, pose: &Pose) -> M4 {
-        let n = &self.nodes[i];
-        if let Some(m) = n.matrix {
-            return m;
-        }
-        let o = pose.get(&i).copied().unwrap_or_default();
-        mat4(o.q.unwrap_or(n.q), o.t.unwrap_or(n.t), n.s)
-    }
-
     pub fn globals(&self, pose: &Pose) -> Vec<M4> {
-        let mut out: Vec<Option<M4>> = vec![None; self.nodes.len()];
-        for i in 0..self.nodes.len() {
-            let mut chain = vec![i];
-            while let Some(p) = self.nodes[*chain.last().unwrap()].parent.filter(|p| out[*p].is_none()) {
-                chain.push(p);
-            }
-            for &k in chain.iter().rev() {
-                if out[k].is_some() {
-                    continue;
-                }
-                let l = self.local(k, pose);
-                out[k] = Some(match self.nodes[k].parent {
-                    Some(p) => mul4(&out[p].expect("parent before child"), &l),
-                    None => l,
-                });
-            }
-        }
-        out.into_iter().map(|m| m.expect("every node")).collect()
+        gf_geom::rig::globals(&self.nodes, pose)
     }
 
     pub fn skin(&self, g: &[M4]) -> Vec<(Vec<f32>, Vec<f32>)> {

@@ -358,6 +358,59 @@ pub fn world_command(opts: &Options) -> Result<Value, String> {
     Ok(json!({"ok": true, "command": "pose-world", "character_sha256": hash(&bytes), "frame": "scene-global 4x4 per named node, row-major, translation in the last column, metres", "world": rows}))
 }
 
+fn three(opts: &Options, key: &str) -> Result<Option<[f64; 3]>, String> {
+    let Some(text) = opts.get(key) else { return Ok(None) };
+    let v: Vec<f64> = text.split(',').map(|x| x.trim().parse::<f64>().map_err(|_| format!("pose-reach: --{key} is x,y,z ({text})"))).collect::<Result<_, _>>()?;
+    match v.as_slice() {
+        [x, y, z] if v.iter().all(|a| a.is_finite()) => Ok(Some([*x, *y, *z])),
+        _ => Err(format!("pose-reach: --{key} is x,y,z ({text})")),
+    }
+}
+
+pub fn reach_command(opts: &Options) -> Result<Value, String> {
+    use gf_geom::rig;
+    super::only(opts, "pose-reach", &[&["character", "end", "target", "swivel", "pole", "keep-end", "pose", "out"]])?;
+    let character = opts.get("character").ok_or("pose-reach needs --character GLB")?;
+    let end = opts.get("end").ok_or("pose-reach needs --end BONE (the hand or foot)")?;
+    let target = three(opts, "target")?.ok_or("pose-reach needs --target x,y,z (scene metres)")?;
+    let swivel = match opts.get("swivel") {
+        Some(s) => s.parse::<f64>().ok().filter(|x| x.is_finite()).ok_or(format!("pose-reach: --swivel is degrees ({s})"))?,
+        None => 0.0,
+    };
+    let keep_end = match opts.get("keep-end").map(String::as_str) {
+        None | Some("off") => false,
+        Some("on") => true,
+        Some(other) => return Err(format!("pose-reach: --keep-end is on or off ({other})")),
+    };
+    let out = opts.get("out").ok_or("pose-reach needs --out POSE.json")?;
+    let bytes = std::fs::read(character).map_err(|e| format!("{character}: {e}"))?;
+    let (doc, _) = gf_io::gltf::chunks(&bytes)?;
+    let nodes = rig::nodes(&doc);
+    let names = rig::unique_names(&nodes);
+    let joints = rig::skinned_joints(&doc);
+    let start = match opts.get("pose") {
+        Some(p) => Pose::read(p)?,
+        None => Pose::default(),
+    };
+    let mut pose = rig::Pose::new();
+    for (name, b) in &start.bones {
+        let i = *names.get(name).ok_or_else(|| format!("the pose moves {name}, which the character has no single node for"))?;
+        pose.insert(i, rig::Override { q: b.rotation, t: b.translation });
+    }
+    let e = *names.get(end.as_str()).ok_or_else(|| format!("the character has no single node named {end}"))?;
+    let chain = rig::chain_to(&nodes, &joints, e).ok_or_else(|| format!("{end} has no two-bone chain of skinned joints above it"))?;
+    let reach = rig::solve_two_bone(&nodes, &mut pose, chain, target, &rig::ReachOptions { pole: three(opts, "pole")?, swivel_deg: swivel, keep_end });
+    let mut result = start.clone();
+    for &i in &chain {
+        if let Some(q) = pose.get(&i).and_then(|o| o.q) {
+            result.bones.entry(nodes[i].name.clone()).or_default().rotation = Some(q);
+        }
+    }
+    std::fs::write(out, serde_json::to_string_pretty(&result.to_json(Some(&hash(&bytes)))).map_err(|e| e.to_string())?).map_err(|e| format!("{out}: {e}"))?;
+    Ok(json!({"ok": true, "command": "pose-reach", "chain": chain.map(|i| nodes[i].name.clone()), "target": target, "miss_mm": reach.miss * 1000.0,
+              "reachable": reach.reachable, "pole": reach.pole, "out": out}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

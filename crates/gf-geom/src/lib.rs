@@ -5,6 +5,7 @@ pub mod cancel;
 pub mod clip;
 pub mod clip_edit;
 pub mod clip_glb;
+pub mod rig;
 pub mod glb;
 pub mod decimate;
 pub mod eye_seat;

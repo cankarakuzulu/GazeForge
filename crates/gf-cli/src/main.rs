@@ -91,6 +91,10 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
               positions, normals and tangents, the inverse bind matrices of the posed joints, and the node rotations
   pose-world --character CHARACTER.glb --pose POSE.json
               the scene-global matrix of every named node under the pose (row-major, metres)
+  pose-reach --character CHARACTER.glb --end BONE --target X,Y,Z --out POSE.json [--pose POSE.json] [--swivel DEG]
+             [--pole X,Y,Z] [--keep-end on|off]
+              turn the two bones above BONE (twist bones skipped) so BONE reaches the scene point; the designer's
+              two-bone solver; writes the start pose with the chain's rotations
   anim-sample --clip CLIP.json --t SECONDS [--out POSE.json]
               the pose (gazeforge-pose/1), morph weights and values of a clip (gazeforge-anim/1) at one time
   anim-bake --clip CLIP.json --character CHARACTER.glb --out OUT.glb [--name NAME]
@@ -155,6 +159,7 @@ fn run(args: &[String]) -> Result<Value, String> {
         Some("dress-gate") => options(&args[1..]).and_then(|o| gf_api::tasks::dress::gate(&o)),
         Some("pose-apply") => options(&args[1..]).and_then(|o| gf_api::tasks::pose::apply(&o)),
         Some("pose-world") => options(&args[1..]).and_then(|o| gf_api::tasks::pose::world_command(&o)),
+        Some("pose-reach") => options(&args[1..]).and_then(|o| gf_api::tasks::pose::reach_command(&o)),
         Some("anim-sample") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::sample_command(&o)),
         Some("anim-bake") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::bake_command(&o)),
         Some("anim-import") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::import_command(&o)),
