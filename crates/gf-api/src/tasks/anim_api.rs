@@ -111,7 +111,8 @@ pub fn retarget(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
 
 pub fn capture_solve_input() -> Value {
     obj(
-        json!({"take": text("path of a gazeforge-take/1 file whose frames carry 3D points (p3: [x, y, z, visibility] per point; space world or camera_cv, optional camera basis)"),
+        json!({"take": text("path of a gazeforge-take/1 file whose frames carry 3D points (p3: [x, y, z, visibility] per point; space world or camera_cv, optional camera basis), or of a .bvh file (read as animation.bvh_take reads it)"),
+               "up": text("for a .bvh take only: the file's up axis, y (default, the BVH convention) or z"),
                "character": text("path of the character .glb (a humanoid rig the humanoid map knows)"),
                "out": text("path to write the clip (gazeforge-anim/1; one key per solved frame before reduce)"),
                "name": text("clip name (default capture)"),

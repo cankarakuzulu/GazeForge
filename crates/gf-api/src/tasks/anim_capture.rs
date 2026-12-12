@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::Options;
 use super::anim_clip::read_clip;
-use gf_geom::capture;
+use gf_geom::capture_run;
 use gf_geom::rig::Rig;
 
 fn read_json(path: &str) -> Result<Value, String> {
@@ -18,50 +18,53 @@ fn read_rig(path: &str) -> Result<(Rig, Vec<u8>), String> {
 }
 
 pub fn solve_command(opts: &Options) -> Result<Value, String> {
-    super::only(opts, "anim-capture-solve", &[&["take", "character", "out", "name", "min-vis", "smooth", "ground", "reduce", "reduce-deg", "reduce-mm"]])?;
-    let take_path = opts.get("take").ok_or("anim-capture-solve needs --take TAKE.json (gazeforge-take/1 with 3D points)")?;
+    super::only(opts, "anim-capture-solve", &[&["take", "character", "out", "name", "min-vis", "smooth", "ground", "reduce", "reduce-deg", "reduce-mm", "up"]])?;
+    let take_path = opts.get("take").ok_or("anim-capture-solve needs --take TAKE.json (gazeforge-take/1 with 3D points) or FILE.bvh")?;
     let character = opts.get("character").ok_or("anim-capture-solve needs --character CHARACTER.glb")?;
     let out = opts.get("out").ok_or("anim-capture-solve needs --out CLIP.json")?;
-    let mut o = capture::Options { smooth_frames: 2.0, ground: true, ..capture::Options::default() };
+    let mut req = capture_run::Request::default();
     if let Some(v) = opts.get("min-vis") {
-        o.min_vis = v.parse::<f64>().ok().filter(|x| (0.0..=1.0).contains(x)).ok_or(format!("anim-capture-solve: --min-vis is a number from 0 to 1 ({v})"))?;
+        req.opts.min_vis = v.parse::<f64>().ok().filter(|x| (0.0..=1.0).contains(x)).ok_or(format!("anim-capture-solve: --min-vis is a number from 0 to 1 ({v})"))?;
     }
     if let Some(v) = opts.get("smooth") {
-        o.smooth_frames = v.parse::<f64>().ok().filter(|x| (0.0..=30.0).contains(x)).ok_or(format!("anim-capture-solve: --smooth is a number of frames from 0 to 30 ({v})"))?;
+        req.opts.smooth_frames = v.parse::<f64>().ok().filter(|x| (0.0..=30.0).contains(x)).ok_or(format!("anim-capture-solve: --smooth is a number of frames from 0 to 30 ({v})"))?;
     }
-    if let Some(v) = opts.get("ground") {
-        o.ground = match v.as_str() {
-            "on" => true,
-            "off" => false,
-            _ => return Err(format!("anim-capture-solve: --ground is on or off ({v})")),
-        };
-    }
+    req.opts.ground = on_off(opts, "ground", true)?;
     if let Some(n) = opts.get("name") {
-        o.name = n.clone();
+        req.opts.name = n.clone();
     }
-    let take = capture::parse_take(&read_json(take_path)?, o.min_vis)?;
-    if take.frames.is_empty() {
-        return Err(format!("anim-capture-solve: {take_path} has no frame with 3D points (p3)"));
-    }
-    let (rig, bytes) = read_rig(character)?;
-    let reduce = match opts.get("reduce").map(String::as_str) {
-        None | Some("on") => true,
-        Some("off") => false,
-        Some(v) => return Err(format!("anim-capture-solve: --reduce is on or off ({v})")),
+    req.up_z = match opts.get("up").map(String::as_str) {
+        None | Some("y") => false,
+        Some("z") => true,
+        Some(v) => return Err(format!("anim-capture-solve: --up is y or z ({v})")),
     };
-    let tol = tolerance(opts, "anim-capture-solve", "reduce-deg", "reduce-mm")?;
-    let mut solved = capture::solve(&rig, &take, &o)?;
-    let mut reduced = Value::Null;
-    if reduce {
-        let r = gf_geom::clip_reduce::reduce(&solved.clip, &tol)?;
-        reduced = reduced_report(&r, &tol);
-        solved.clip = r.clip;
+    if opts.contains_key("up") && !capture_run::is_bvh(take_path) {
+        return Err("anim-capture-solve: --up is for a .bvh take".into());
     }
-    solved.clip["character"] = json!({"glb_sha256": gf_core::hash::sha256_hex(&bytes)});
-    gf_geom::clip::Clip::from_json(&solved.clip)?;
-    std::fs::write(out, serde_json::to_string_pretty(&solved.clip).map_err(|e| e.to_string())?).map_err(|e| format!("{out}: {e}"))?;
-    Ok(json!({"ok": true, "command": "anim-capture-solve", "take": take_path, "character": character, "out": out, "preset": solved.preset, "smooth_frames": o.smooth_frames,
-              "frames": take.frames.len(), "solved_frames": solved.frames, "skipped_frames": solved.skipped_frames, "keys": solved.keys, "ground": solved.ground, "reduced": reduced}))
+    let tol = tolerance(opts, "anim-capture-solve", "reduce-deg", "reduce-mm")?;
+    req.reduce = on_off(opts, "reduce", true)?.then_some(tol);
+    let take_bytes = std::fs::read(take_path).map_err(|e| format!("{take_path}: {e}"))?;
+    let take = capture_run::read_take(take_path, &take_bytes, &req)?;
+    let (rig, bytes) = read_rig(character)?;
+    let mut r = capture_run::run(&rig, &take, &req, Some(&gf_core::hash::sha256_hex(&bytes))).map_err(|e| e.replace("capture solve: the take", &format!("anim-capture-solve: {take_path}")))?;
+    std::fs::write(out, serde_json::to_string_pretty(&r["clip"]).map_err(|e| e.to_string())?).map_err(|e| format!("{out}: {e}"))?;
+    let o = r.as_object_mut().ok_or("capture solve: the report is not an object")?;
+    o.remove("clip");
+    o.insert("ok".into(), json!(true));
+    o.insert("command".into(), json!("anim-capture-solve"));
+    o.insert("take".into(), json!(take_path));
+    o.insert("character".into(), json!(character));
+    o.insert("out".into(), json!(out));
+    Ok(r)
+}
+
+fn on_off(opts: &Options, key: &str, default: bool) -> Result<bool, String> {
+    match opts.get(key).map(String::as_str) {
+        None => Ok(default),
+        Some("on") => Ok(true),
+        Some("off") => Ok(false),
+        Some(v) => Err(format!("anim-capture-solve: --{key} is on or off ({v})")),
+    }
 }
 
 fn tolerance(opts: &Options, cmd: &str, deg: &str, mm: &str) -> Result<gf_geom::clip_reduce::Tolerance, String> {
@@ -75,10 +78,6 @@ fn tolerance(opts: &Options, cmd: &str, deg: &str, mm: &str) -> Result<gf_geom::
     Ok(t)
 }
 
-fn reduced_report(r: &gf_geom::clip_reduce::Reduced, t: &gf_geom::clip_reduce::Tolerance) -> Value {
-    json!({"deg": t.deg, "mm": t.mm, "keys_before": r.before, "keys_after": r.after, "tracks": r.tracks, "not_linear": r.skipped})
-}
-
 pub fn reduce_command(opts: &Options) -> Result<Value, String> {
     super::only(opts, "anim-reduce", &[&["clip", "out", "deg", "mm"]])?;
     let path = opts.get("clip").ok_or("anim-reduce needs --clip CLIP.json")?;
@@ -89,7 +88,7 @@ pub fn reduce_command(opts: &Options) -> Result<Value, String> {
     let r = gf_geom::clip_reduce::reduce(&clip, &t)?;
     gf_geom::clip::Clip::from_json(&r.clip)?;
     std::fs::write(out, serde_json::to_string_pretty(&r.clip).map_err(|e| e.to_string())?).map_err(|e| format!("{out}: {e}"))?;
-    Ok(json!({"ok": true, "command": "anim-reduce", "clip": path, "out": out, "reduced": reduced_report(&r, &t)}))
+    Ok(json!({"ok": true, "command": "anim-reduce", "clip": path, "out": out, "reduced": capture_run::reduced_report(&r, &t)}))
 }
 
 pub fn bvh_take_command(opts: &Options) -> Result<Value, String> {
@@ -105,7 +104,7 @@ pub fn bvh_take_command(opts: &Options) -> Result<Value, String> {
     let b = gf_geom::bvh::parse(&text)?;
     let i = gf_geom::bvh::to_take(&b, up_z)?;
     let frames: Vec<Value> = i.take.frames.iter().map(|(f, pts)| json!({"f": f, "p3": pts.iter().map(|p| p.map(|q| json!([q[0], q[1], q[2], 1.0])).unwrap_or(Value::Null)).collect::<Vec<_>>()})).collect();
-    let take = json!({"format": capture::TAKE_FORMAT, "fps": i.take.fps, "points": i.take.names, "space": "world", "source": {"bvh": path, "preset": i.preset}, "frames": frames});
+    let take = json!({"format": gf_geom::capture::TAKE_FORMAT, "fps": i.take.fps, "points": i.take.names, "space": "world", "source": {"bvh": path, "preset": i.preset}, "frames": frames});
     std::fs::write(out, serde_json::to_string(&take).map_err(|e| e.to_string())?).map_err(|e| format!("{out}: {e}"))?;
     Ok(json!({"ok": true, "command": "anim-bvh-take", "bvh": path, "out": out, "preset": i.preset, "joints": i.joints, "frames": i.frames, "fps": i.take.fps, "missing": i.missing}))
 }

@@ -1008,8 +1008,8 @@ the space the hips move in. Tracks on bones or morph targets the other character
 under `skipped`. A clip that records its character (`character.glb_sha256`) is refused with another `--from` file.
 
 ```
-gazeforge anim-capture-solve --take TAKE.json --character CHARACTER.glb --out CLIP.json [--name NAME] [--min-vis 0.5] [--smooth 2] [--ground on|off]
-                             [--reduce on|off] [--reduce-deg 0.5] [--reduce-mm 2]
+gazeforge anim-capture-solve --take TAKE.json|FILE.bvh --character CHARACTER.glb --out CLIP.json [--name NAME] [--min-vis 0.5] [--smooth 2]
+                             [--ground on|off] [--reduce on|off] [--reduce-deg 0.5] [--reduce-mm 2] [--up y|z]
 gazeforge anim-reduce --clip CLIP.json --out CLIP.json [--deg 0.5] [--mm 2]
 gazeforge anim-bvh-take --bvh FILE.bvh --out TAKE.json [--up y|z]
 gazeforge anim-compare --a CLIP.json --b CLIP.json [--character CHARACTER.glb] [--bones A,B] [--out REPORT.json]
@@ -1049,7 +1049,8 @@ take, so `anim-capture-solve` puts the motion on any humanoid rig. The joint nam
 engine, Mixamo (with or without the `mixamorig:` prefix), MakeHuman default or CMU. Units do not matter (the solve
 measures against the take's own leg length); `--up z` is for files written Z up, as Blender writes them. The ears
 and nose come from the head joint's turn. Finger joints, where the file has all three of a finger, become the hand
-points; the tip continues the last finger joint's rest offset past it.
+points; the tip continues the last finger joint's rest offset past it. `anim-capture-solve --take FILE.bvh` reads
+the file the same way (`--up` as here) and solves it in one step.
 
 `anim-compare` measures two clips against each other: the angle between their bone rotations at every frame of the
 first, as median, 95th percentile and maximum per bone and overall (local, and world with `--character`).
@@ -1057,7 +1058,9 @@ first, as median, 95th percentile and maximum per bone and overall (local, and w
 In both clients the Body pose panel has an Animation section: a timeline with play, scrub, loop and speed; Key bone
 and Key all (and an auto-key switch); a key sheet where keys are picked, moved, copied and pasted, deleted and given an
 ease, with a curve view; reach, weight, value, event and face-take rows; save, load, import from the character, export a glb with
-the clip; and a Retarget row. Every edit is one undo step.
+the clip; a Retarget row; and a Capture row, which solves a capture take or a BVH file on the loaded character
+with the defaults above ("Z is up" for a Z-up BVH). Every edit is one undo step. The tracking itself (video to take)
+runs outside the clients.
 
 #### Gates
 

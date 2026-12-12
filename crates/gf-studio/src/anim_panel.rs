@@ -311,6 +311,32 @@ impl World {
         Ok(())
     }
 
+    pub fn anim_capture(&mut self, take_path: &str, up_z: bool) -> Result<(), String> {
+        let c = self.body.character.clone().ok_or_else(|| tr("pose.status_empty").to_string())?;
+        let bytes = std::fs::read(take_path).map_err(|e| format!("{take_path}: {e}"))?;
+        let file = std::path::Path::new(take_path).file_name().map_or_else(|| take_path.to_string(), |f| f.to_string_lossy().to_string());
+        let stem = std::path::Path::new(take_path).file_stem().map_or_else(|| "capture".to_string(), |f| f.to_string_lossy().to_string());
+        let req = gf_geom::capture_run::request_from_json(&json!({"up_z": up_z, "name": stem}))?;
+        let failed = |e: String| trf("anim.error.capture", &[("reason", &e)]);
+        let take = gf_geom::capture_run::read_take(take_path, &bytes, &req).map_err(failed)?;
+        let rig = gf_geom::rig::Rig::from_doc(&gf_geom::glb::chunks(&c.bytes)?.0);
+        let mut r = gf_geom::capture_run::run(&rig, &take, &req, None).map_err(failed)?;
+        self.anim_edit(r["clip"].take(), trf("anim.undo_capture", &[("name", &file)]), false)?;
+        if let Some(o) = r.as_object_mut() {
+            o.remove("clip");
+        }
+        let skipped = r["skipped_frames"].as_array().map_or(0, Vec::len);
+        let keys = r["reduced"]["keys_after"].as_u64().unwrap_or_else(|| r["keys"].as_object().map_or(0, |k| k.values().filter_map(Value::as_u64).sum()));
+        let frames = r["solved_frames"].as_u64().unwrap_or(0);
+        self.body.message = if skipped > 0 {
+            trf("anim.capture_skipped", &[("frames", &frames), ("keys", &keys), ("skipped", &skipped)])
+        } else {
+            trf("anim.capture_done", &[("frames", &frames), ("keys", &keys)])
+        };
+        self.body.capture_report = r;
+        Ok(())
+    }
+
     pub fn anim_import(&mut self, animation: &str) -> Result<(), String> {
         let c = self.body.character.clone().ok_or_else(|| tr("pose.status_empty").to_string())?;
         let (clip, report) = gf_api::tasks::anim_clip::import_clip(&c.bytes, animation, None, false)?;
@@ -351,6 +377,10 @@ impl World {
                 self.anim_retarget(text("clip").ok_or("anim retarget needs clip")?, text("from").ok_or("anim retarget needs from")?)?;
                 let r = &self.body.retarget_report;
                 return Ok(json!({"scale": r["scale"], "skipped": r["skipped"], "renamed": r["renamed"], "clip": *self.body.clip, "rev": self.body.rev}));
+            }
+            "capture" => {
+                self.anim_capture(text("path").ok_or("anim capture needs path")?, step["up_z"].as_bool().unwrap_or(false))?;
+                return Ok(json!({"report": self.body.capture_report, "clip": *self.body.clip, "rev": self.body.rev}));
             }
             "time" => {
                 self.pose_play(false);
@@ -694,6 +724,17 @@ impl Studio<'_> {
         {
             self.world.body.message = e;
         }
+        ui.horizontal(|ui| browse::field(ui, &mut self.s.browse, "anim.capture_file", &mut self.world.body.capture_file, tr("anim.capture_file"), FilePick::Open(".json .bvh".into())));
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.world.body.capture_up_z, tr("anim.capture_up_z")).on_hover_text(tr("anim.capture_up_z_tip"));
+            let take_path = self.world.body.capture_file.trim().to_string();
+            let up_z = self.world.body.capture_up_z;
+            if ui.add_enabled(!take_path.is_empty(), egui::Button::new(tr("anim.capture"))).on_hover_text(tr("anim.capture_tip")).on_disabled_hover_text(tr("anim.capture_need")).clicked()
+                && let Err(e) = self.world.anim_capture(&take_path, up_z)
+            {
+                self.world.body.message = e;
+            }
+        });
         let suggested = format!("{}.anim.json", self.world.body.clip["name"].as_str().unwrap_or("clip"));
         ui.horizontal(|ui| browse::field(ui, &mut self.s.browse, "anim.save", &mut self.world.body.save_file, &suggested, FilePick::Save(".anim.json".into())));
         let path = self.world.body.save_file.trim().to_string();

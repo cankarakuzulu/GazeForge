@@ -111,9 +111,9 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
               the clip on another character: each bone keeps its change from the rest pose in world space (bones
               matched by name, or through the humanoid map when the skeletons differ); moves and reach points are
               scaled by leg length; tracks the other character cannot take are listed under skipped
-  anim-capture-solve --take TAKE.json --character CHARACTER.glb --out CLIP.json [--name NAME] [--min-vis 0.5] [--smooth 2] [--ground on|off]
-                     [--reduce on|off] [--reduce-deg 0.5] [--reduce-mm 2]
-              a capture take (gazeforge-take/1 with 3D points per frame) as a clip: hips, spine, head and limb
+  anim-capture-solve --take TAKE.json|FILE.bvh --character CHARACTER.glb --out CLIP.json [--name NAME] [--min-vis 0.5] [--smooth 2]
+                     [--ground on|off] [--reduce on|off] [--reduce-deg 0.5] [--reduce-mm 2] [--up y|z]
+              a capture take (gazeforge-take/1 with 3D points per frame, or a BVH file read as anim-bvh-take reads it; --up for a BVH) as a clip: hips, spine, head and limb
               rotations from the points (with hand points also the hands and fingers), one key per frame; frames without
               hips and shoulders are skipped;
               --smooth: a centred line fit over frames (Gaussian sigma in frames, 0 = off);

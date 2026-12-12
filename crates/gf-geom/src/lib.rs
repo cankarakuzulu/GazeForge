@@ -3,6 +3,7 @@
 
 pub mod cancel;
 pub mod capture;
+pub mod capture_run;
 pub mod clip;
 pub mod clip_compare;
 pub mod clip_reduce;

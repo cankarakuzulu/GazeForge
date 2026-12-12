@@ -98,6 +98,20 @@ export class ClipEngine {
     return JSON.parse(this.text(w.gf_clip_bake_ptr(), n));
   }
 
+  captureSolve(fileName, takeBytes, doc, request) {
+    const w = this.w;
+    const put = (bytes) => {
+      const p = w.gf_alloc(bytes.length);
+      new Uint8Array(w.memory.buffer, p, bytes.length).set(bytes);
+      return [p, bytes.length];
+    };
+    const args = [this.enc.encode(fileName), takeBytes, this.enc.encode(JSON.stringify(doc)), this.enc.encode(JSON.stringify(request))].map(put);
+    const n = w.gf_capture_solve(...args.flat());
+    for (const [p, len] of args) w.gf_free(p, len);
+    if (!n) throw new ClipError("anim.error.capture", { reason: this.text(w.gf_clip_error_ptr(), w.gf_clip_error_len()) });
+    return JSON.parse(this.text(w.gf_clip_bake_ptr(), n));
+  }
+
   ease(name, u, handles = DEFAULT_HANDLES) {
     const k = EASES.indexOf(name);
     return this.w.gf_ease(k < 0 ? 999 : k, u, handles[0], handles[1], handles[2], handles[3]);

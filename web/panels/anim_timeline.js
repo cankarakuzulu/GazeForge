@@ -115,7 +115,12 @@ export function mountTimeline(root, pose, api) {
   const retargetRow2 = el("div", { class: "row" });
   retargetRow.append(labelled(tr("anim.retarget_clip"), retargetClip, {}));
   retargetRow2.append(labelled(tr("anim.retarget_from"), retargetFrom, {}), retargetBtn);
-  box.append(status, meta, transport, keyRow, reachRow, reachRow2, weightRow, valueRow, faceRow, sheet, easeInfo, easeRow, fileRow, importRow, retargetRow, retargetRow2);
+  const captureFile = el("input", { type: "file", accept: ".json,.bvh", "aria-label": tr("anim.capture_file") });
+  const captureUpZ = el("input", { type: "checkbox", "aria-label": tr("anim.capture_up_z") });
+  const captureBtn = el("button", { title: tr("anim.capture_tip") }, tr("anim.capture"));
+  const captureRow = el("div", { class: "row" });
+  captureRow.append(labelled(tr("anim.capture_file"), captureFile, {}), labelled(tr("anim.capture_up_z"), captureUpZ, { title: tr("anim.capture_up_z_tip") }), captureBtn);
+  box.append(status, meta, transport, keyRow, reachRow, reachRow2, weightRow, valueRow, faceRow, sheet, easeInfo, easeRow, fileRow, importRow, retargetRow, retargetRow2, captureRow);
   root.appendChild(box);
 
   const bindRig = () => {
@@ -621,6 +626,24 @@ export function mountTimeline(root, pose, api) {
     }
   });
 
+  captureBtn.addEventListener("click", async () => {
+    const f = captureFile.files && captureFile.files[0];
+    if (!A.engine || !A.gltf) return;
+    if (!f) { api.toast(tr("anim.capture_need")); return; }
+    try {
+      const name = f.name.replace(/\.(json|bvh)$/i, "") || "capture";
+      const r = A.engine.captureSolve(f.name, new Uint8Array(await f.arrayBuffer()), A.gltf.doc, { up_z: captureUpZ.checked, name });
+      A.engine.open(r.clip, A.rig).close();
+      edit(r.clip, tr("anim.undo_capture", { name: f.name }));
+      const { clip, ...report } = r;
+      A.capture = report;
+      const counts = { frames: r.solved_frames, skipped: r.skipped_frames.length, keys: r.reduced ? r.reduced.keys_after : Object.values(r.keys).reduce((a, b) => a + b, 0) };
+      api.toast(r.skipped_frames.length ? tr("anim.capture_skipped", counts) : tr("anim.capture_done", counts));
+    } catch (err) {
+      api.toast(message(err));
+    }
+  });
+
   pose.onLoad((gltf, sha, bytes, file) => {
     A.gltf = gltf;
     A.sha = sha;
@@ -653,6 +676,7 @@ export function mountTimeline(root, pose, api) {
     pick: (id, t) => { A.picks = [{ id, t }]; sync(); },
     sampleAt: (t) => (A.handle ? A.handle.sample(t) : null),
     retarget: () => (A.retarget ? JSON.parse(JSON.stringify(A.retarget)) : null),
+    capture: () => (A.capture ? JSON.parse(JSON.stringify(A.capture)) : null),
   };
 
   loadClipEngine().then((engine) => {
