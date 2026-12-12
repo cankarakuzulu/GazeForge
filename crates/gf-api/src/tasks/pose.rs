@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
@@ -169,6 +169,17 @@ fn float_view(doc: &Value, accessor: u64, width: usize) -> Result<(usize, usize,
     Ok((start, stride, a["count"].as_u64().unwrap_or(0) as usize))
 }
 
+fn bake_once(written: &mut BTreeMap<u64, Vec<f64>>, accessor: u64, values: Vec<f64>, what: &str) -> Result<bool, String> {
+    match written.get(&accessor) {
+        None => {
+            written.insert(accessor, values);
+            Ok(true)
+        }
+        Some(prev) if prev.len() == values.len() && prev.iter().zip(&values).all(|(a, b)| (a - b).abs() <= 1e-6) => Ok(false),
+        Some(_) => Err(format!("accessor {accessor}: two skinned primitives share their {what} and the pose bakes them differently")),
+    }
+}
+
 fn write_floats(bin: &mut [u8], doc: &Value, accessor: u64, width: usize, values: &[f64]) -> Result<(), String> {
     let (start, stride, count) = float_view(doc, accessor, width)?;
     if values.len() != count * width {
@@ -213,7 +224,7 @@ pub fn bake(bytes: &[u8], pose: &Pose) -> Result<(Vec<u8>, Value), String> {
     let named = name_index(&g.doc, pose)?;
     let parents = g.parents();
     let posed = globals(&g.doc, &parents, Some(pose))?;
-    let mut written: HashSet<u64> = HashSet::new();
+    let mut written: BTreeMap<u64, Vec<f64>> = BTreeMap::new();
     let mut moved = 0usize;
     let mut worst_move = 0.0f64;
     let mut morphs = 0usize;
@@ -245,9 +256,6 @@ pub fn bake(bytes: &[u8], pose: &Pose) -> Result<(Vec<u8>, Value), String> {
         }
         for prim in g.doc["meshes"][mesh as usize]["primitives"].as_array().cloned().unwrap_or_default() {
             let pa = prim["attributes"]["POSITION"].as_u64().ok_or("a primitive has no POSITION")?;
-            if !written.insert(pa) {
-                return Err(format!("accessor {pa}: two skinned primitives share their positions; a pose bakes each once"));
-            }
             if prim["targets"].as_array().is_some_and(|t| !t.is_empty()) {
                 morphs += 1;
             }
@@ -271,21 +279,21 @@ pub fn bake(bytes: &[u8], pose: &Pose) -> Result<(Vec<u8>, Value), String> {
             };
             let mats: Vec<M4> = (0..pos.len()).map(blend).collect::<Result<_, _>>()?;
             let new_pos: Vec<[f64; 3]> = pos.iter().zip(&mats).map(|(p, m)| point(m, *p)).collect();
+            let first = bake_once(&mut written, pa, new_pos.iter().flatten().copied().collect(), "positions")?;
             for (a, b) in pos.iter().zip(&new_pos) {
                 let d = (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
                 worst_move = worst_move.max(d);
             }
-            moved += pos.len();
-            write_floats(&mut new_bin, &g.doc, pa, 3, &new_pos.iter().flatten().copied().collect::<Vec<_>>())?;
+            if first {
+                moved += pos.len();
+                write_floats(&mut new_bin, &g.doc, pa, 3, &new_pos.iter().flatten().copied().collect::<Vec<_>>())?;
+            }
             let lo: Vec<f64> = (0..3).map(|i| new_pos.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min)).collect();
             let hi: Vec<f64> = (0..3).map(|i| new_pos.iter().map(|p| p[i]).fold(f64::NEG_INFINITY, f64::max)).collect();
             doc["accessors"][pa as usize]["min"] = json!(lo.iter().map(|&x| x as f32).collect::<Vec<_>>());
             doc["accessors"][pa as usize]["max"] = json!(hi.iter().map(|&x| x as f32).collect::<Vec<_>>());
             for (key, width) in [("NORMAL", 3usize), ("TANGENT", 4usize)] {
                 let Some(a) = prim["attributes"][key].as_u64() else { continue };
-                if !written.insert(a) {
-                    return Err(format!("accessor {a}: two skinned primitives share their {key}"));
-                }
                 let (w, v) = g.accessor(a)?;
                 if w != width {
                     return Err(format!("accessor {a}: {key} has {w} components"));
@@ -299,7 +307,9 @@ pub fn bake(bytes: &[u8], pose: &Pose) -> Result<(Vec<u8>, Value), String> {
                         out.push(v[e * w + 3]);
                     }
                 }
-                write_floats(&mut new_bin, &g.doc, a, width, &out)?;
+                if bake_once(&mut written, a, out.clone(), key)? {
+                    write_floats(&mut new_bin, &g.doc, a, width, &out)?;
+                }
             }
         }
     }
@@ -477,6 +487,29 @@ mod tests {
         let (_, bin2) = gf_io::gltf::chunks(&rebaked).unwrap();
         assert_eq!(bin2, bin, "with the pose baked in its nodes and bind, skinning at the stored pose moves nothing");
         assert_eq!(doc["nodes"][2]["rotation"], json!([0.0, 0.0, std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2]));
+    }
+
+    fn shared_positions_glb(second_joints: u64) -> Vec<u8> {
+        let glb = two_bone_glb();
+        let (doc, bin) = gf_io::gltf::chunks(&glb).unwrap();
+        let mut doc = doc.clone();
+        let mut bin = bin.to_vec();
+        let alt: [[u8; 4]; 3] = [[1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]];
+        doc["bufferViews"].as_array_mut().unwrap().push(json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": 12}));
+        bin.extend(alt.iter().flatten().copied());
+        doc["buffers"][0]["byteLength"] = json!(bin.len());
+        doc["accessors"].as_array_mut().unwrap().push(json!({"bufferView": 4, "componentType": 5121, "count": 3, "type": "VEC4"}));
+        let second = json!({"attributes": {"POSITION": 0, "JOINTS_0": second_joints, "WEIGHTS_0": 2}});
+        doc["meshes"][0]["primitives"].as_array_mut().unwrap().push(second);
+        gf_io::gltf::assemble(&doc, &bin).unwrap()
+    }
+
+    #[test]
+    fn primitives_sharing_positions_bake_once_and_refuse_a_different_skin() {
+        let (_, report) = bake(&shared_positions_glb(1), &quarter_z()).unwrap();
+        assert_eq!(report["vertices_moved"], 3);
+        let err = bake(&shared_positions_glb(4), &quarter_z()).unwrap_err();
+        assert!(err.contains("share their positions"), "{err}");
     }
 
     #[test]
