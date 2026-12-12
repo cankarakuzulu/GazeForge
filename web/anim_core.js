@@ -28,12 +28,24 @@ export class ClipEngine {
     return this.dec.decode(new Uint8Array(this.w.memory.buffer, ptr, len));
   }
 
-  open(clip) {
+  rig(doc) {
+    const w = this.w;
+    const bytes = this.enc.encode(JSON.stringify(doc));
+    const p = w.gf_alloc(bytes.length);
+    new Uint8Array(w.memory.buffer, p, bytes.length).set(bytes);
+    const h = w.gf_rig_open(p, bytes.length);
+    w.gf_free(p, bytes.length);
+    if (!h) throw new ClipError("anim.error.clip", { reason: this.text(w.gf_clip_error_ptr(), w.gf_clip_error_len()) });
+    let open = true;
+    return { h, close: () => { if (open) { w.gf_rig_close(h); open = false; } } };
+  }
+
+  open(clip, rig = null) {
     const w = this.w;
     const bytes = this.enc.encode(JSON.stringify(clip));
     const p = w.gf_alloc(bytes.length);
     new Uint8Array(w.memory.buffer, p, bytes.length).set(bytes);
-    const h = w.gf_clip_open(p, bytes.length);
+    const h = w.gf_clip_open_rig(p, bytes.length, rig ? rig.h : 0);
     w.gf_free(p, bytes.length);
     if (!h) throw new ClipError("anim.error.clip", { reason: this.text(w.gf_clip_error_ptr(), w.gf_clip_error_len()) });
     const layout = JSON.parse(this.text(w.gf_clip_layout_ptr(h), w.gf_clip_layout_len(h)));
@@ -80,6 +92,7 @@ export function trackId(t) {
   if (t.kind === "bone") return `bone/${t.bone}`;
   if (t.kind === "move") return `move/${t.bone}`;
   if (t.kind === "weight") return `weight/${t.mesh}/${t.target}`;
+  if (t.kind === "reach") return `reach/${t.chain_end}`;
   return `${t.kind}/${t.name}`;
 }
 
@@ -88,20 +101,36 @@ export function emptyClip(name, fps = 30, length = 2) {
 }
 
 function sameValue(a, b) {
-  return Array.isArray(a) ? a.length === b.length && a.every((x, i) => x === b[i]) : a === b;
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((x, i) => sameValue(x, b[i]));
+  if (a && typeof a === "object") {
+    if (!b || typeof b !== "object" || Array.isArray(b)) return false;
+    const ka = Object.keys(a);
+    return ka.length === Object.keys(b).length && ka.every((k) => k in b && sameValue(a[k], b[k]));
+  }
+  return a === b;
 }
 
 const FIELD = { bone: "q_local", move: "t_local", weight: "v", value: "v" };
+export const REACH_FIELDS = ["target", "swivel", "weight"];
+const clone = (v) => (v && typeof v === "object" ? JSON.parse(JSON.stringify(v)) : v);
 
 export function keyAt(clip, spec, t, value, ease = "linear", handles = null) {
   const out = JSON.parse(JSON.stringify(clip));
   const id = trackId(spec);
   let tr = out.tracks.find((x) => trackId(x) === id);
   if (!tr) { tr = { ...spec, keys: [] }; out.tracks.push(tr); }
-  const field = FIELD[tr.kind];
+  const fields = tr.kind === "reach" ? REACH_FIELDS : [FIELD[tr.kind]];
+  let headerChanged = false;
+  if (tr.kind === "reach" && (spec.keep_end === true) !== (tr.keep_end === true)) {
+    headerChanged = true;
+    if (spec.keep_end === true) tr.keep_end = true; else delete tr.keep_end;
+  }
   const eps = 0.5 / out.fps;
   const at = tr.keys.findIndex((k) => Math.abs(k.t - t) < eps);
-  const key = { t, [field]: Array.isArray(value) ? value.slice() : value, ease };
+  const key = { t };
+  if (tr.kind === "reach") { for (const f of REACH_FIELDS) if (value && value[f] !== undefined) key[f] = clone(value[f]); }
+  else key[fields[0]] = clone(value);
+  key.ease = ease;
   if (ease === "cubic") key.handles = (handles || DEFAULT_HANDLES).slice();
   if (at >= 0) {
     const old = tr.keys[at];
@@ -110,7 +139,7 @@ export function keyAt(clip, spec, t, value, ease = "linear", handles = null) {
       key.ease = old.ease;
       if (old.handles) key.handles = old.handles.slice(); else delete key.handles;
     }
-    if (sameValue(old[field], key[field]) && old.ease === key.ease) return clip;
+    if (fields.every((f) => (old[f] === undefined) === (key[f] === undefined) && (old[f] === undefined || sameValue(old[f], key[f]))) && old.ease === key.ease && !headerChanged) return clip;
     tr.keys[at] = key;
   } else {
     tr.keys.push(key);

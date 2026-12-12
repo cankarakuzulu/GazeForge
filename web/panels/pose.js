@@ -194,15 +194,20 @@ function mount(root, api) {
   const jointName = (i) => S.rig.nodes[i].name;
   const posable = () => [...S.rig.jointSet].filter((i) => jointName(i) !== undefined && S.rig.byName.get(jointName(i)) === i).sort((a, b) => a - b);
 
+  const drawnPose = () => {
+    const p = S.rig.poseFromDegrees(S.degrees, S.root);
+    for (const [name, t] of S.moves) {
+      const i = S.rig.byName.get(name);
+      if (i !== undefined && i >= 0) p.set(i, { ...(p.get(i) || {}), t: t.slice() });
+    }
+    return p;
+  };
+
   const draw = () => {
     if (!S.rig) return;
     let out;
     try {
-      const p = S.rig.poseFromDegrees(S.degrees, S.root);
-      for (const [name, t] of S.moves) {
-        const i = S.rig.byName.get(name);
-        if (i !== undefined && i >= 0) p.set(i, { ...(p.get(i) || {}), t: t.slice() });
-      }
+      const p = drawnPose();
       out = S.rig.skinned(p, S.shown, true);
     } catch (err) {
       api.toast(message(err));
@@ -575,6 +580,7 @@ function mount(root, api) {
   };
   mountTimeline(root, {
     rig: () => S.rig,
+    globals: () => (S.rig ? S.rig.globals(drawnPose()) : null),
     bone: () => S.bone,
     posedBones: () => [...new Set([...Object.keys(S.degrees), ...(S.root && S.root.name ? [S.root.name] : []), ...S.moves.keys()])],
     boneValue: (name) => {

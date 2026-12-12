@@ -147,7 +147,8 @@ fn mesh_nodes(doc: &Value, mesh: &str) -> Vec<MeshNode> {
 pub fn bake(bytes: &[u8], clip: &Clip, name: &str) -> Result<(Vec<u8>, Value), String> {
     let (doc, _) = crate::glb::chunks(bytes)?;
     let times = clip.frame_times();
-    let samples: Vec<clip::Sample> = times.iter().map(|&t| clip.sample(t)).collect();
+    let rig = clip.has_reach().then(|| crate::rig::Rig::from_doc(&doc));
+    let samples: Vec<clip::Sample> = times.iter().map(|&t| clip.sample(t, rig.as_ref())).collect::<Result<_, _>>()?;
     let mut channels = Vec::new();
     let mut weight_meshes: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for track in &clip.tracks {
@@ -161,8 +162,16 @@ pub fn bake(bytes: &[u8], clip: &Clip, name: &str) -> Result<(Vec<u8>, Value), S
                 channels.push(Channel { node, path: "translation", values: samples.iter().flat_map(|s| s.translations[bone].map(|x| x as f32)).collect() });
             }
             Track::Weight { mesh, target, .. } => weight_meshes.entry(mesh.clone()).or_default().push(target.clone()),
-            Track::Number { .. } => {}
+            Track::Number { .. } | Track::Reach { .. } => {}
         }
+    }
+    let keyed: std::collections::BTreeSet<&String> = clip.tracks.iter().filter_map(|t| match t {
+        Track::Rotate { bone, .. } => Some(bone),
+        _ => None,
+    }).collect();
+    for bone in samples[0].rotations.keys().filter(|b| !keyed.contains(b)) {
+        let node = node_index(&doc, bone).ok_or(format!("the clip's reach turns bone {bone}, which the character has no node for"))?;
+        channels.push(Channel { node, path: "rotation", values: samples.iter().flat_map(|s| s.rotations[bone].map(|x| x as f32)).collect() });
     }
     for (mesh, targets) in &weight_meshes {
         let nodes = mesh_nodes(&doc, mesh);

@@ -3,6 +3,7 @@ use serde_json::{Map, Value, json};
 use crate::clip::FORMAT;
 
 pub const DEFAULT_HANDLES: [f64; 4] = [0.42, 0.0, 0.58, 1.0];
+pub const REACH_FIELDS: [&str; 3] = ["target", "swivel", "weight"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pick {
@@ -16,6 +17,7 @@ pub fn track_id(t: &Value) -> String {
         "bone" => format!("bone/{}", s("bone")),
         "move" => format!("move/{}", s("bone")),
         "weight" => format!("weight/{}/{}", s("mesh"), s("target")),
+        "reach" => format!("reach/{}", s("chain_end")),
         kind => format!("{kind}/{}", s("name")),
     }
 }
@@ -62,6 +64,7 @@ fn same_value(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| same_value(p, q)),
         (Value::Number(_), Value::Number(_)) => a.as_f64() == b.as_f64(),
+        (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same_value(v, w))),
         _ => a == b,
     }
 }
@@ -85,10 +88,35 @@ pub fn key_at(clip: &Value, spec: &Value, t: f64, value: Value, ease: &str, hand
         }
     };
     let track = &mut list[at];
-    let f = field(track["kind"].as_str().unwrap_or_default());
+    let kind = track["kind"].as_str().unwrap_or_default().to_string();
+    let mut header_changed = false;
+    if kind == "reach" {
+        let want = spec.get("keep_end") == Some(&json!(true));
+        if want != (track.get("keep_end") == Some(&json!(true))) {
+            header_changed = true;
+            match track.as_object_mut() {
+                Some(o) if want => {
+                    o.insert("keep_end".into(), json!(true));
+                }
+                Some(o) => {
+                    o.remove("keep_end");
+                }
+                None => {}
+            }
+        }
+    }
+    let fields: Vec<&str> = if kind == "reach" { REACH_FIELDS.to_vec() } else { vec![field(&kind)] };
     let mut key = Map::new();
     key.insert("t".into(), json!(t));
-    key.insert(f.into(), value);
+    if kind == "reach" {
+        for f in REACH_FIELDS {
+            if let Some(v) = value.get(f) {
+                key.insert(f.into(), v.clone());
+            }
+        }
+    } else {
+        key.insert(fields[0].into(), value);
+    }
     key.insert("ease".into(), json!(ease));
     if ease == "cubic" {
         key.insert("handles".into(), json!(handles.unwrap_or(DEFAULT_HANDLES)));
@@ -105,7 +133,11 @@ pub fn key_at(clip: &Value, spec: &Value, t: f64, value: Value, ease: &str, hand
                     None => key.remove("handles"),
                 };
             }
-            if same_value(&old[f], &key[f]) && old.get("ease") == key.get("ease") {
+            let same = fields.iter().all(|f| match (old.get(*f), key.get(*f)) {
+                (Some(a), Some(b)) => same_value(a, b),
+                (a, b) => a.is_none() && b.is_none(),
+            });
+            if same && old.get("ease") == key.get("ease") && !header_changed {
                 return None;
             }
             ks[i] = Value::Object(key);
@@ -271,6 +303,24 @@ mod tests {
         assert!(crate::clip::Clip::from_json(&c).is_ok());
         let gone = remove_keys(&c, &pick("value/stow", 0.5));
         assert_eq!(gone["tracks"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn reach_keys_carry_target_swivel_and_weight() {
+        let spec = json!({"kind": "reach", "chain_end": "hand_r"});
+        let c = empty_clip("c", 30.0, 1.0);
+        let c = key_at(&c, &spec, 0.5, json!({"target": {"point": [0, 1, 0]}, "swivel": 20, "other": 1}), "linear", None).unwrap();
+        assert_eq!(c["tracks"][0]["keys"][0], json!({"t": 0.5, "target": {"point": [0, 1, 0]}, "swivel": 20, "ease": "linear"}));
+        assert_eq!(track_id(&c["tracks"][0]), "reach/hand_r");
+        assert!(key_at(&c, &spec, 0.5, json!({"target": {"point": [0.0, 1.0, 0.0]}, "swivel": 20.0}), "linear", None).is_none());
+        let d = key_at(&c, &spec, 0.5, json!({"target": {"point": [0, 1, 0]}, "swivel": 20, "weight": 0.5}), "linear", None).unwrap();
+        assert_eq!(d["tracks"][0]["keys"][0]["weight"], json!(0.5));
+        crate::clip::Clip::from_json(&d).unwrap();
+        let kept = json!({"kind": "reach", "chain_end": "hand_r", "keep_end": true});
+        let e = key_at(&d, &kept, 0.5, json!({"target": {"point": [0, 1, 0]}, "swivel": 20, "weight": 0.5}), "linear", None).unwrap();
+        assert_eq!(e["tracks"][0]["keep_end"], json!(true));
+        let f = key_at(&e, &spec, 0.5, json!({"target": {"point": [0, 1, 0]}, "swivel": 20, "weight": 0.5}), "linear", None).unwrap();
+        assert!(f["tracks"][0].get("keep_end").is_none());
     }
 
     #[test]

@@ -1,14 +1,16 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 
 use serde_json::{Map, Value, json};
+
+use crate::rig::{self, Rig};
 
 pub const FORMAT: &str = "gazeforge-anim/1";
 pub const EASES: [&str; 15] = [
     "step", "linear", "sin_in", "sin_out", "sin_in_out", "exp_in", "exp_out", "exp_in_out", "bounce_in", "bounce_out",
     "bounce_in_out", "elastic_in", "elastic_out", "elastic_in_out", "cubic",
 ];
-pub const KINDS_LATER: [&str; 2] = ["reach", "face"];
+pub const KINDS_LATER: [&str; 1] = ["face"];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ease {
@@ -240,6 +242,21 @@ pub enum Track {
     Move { bone: String, keys: Vec<Key<[f64; 3]>> },
     Weight { mesh: String, target: String, keys: Vec<Key<f64>> },
     Number { name: String, keys: Vec<Key<f64>> },
+    Reach { end: String, keep_end: bool, keys: Vec<Key<ReachKey>> },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Point([f64; 3]),
+    Bone { bone: String, offset: [f64; 3] },
+    Lock,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReachKey {
+    pub target: Target,
+    pub swivel: f64,
+    pub weight: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -288,6 +305,37 @@ fn unit_quat(q: [f64; 4], what: &str) -> Result<[f64; 4], String> {
         return Ok(q);
     }
     Ok(q.map(|x| x / n))
+}
+
+fn reach_key(k: &Value, w: &str) -> Result<ReachKey, String> {
+    let tv = &k["target"];
+    let fields = tv.as_object().map_or(0, Map::len);
+    let target = if tv.get("lock").is_some() {
+        if tv["lock"] != json!(true) || fields != 1 {
+            return Err(format!("{w}: a lock target is {{\"lock\": true}} and nothing else"));
+        }
+        Target::Lock
+    } else if let Some(p) = tv.get("point") {
+        Target::Point(numbers::<3>(p, &format!("{w}: target point"))?)
+    } else if tv.get("bone").is_some() {
+        let offset = match tv.get("offset") {
+            Some(o) => numbers::<3>(o, &format!("{w}: target offset"))?,
+            None => [0.0; 3],
+        };
+        Target::Bone { bone: text(tv, "bone", &format!("{w}: target"))?, offset }
+    } else {
+        return Err(format!("{w}: target is {{\"point\": [x, y, z]}}, {{\"bone\": NAME, \"offset\": [x, y, z]}} or {{\"lock\": true}}"));
+    };
+    let number = |key: &str, default: f64| match k.get(key) {
+        None => Ok(default),
+        Some(v) => v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| format!("{w}: {key} is not a finite number")),
+    };
+    let swivel = number("swivel", 0.0)?;
+    let weight = number("weight", 1.0)?;
+    if !(0.0..=1.0).contains(&weight) {
+        return Err(format!("{w}: weight {weight} lies outside 0..1"));
+    }
+    Ok(ReachKey { target, swivel, weight })
 }
 
 fn keys<T>(track: &Value, what: &str, length: f64, read: impl Fn(&Value, &str) -> Result<T, String>) -> Result<Vec<Key<T>>, String> {
@@ -339,14 +387,23 @@ impl Clip {
                     let name = text(t, "name", &what)?;
                     Track::Number { keys: keys(t, &what, length, |k, w| k["v"].as_f64().filter(|x| x.is_finite()).ok_or_else(|| format!("{w} has no value v")))?, name }
                 }
+                "reach" => {
+                    let end = text(t, "chain_end", &what)?;
+                    let keep_end = match t.get("keep_end") {
+                        None => false,
+                        Some(v) => v.as_bool().ok_or_else(|| format!("{what}: keep_end is true or false"))?,
+                    };
+                    Track::Reach { keys: keys(t, &what, length, reach_key)?, end, keep_end }
+                }
                 k if KINDS_LATER.contains(&k) => return Err(format!("{what}: this build does not evaluate {k} tracks yet")),
-                other => return Err(format!("track {i}: unknown kind {other:?} (known: bone, move, weight, value)")),
+                other => return Err(format!("track {i}: unknown kind {other:?} (known: bone, move, weight, value, reach)")),
             };
             let id = match &track {
                 Track::Rotate { bone, .. } => format!("bone/{bone}"),
                 Track::Move { bone, .. } => format!("move/{bone}"),
                 Track::Weight { mesh, target, .. } => format!("weight/{mesh}/{target}"),
                 Track::Number { name, .. } => format!("value/{name}"),
+                Track::Reach { end, .. } => format!("reach/{end}"),
             };
             if !seen.insert(id.clone()) {
                 return Err(format!("{what}: a second track for {id}"));
@@ -362,20 +419,42 @@ impl Clip {
     }
 
     pub fn to_json(&self) -> Value {
-        fn ks<T>(keys: &[Key<T>], field: &str, val: impl Fn(&T) -> Value) -> Value {
+        fn kf<T>(keys: &[Key<T>], fill: impl Fn(&T, &mut Map<String, Value>)) -> Value {
             Value::Array(keys.iter().map(|k| {
                 let mut m = Map::new();
                 m.insert("t".into(), json!(k.t));
-                m.insert(field.into(), val(&k.v));
+                fill(&k.v, &mut m);
                 k.ease.to_json(&mut m);
                 Value::Object(m)
             }).collect())
+        }
+        fn ks<T>(keys: &[Key<T>], field: &str, val: impl Fn(&T) -> Value) -> Value {
+            kf(keys, |v, m| {
+                m.insert(field.into(), val(v));
+            })
+        }
+        fn reach(r: &ReachKey, m: &mut Map<String, Value>) {
+            let target = match &r.target {
+                Target::Point(p) => json!({"point": p}),
+                Target::Bone { bone, offset } => json!({"bone": bone, "offset": offset}),
+                Target::Lock => json!({"lock": true}),
+            };
+            m.insert("target".into(), target);
+            m.insert("swivel".into(), json!(r.swivel));
+            m.insert("weight".into(), json!(r.weight));
         }
         let tracks: Vec<Value> = self.tracks.iter().map(|t| match t {
             Track::Rotate { bone, keys } => json!({"kind": "bone", "bone": bone, "keys": ks(keys, "q_local", |q| json!(q))}),
             Track::Move { bone, keys } => json!({"kind": "move", "bone": bone, "keys": ks(keys, "t_local", |p| json!(p))}),
             Track::Weight { mesh, target, keys } => json!({"kind": "weight", "mesh": mesh, "target": target, "keys": ks(keys, "v", |x| json!(x))}),
             Track::Number { name, keys } => json!({"kind": "value", "name": name, "keys": ks(keys, "v", |x| json!(x))}),
+            Track::Reach { end, keep_end, keys } => {
+                let mut v = json!({"kind": "reach", "chain_end": end, "keys": kf(keys, reach)});
+                if *keep_end {
+                    v["keep_end"] = json!(true);
+                }
+                v
+            }
         }).collect();
         let mut v = json!({"format": FORMAT, "name": self.name, "fps": self.fps, "length": self.length, "tracks": tracks,
                            "events": self.events.iter().map(|e| json!({"t": e.t, "name": e.name})).collect::<Vec<_>>()});
@@ -396,7 +475,100 @@ impl Clip {
         times
     }
 
-    pub fn sample(&self, t: f64) -> Sample {
+    pub fn has_reach(&self) -> bool {
+        self.tracks.iter().any(|t| matches!(t, Track::Reach { .. }))
+    }
+
+    pub fn sample(&self, t: f64, rig: Option<&Rig>) -> Result<Sample, String> {
+        let mut s = self.fk(t);
+        if !self.has_reach() {
+            return Ok(s);
+        }
+        let rig = rig.ok_or("the clip has reach tracks; sampling them needs the character's rig")?;
+        let chains = self.check_rig(rig)?;
+        let pose = self.posed(rig, t, usize::MAX)?;
+        for i in chains {
+            let q = pose.get(&i).and_then(|o| o.q).unwrap_or(rig.nodes[i].q);
+            s.rotations.insert(rig.nodes[i].name.clone(), q);
+        }
+        Ok(s)
+    }
+
+    fn check_rig(&self, rig: &Rig) -> Result<BTreeSet<usize>, String> {
+        let mut chains = BTreeSet::new();
+        for track in &self.tracks {
+            if let Track::Reach { end, keep_end, keys } = track {
+                let chain = reach_chain(rig, end)?;
+                chains.extend(&chain[..if *keep_end { 3 } else { 2 }]);
+                for k in keys {
+                    if let Target::Bone { bone, .. } = &k.v.target {
+                        node(rig, bone)?;
+                    }
+                }
+            }
+        }
+        Ok(chains)
+    }
+
+    fn posed(&self, rig: &Rig, t: f64, upto: usize) -> Result<rig::Pose, String> {
+        let s = self.fk(t);
+        let mut pose = rig::Pose::new();
+        for (b, q) in &s.rotations {
+            if let Some(&i) = rig.names.get(b) {
+                pose.entry(i).or_default().q = Some(*q);
+            }
+        }
+        for (b, p) in &s.translations {
+            if let Some(&i) = rig.names.get(b) {
+                pose.entry(i).or_default().t = Some(*p);
+            }
+        }
+        let reaches = self.tracks.iter().filter_map(|t| match t {
+            Track::Reach { end, keep_end, keys } => Some((end, *keep_end, keys)),
+            _ => None,
+        });
+        for (k, (end, keep_end, keys)) in reaches.enumerate().take(upto) {
+            let chain = reach_chain(rig, end)?;
+            let (i, j, e) = span(keys, t);
+            let a = self.target_point(rig, &pose, k, keys, i, chain[2])?;
+            let b = if i == j { a } else { self.target_point(rig, &pose, k, keys, j, chain[2])? };
+            let target: [f64; 3] = std::array::from_fn(|n| a[n] + (b[n] - a[n]) * e);
+            let (ki, kj) = (&keys[i].v, &keys[j].v);
+            let swivel = ki.swivel + (kj.swivel - ki.swivel) * e;
+            let weight = ki.weight + (kj.weight - ki.weight) * e;
+            if weight <= 0.0 {
+                continue;
+            }
+            let mut ik = pose.clone();
+            rig::solve_two_bone(&rig.nodes, &mut ik, chain, target, &rig::ReachOptions { pole: None, swivel_deg: swivel, keep_end });
+            for &c in &chain[..if keep_end { 3 } else { 2 }] {
+                let Some(solved) = ik.get(&c).and_then(|o| o.q) else { continue };
+                let fk = pose.get(&c).and_then(|o| o.q).unwrap_or(rig.nodes[c].q);
+                pose.entry(c).or_default().q = Some(if weight >= 1.0 { solved } else { slerp(&fk, &solved, weight) });
+            }
+        }
+        Ok(pose)
+    }
+
+    fn target_point(&self, rig: &Rig, pose: &rig::Pose, k: usize, keys: &[Key<ReachKey>], i: usize, end: usize) -> Result<[f64; 3], String> {
+        match &keys[i].v.target {
+            Target::Point(p) => Ok(*p),
+            Target::Bone { bone, offset } => {
+                let m = rig::globals(&rig.nodes, pose)[node(rig, bone)?];
+                Ok(std::array::from_fn(|r| m[r * 4] * offset[0] + m[r * 4 + 1] * offset[1] + m[r * 4 + 2] * offset[2] + m[r * 4 + 3]))
+            }
+            Target::Lock => {
+                let mut first = i;
+                while first > 0 && keys[first - 1].v.target == Target::Lock {
+                    first -= 1;
+                }
+                let at = self.posed(rig, keys[first].t, k)?;
+                Ok(rig::position(&rig::globals(&rig.nodes, &at)[end]))
+            }
+        }
+    }
+
+    fn fk(&self, t: f64) -> Sample {
         let mut s = Sample::default();
         for track in &self.tracks {
             match track {
@@ -412,25 +584,37 @@ impl Clip {
                 Track::Number { name, keys } => {
                     s.values.insert(name.clone(), at(keys, t, |a, b, e| a + (b - a) * e));
                 }
+                Track::Reach { .. } => {}
             }
         }
         s
     }
 }
 
-fn at<T: Copy>(keys: &[Key<T>], t: f64, mix: impl Fn(&T, &T, f64) -> T) -> T {
-    let first = &keys[0];
-    if t <= first.t {
-        return first.v;
+fn node(rig: &Rig, name: &str) -> Result<usize, String> {
+    rig.names.get(name).copied().ok_or_else(|| format!("the clip names {name}; the character has no single node with that name"))
+}
+
+fn reach_chain(rig: &Rig, end: &str) -> Result<[usize; 3], String> {
+    rig::chain_to(&rig.nodes, &rig.joints, node(rig, end)?).ok_or_else(|| format!("{end} has no two-bone chain of skinned joints above it"))
+}
+
+fn span<T>(keys: &[Key<T>], t: f64) -> (usize, usize, f64) {
+    let last = keys.len() - 1;
+    if t <= keys[0].t {
+        return (0, 0, 0.0);
     }
-    let last = &keys[keys.len() - 1];
-    if t >= last.t {
-        return last.v;
+    if t >= keys[last].t {
+        return (last, last, 0.0);
     }
     let i = keys.partition_point(|k| k.t <= t) - 1;
     let (a, b) = (&keys[i], &keys[i + 1]);
-    let e = a.ease.apply((t - a.t) / (b.t - a.t));
-    mix(&a.v, &b.v, e)
+    (i, i + 1, a.ease.apply((t - a.t) / (b.t - a.t)))
+}
+
+fn at<T: Copy>(keys: &[Key<T>], t: f64, mix: impl Fn(&T, &T, f64) -> T) -> T {
+    let (i, j, e) = span(keys, t);
+    if i == j { keys[i].v } else { mix(&keys[i].v, &keys[j].v, e) }
 }
 
 pub fn slerp(a: &[f64; 4], b: &[f64; 4], e: f64) -> [f64; 4] {
@@ -503,16 +687,16 @@ mod tests {
     #[test]
     fn sampling_holds_ends_and_eases_spans() {
         let c = Clip::from_json(&one("value", json!({"name": "stow"}), json!([{"t": 0.5, "v": 0.0, "ease": "sin_out"}, {"t": 1.5, "v": 2.0}]))).unwrap();
-        assert_eq!(c.sample(0.0).values["stow"], 0.0);
-        assert_eq!(c.sample(2.0).values["stow"], 2.0);
-        assert!((c.sample(1.0).values["stow"] - 2.0 * (PI / 4.0).sin()).abs() < 1e-12);
+        assert_eq!(c.sample(0.0, None).unwrap().values["stow"], 0.0);
+        assert_eq!(c.sample(2.0, None).unwrap().values["stow"], 2.0);
+        assert!((c.sample(1.0, None).unwrap().values["stow"] - 2.0 * (PI / 4.0).sin()).abs() < 1e-12);
     }
 
     #[test]
     fn rotation_takes_the_short_way() {
         let h = (0.5f64).sqrt();
         let c = Clip::from_json(&one("bone", json!({"bone": "arm"}), json!([{"t": 0.0, "q_local": [0, 0, 0, 1]}, {"t": 1.0, "q_local": [0, 0, -h, -h]}]))).unwrap();
-        let q = c.sample(0.5).rotations["arm"];
+        let q = c.sample(0.5, None).unwrap().rotations["arm"];
         let angle = 2.0 * q[3].abs().acos().to_degrees();
         assert!((angle - 45.0).abs() < 1e-9, "{angle}");
     }
@@ -539,6 +723,111 @@ mod tests {
         assert!((t[t.len() - 2] - 1.0).abs() < 1e-12);
     }
 
+    fn arm_rig() -> Rig {
+        Rig::from_doc(&json!({
+            "nodes": [
+                {"name": "root", "children": [1, 5]},
+                {"name": "upper", "translation": [0.0, 1.0, 0.0], "children": [2]},
+                {"name": "lower", "translation": [0.3, 0.0, 0.0], "children": [3]},
+                {"name": "hand", "translation": [0.3, 0.0, 0.0], "children": [4]},
+                {"name": "finger", "translation": [0.05, 0.0, 0.0]},
+                {"name": "body", "mesh": 0, "skin": 0},
+                {"name": "prop", "translation": [0.2, 1.1, 0.25]}],
+            "skins": [{"joints": [1, 2, 3, 4]}]}))
+    }
+
+    fn reach_clip(tracks: Value) -> Clip {
+        Clip::from_json(&json!({"format": FORMAT, "name": "r", "fps": 30, "length": 1.0, "tracks": tracks})).unwrap()
+    }
+
+    fn hand_at(c: &Clip, rig: &Rig, t: f64) -> [f64; 3] {
+        let s = c.sample(t, Some(rig)).unwrap();
+        let mut pose = rig::Pose::new();
+        for (b, q) in &s.rotations {
+            if let Some(&i) = rig.names.get(b) {
+                pose.entry(i).or_default().q = Some(*q);
+            }
+        }
+        for (b, p) in &s.translations {
+            if let Some(&i) = rig.names.get(b) {
+                pose.entry(i).or_default().t = Some(*p);
+            }
+        }
+        rig::position(&rig::globals(&rig.nodes, &pose)[3])
+    }
+
+    fn gap(a: [f64; 3], b: [f64; 3]) -> f64 {
+        (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
+    }
+
+    #[test]
+    fn reach_puts_the_hand_on_a_point_and_on_a_bone() {
+        let rig = arm_rig();
+        let c = reach_clip(json!([{"kind": "reach", "chain_end": "hand", "keys": [
+            {"t": 0.0, "target": {"point": [0.3, 1.35, 0.1]}, "swivel": 10},
+            {"t": 1.0, "target": {"bone": "prop", "offset": [0.0, 0.05, 0.0]}, "swivel": 40}]}]));
+        assert_eq!(Clip::from_json(&c.to_json()).unwrap(), c);
+        assert!(c.sample(0.0, None).is_err());
+        let s = c.sample(0.0, Some(&rig)).unwrap();
+        assert_eq!(s.rotations.keys().collect::<Vec<_>>(), ["lower", "upper"]);
+        assert!(gap(hand_at(&c, &rig, 0.0), [0.3, 1.35, 0.1]) < 1e-9);
+        assert!(gap(hand_at(&c, &rig, 1.0), [0.2, 1.15, 0.25]) < 1e-9);
+        let mid = hand_at(&c, &rig, 0.5);
+        assert!(gap(mid, [0.25, 1.25, 0.175]) < 1e-9, "{mid:?}");
+    }
+
+    #[test]
+    fn weight_blends_to_the_keyed_pose() {
+        let rig = arm_rig();
+        let c = reach_clip(json!([{"kind": "reach", "chain_end": "hand", "keys": [
+            {"t": 0.0, "target": {"point": [0.3, 1.35, 0.1]}, "weight": 0},
+            {"t": 1.0, "target": {"point": [0.3, 1.35, 0.1]}, "weight": 1}]}]));
+        assert!(gap(hand_at(&c, &rig, 0.0), [0.6, 1.0, 0.0]) < 1e-12);
+        assert!(gap(hand_at(&c, &rig, 1.0), [0.3, 1.35, 0.1]) < 1e-9);
+        let half = hand_at(&c, &rig, 0.5);
+        assert!(gap(half, [0.3, 1.35, 0.1]) > 0.01 && gap(half, [0.6, 1.0, 0.0]) > 0.01);
+    }
+
+    #[test]
+    fn a_lock_holds_the_hand_while_the_root_moves() {
+        let rig = arm_rig();
+        let c = reach_clip(json!([
+            {"kind": "move", "bone": "root", "keys": [{"t": 0.0, "t_local": [0, 0, 0]}, {"t": 1.0, "t_local": [0.1, -0.05, 0.08]}]},
+            {"kind": "bone", "bone": "lower", "keys": [{"t": 0.0, "q_local": [0, 0, 0.3826834323650898, 0.9238795325112867]}]},
+            {"kind": "reach", "chain_end": "hand", "keep_end": true, "keys": [
+                {"t": 0.2, "target": {"lock": true}}, {"t": 0.6, "target": {"lock": true}},
+                {"t": 0.8, "target": {"lock": true}, "weight": 0}]}]));
+        let planted = hand_at(&c, &rig, 0.2);
+        for f in 0..=8 {
+            let t = 0.2 + 0.05 * f as f64;
+            assert!(gap(hand_at(&c, &rig, t), planted) < 1e-9, "t {t}");
+        }
+        assert!(gap(hand_at(&c, &rig, 0.8), planted) > 0.01);
+        assert!(gap(hand_at(&c, &rig, 0.0), planted) < 1e-9);
+        let s = c.sample(0.5, Some(&rig)).unwrap();
+        assert_eq!(s.rotations.keys().collect::<Vec<_>>(), ["hand", "lower", "upper"]);
+    }
+
+    #[test]
+    fn reach_refuses_a_name_the_rig_lacks() {
+        let rig = arm_rig();
+        let bad = [
+            json!([{"kind": "reach", "chain_end": "foot", "keys": [{"t": 0.0, "target": {"point": [0, 1, 0]}}]}]),
+            json!([{"kind": "reach", "chain_end": "upper", "keys": [{"t": 0.0, "target": {"point": [0, 1, 0]}}]}]),
+            json!([{"kind": "reach", "chain_end": "hand", "keys": [{"t": 0.0, "target": {"point": [0, 1, 0]}}, {"t": 0.9, "target": {"bone": "nose"}}]}]),
+        ];
+        for b in bad {
+            assert!(reach_clip(b.clone()).sample(0.0, Some(&rig)).is_err(), "{b}");
+        }
+        let other = reach_clip(json!([
+            {"kind": "bone", "bone": "goggles", "keys": [{"t": 0.0, "q_local": [0, 0, 0, 1]}]},
+            {"kind": "move", "bone": "mask", "keys": [{"t": 0.0, "t_local": [0, 1, 0]}]},
+            {"kind": "reach", "chain_end": "hand", "keys": [{"t": 0.0, "target": {"point": [0.3, 1.35, 0.1]}}]}]));
+        let s = other.sample(0.0, Some(&rig)).unwrap();
+        assert!(s.rotations.contains_key("goggles") && s.rotations.contains_key("upper"));
+        assert!(gap(hand_at(&other, &rig, 0.0), [0.3, 1.35, 0.1]) < 1e-9);
+    }
+
     #[test]
     fn bad_clips_are_refused() {
         let bad = [
@@ -546,7 +835,11 @@ mod tests {
             one("value", json!({"name": "x"}), json!([{"t": 0.0, "v": 0.0, "ease": "wobble"}])),
             one("value", json!({"name": "x"}), json!([{"t": 3.0, "v": 0.0}])),
             one("bone", json!({"bone": "a"}), json!([{"t": 0.0, "q_local": [0, 0, 0, 2]}])),
-            one("reach", json!({}), json!([{"t": 0.0}])),
+            one("reach", json!({}), json!([{"t": 0.0, "target": {"point": [0, 0, 0]}}])),
+            one("reach", json!({"chain_end": "h"}), json!([{"t": 0.0}])),
+            one("reach", json!({"chain_end": "h"}), json!([{"t": 0.0, "target": {"lock": true, "point": [0, 0, 0]}}])),
+            one("reach", json!({"chain_end": "h"}), json!([{"t": 0.0, "target": {"point": [0, 0, 0]}, "weight": 1.5}])),
+            one("face", json!({}), json!([{"t": 0.0}])),
             one("value", json!({"name": "x"}), json!([{"t": 0.0, "v": 0.0, "ease": "cubic", "handles": [1.5, 0, 0.5, 1]}])),
         ];
         for b in bad {

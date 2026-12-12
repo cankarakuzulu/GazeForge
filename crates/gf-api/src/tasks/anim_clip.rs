@@ -34,11 +34,18 @@ fn number(opts: &Options, key: &str, command: &str) -> Result<Option<f64>, Strin
 }
 
 pub fn sample_command(opts: &Options) -> Result<Value, String> {
-    super::only(opts, "anim-sample", &[&["clip", "t", "out"]])?;
+    super::only(opts, "anim-sample", &[&["clip", "t", "out", "character"]])?;
     let path = opts.get("clip").ok_or("anim-sample needs --clip CLIP.json")?;
     let t = number(opts, "t", "anim-sample")?.ok_or("anim-sample needs --t SECONDS")?;
     let clip = read_clip(path)?;
-    let s = clip.sample(t);
+    let rig = match opts.get("character") {
+        Some(c) => {
+            let bytes = std::fs::read(c).map_err(|e| format!("{c}: {e}"))?;
+            Some(gf_geom::rig::Rig::from_doc(&gf_geom::glb::chunks(&bytes)?.0))
+        }
+        None => None,
+    };
+    let s = clip.sample(t, rig.as_ref())?;
     let pose = sample_pose(&s).to_json(clip.character["glb_sha256"].as_str());
     if let Some(out) = opts.get("out") {
         std::fs::write(out, serde_json::to_string_pretty(&pose).map_err(|e| e.to_string())?).map_err(|e| format!("{out}: {e}"))?;

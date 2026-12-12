@@ -95,7 +95,7 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
              [--pole X,Y,Z] [--keep-end on|off]
               turn the two bones above BONE (twist bones skipped) so BONE reaches the scene point; the designer's
               two-bone solver; writes the start pose with the chain's rotations
-  anim-sample --clip CLIP.json --t SECONDS [--out POSE.json]
+  anim-sample --clip CLIP.json --t SECONDS [--out POSE.json] [--character CHARACTER.glb]
               the pose (gazeforge-pose/1), morph weights and values of a clip (gazeforge-anim/1) at one time
   anim-bake --clip CLIP.json --character CHARACTER.glb --out OUT.glb [--name NAME]
               sample the clip at its fps and append it to the glb as one glTF animation (LINEAR channels); values,

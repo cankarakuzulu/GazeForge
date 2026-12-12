@@ -86,6 +86,7 @@ pub fn col_to_row(c: &[f64]) -> M4 {
     std::array::from_fn(|k| c[(k % 4) * 4 + k / 4])
 }
 
+#[derive(Clone, Debug)]
 pub struct Node {
     pub name: String,
     pub parent: Option<usize>,
@@ -148,6 +149,20 @@ pub fn unique_names(nodes: &[Node]) -> BTreeMap<String, usize> {
 pub fn skinned_joints(doc: &Value) -> BTreeSet<usize> {
     let used: BTreeSet<u64> = doc["nodes"].as_array().into_iter().flatten().filter(|n| n["mesh"].is_u64()).filter_map(|n| n["skin"].as_u64()).collect();
     used.iter().flat_map(|&s| doc["skins"][s as usize]["joints"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(|j| j as usize)).collect()
+}
+
+#[derive(Clone, Debug)]
+pub struct Rig {
+    pub nodes: Vec<Node>,
+    pub names: BTreeMap<String, usize>,
+    pub joints: BTreeSet<usize>,
+}
+
+impl Rig {
+    pub fn from_doc(doc: &Value) -> Rig {
+        let nodes = nodes(doc);
+        Rig { names: unique_names(&nodes), joints: skinned_joints(doc), nodes }
+    }
 }
 
 pub fn local(nodes: &[Node], i: usize, pose: &Pose) -> M4 {
@@ -251,6 +266,42 @@ pub fn mat_q(m: &M4) -> [f64; 4] {
     qnorm(q)
 }
 
+pub fn inv4(m: &M4) -> Option<M4> {
+    let mut a = *m;
+    let mut inv = IDENTITY;
+    for c in 0..4 {
+        let mut p = c;
+        for r in c + 1..4 {
+            if a[r * 4 + c].abs() > a[p * 4 + c].abs() {
+                p = r;
+            }
+        }
+        if a[p * 4 + c].abs() < 1e-12 {
+            return None;
+        }
+        for j in 0..4 {
+            a.swap(c * 4 + j, p * 4 + j);
+            inv.swap(c * 4 + j, p * 4 + j);
+        }
+        let d = a[c * 4 + c];
+        for j in 0..4 {
+            a[c * 4 + j] /= d;
+            inv[c * 4 + j] /= d;
+        }
+        for r in 0..4 {
+            if r == c {
+                continue;
+            }
+            let f = a[r * 4 + c];
+            for j in 0..4 {
+                a[r * 4 + j] -= f * a[c * 4 + j];
+                inv[r * 4 + j] -= f * inv[c * 4 + j];
+            }
+        }
+    }
+    Some(inv)
+}
+
 pub fn position(m: &M4) -> V3 {
     [m[3], m[7], m[11]]
 }
@@ -347,6 +398,16 @@ mod tests {
         assert!(vlen(vsub(position(&g[4]), target)) < 1e-9);
         let far = solve_two_bone(&nodes, &mut Pose::new(), chain, [5.0, 1.0, 0.0], &ReachOptions { pole: None, swivel_deg: 10.0, keep_end: true });
         assert!(!far.reachable && far.miss > 4.0);
+    }
+
+    #[test]
+    fn inverse_undoes_a_turned_scaled_moved_matrix() {
+        let m = mat4(qnorm([0.2, -0.4, 0.1, 0.9]), [0.3, -1.2, 2.0], [1.5, 0.5, 2.0]);
+        let p = mul4(&m, &inv4(&m).expect("invertible"));
+        for (k, x) in p.iter().enumerate() {
+            assert!((x - IDENTITY[k]).abs() < 1e-12, "{k}: {x}");
+        }
+        assert!(inv4(&[0.0; 16]).is_none());
     }
 
     #[test]

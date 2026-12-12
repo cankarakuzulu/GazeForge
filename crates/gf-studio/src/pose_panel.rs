@@ -59,6 +59,13 @@ pub struct BodyPose {
     pub message: String,
     pub drag: Option<(f64, f64)>,
     pub handles: Option<[f64; 4]>,
+    pub reach_end: String,
+    pub reach_target: String,
+    pub reach_bone: String,
+    pub reach_swivel: f64,
+    pub reach_weight: f64,
+    pub reach_keep: bool,
+    pub reach_shown: Option<Pick>,
 }
 
 impl Default for BodyPose {
@@ -98,6 +105,13 @@ impl Default for BodyPose {
             message: String::new(),
             drag: None,
             handles: None,
+            reach_end: String::new(),
+            reach_target: "point".into(),
+            reach_bone: "head".into(),
+            reach_swivel: 0.0,
+            reach_weight: 1.0,
+            reach_keep: false,
+            reach_shown: None,
         }
     }
 }
@@ -157,7 +171,7 @@ impl BodyPose {
             .into_iter()
             .flatten()
             .map(|t| {
-                let label = format!("{} · {}", t["bone"].as_str().or(t["name"].as_str()).map_or_else(|| format!("{}/{}", t["mesh"].as_str().unwrap_or_default(), t["target"].as_str().unwrap_or_default()), str::to_string), tr(&format!("anim.kind.{}", t["kind"].as_str().unwrap_or_default())));
+                let label = format!("{} · {}", t["bone"].as_str().or(t["name"].as_str()).or(t["chain_end"].as_str()).map_or_else(|| format!("{}/{}", t["mesh"].as_str().unwrap_or_default(), t["target"].as_str().unwrap_or_default()), str::to_string), tr(&format!("anim.kind.{}", t["kind"].as_str().unwrap_or_default())));
                 let keys = t["keys"].as_array().into_iter().flatten().map(|k| (k["t"].as_f64().unwrap_or(0.0), k["ease"].as_str().unwrap_or("linear").to_string())).collect();
                 (clip_edit::track_id(t), label, keys)
             })
@@ -287,7 +301,13 @@ impl World {
     pub fn pose_show_sample(&mut self) {
         let Some(c) = self.body.character.clone() else { return };
         let Some(clip) = &self.body.compiled else { return };
-        let s = clip.sample(self.body.t);
+        let s = match clip.sample(self.body.t, Some(&c.rig)) {
+            Ok(s) => s,
+            Err(e) => {
+                self.body.message = e;
+                return;
+            }
+        };
         let b = &mut self.body;
         for (name, q) in &s.rotations {
             let Some(&i) = c.by_name.get(name) else { continue };

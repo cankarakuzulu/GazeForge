@@ -37,6 +37,9 @@ pub struct Character {
     pub bytes: Arc<Vec<u8>>,
     pub nodes: Vec<Node>,
     pub by_name: BTreeMap<String, usize>,
+    pub rig: gf_geom::rig::Rig,
+    pub reach_ends: Vec<String>,
+    pub joint_names: Vec<String>,
     pub parts: Vec<Part>,
     pub skins: Vec<Skin>,
     pub joints: BTreeSet<usize>,
@@ -99,37 +102,10 @@ impl Character {
     pub fn load(path: &str) -> Result<Character, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
         let (doc, bin) = chunks(&bytes)?;
+        let rig = gf_geom::rig::Rig::from_doc(&doc);
+        let nodes = rig.nodes.clone();
+        let by_name = rig.names.clone();
         let raw_nodes = doc["nodes"].as_array().cloned().unwrap_or_default();
-        let mut parent = vec![None; raw_nodes.len()];
-        for (i, n) in raw_nodes.iter().enumerate() {
-            for c in n["children"].as_array().into_iter().flatten().filter_map(Value::as_u64) {
-                if let Some(p) = parent.get_mut(c as usize) {
-                    *p = Some(i);
-                }
-            }
-        }
-        let nodes: Vec<Node> = raw_nodes
-            .iter()
-            .enumerate()
-            .map(|(i, n)| Node {
-                name: n["name"].as_str().unwrap_or_default().to_string(),
-                parent: parent[i],
-                matrix: f64s(&n["matrix"], 16).map(|m| col_to_row(&m)),
-                q: f64s(&n["rotation"], 4).map_or([0.0, 0.0, 0.0, 1.0], |v| [v[0], v[1], v[2], v[3]]),
-                t: f64s(&n["translation"], 3).map_or([0.0; 3], |v| [v[0], v[1], v[2]]),
-                s: f64s(&n["scale"], 3).map_or([1.0; 3], |v| [v[0], v[1], v[2]]),
-            })
-            .collect();
-        let mut by_name = BTreeMap::new();
-        let mut twice = BTreeSet::new();
-        for (i, n) in nodes.iter().enumerate() {
-            if !n.name.is_empty() && by_name.insert(n.name.clone(), i).is_some() {
-                twice.insert(n.name.clone());
-            }
-        }
-        for n in &twice {
-            by_name.remove(n);
-        }
         let mut skins = Vec::new();
         for s in doc["skins"].as_array().into_iter().flatten() {
             let joints: Vec<usize> = s["joints"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(|j| j as usize).collect();
@@ -226,7 +202,11 @@ impl Character {
         let joints: BTreeSet<usize> = skins.iter().flat_map(|s| s.joints.iter().copied()).collect();
         let animations = doc["animations"].as_array().into_iter().flatten().enumerate().map(|(i, a)| a["name"].as_str().map_or_else(|| format!("animation {i}"), str::to_string)).collect();
         let name = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |f| f.to_string_lossy().to_string());
-        let mut c = Character { name, sha256: sha256_hex(&bytes), bytes: Arc::new(bytes.clone()), nodes, by_name, parts, skins, joints, animations, meshes_all, turned: false, problems };
+        let joint_names: Vec<String> = rig.names.iter().filter(|(_, i)| rig.joints.contains(i)).map(|(n, _)| n.clone()).collect();
+        let ends: Vec<String> = joint_names.iter().filter(|n| gf_geom::rig::chain_to(&rig.nodes, &rig.joints, rig.names[*n]).is_some()).cloned().collect();
+        let first: Vec<String> = ["hand_l", "hand_r", "foot_l", "foot_r"].iter().map(|s| s.to_string()).filter(|n| ends.contains(n)).collect();
+        let reach_ends = [first.clone(), ends.into_iter().filter(|n| !first.contains(n)).collect()].concat();
+        let mut c = Character { name, sha256: sha256_hex(&bytes), bytes: Arc::new(bytes.clone()), nodes, by_name, rig, reach_ends, joint_names, parts, skins, joints, animations, meshes_all, turned: false, problems };
         let g = c.globals(&Pose::new());
         if let (Some(&ball), Some(&foot)) = (c.by_name.get("ball_l"), c.by_name.get("foot_l")) {
             c.turned = g[ball][11] - g[foot][11] < 0.0;

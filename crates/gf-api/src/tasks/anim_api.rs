@@ -19,7 +19,8 @@ pub fn sample_input() -> Value {
     obj(
         json!({"clip": text("path of a gazeforge-anim/1 clip file"),
                "t": {"type": "number", "description": "time in seconds; outside the clip it holds the first or last key"},
-               "out": text("optional path to write the sampled pose as a gazeforge-pose/1 file")}),
+               "out": text("optional path to write the sampled pose as a gazeforge-pose/1 file"),
+               "character": text("optional path of the character glb; a clip with reach tracks needs it (its rig)")}),
         &["clip", "t"],
     )
 }

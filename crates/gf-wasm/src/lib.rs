@@ -249,6 +249,7 @@ pub extern "C" fn gf_chart_point_cell(u0: f64, v0: f64, u1: f64, v1: f64, u2: f6
 
 pub struct ClipHandle {
     clip: gf_geom::clip::Clip,
+    rig: Option<gf_geom::rig::Rig>,
     layout: Vec<u8>,
     out: Vec<f64>,
 }
@@ -271,10 +272,15 @@ fn clip_fill(s: &gf_geom::clip::Sample, out: &mut Vec<f64>) {
     out.extend(s.values.values());
 }
 
-pub fn clip_open(text: &[u8]) -> Result<ClipHandle, String> {
+pub fn rig_open(text: &[u8]) -> Result<gf_geom::rig::Rig, String> {
+    let v: serde_json::Value = serde_json::from_slice(text).map_err(|e| e.to_string())?;
+    Ok(gf_geom::rig::Rig::from_doc(&v))
+}
+
+pub fn clip_open(text: &[u8], rig: Option<&gf_geom::rig::Rig>) -> Result<ClipHandle, String> {
     let v: serde_json::Value = serde_json::from_slice(text).map_err(|e| e.to_string())?;
     let clip = gf_geom::clip::Clip::from_json(&v)?;
-    let s = clip.sample(0.0);
+    let s = clip.sample(0.0, rig)?;
     let layout = serde_json::json!({
         "rotations": s.rotations.keys().collect::<Vec<_>>(),
         "translations": s.translations.keys().collect::<Vec<_>>(),
@@ -285,14 +291,57 @@ pub fn clip_open(text: &[u8]) -> Result<ClipHandle, String> {
     });
     let mut out = Vec::new();
     clip_fill(&s, &mut out);
-    Ok(ClipHandle { clip, layout: serde_json::to_vec(&layout).map_err(|e| e.to_string())?, out })
+    Ok(ClipHandle { clip, rig: rig.cloned(), layout: serde_json::to_vec(&layout).map_err(|e| e.to_string())?, out })
 }
 
 impl ClipHandle {
     pub fn sample(&mut self, t: f64) -> &[f64] {
-        let s = self.clip.sample(t);
-        clip_fill(&s, &mut self.out);
+        if let Ok(s) = self.clip.sample(t, self.rig.as_ref()) {
+            clip_fill(&s, &mut self.out);
+        }
         &self.out
+    }
+}
+
+/// # Safety
+/// `ptr` addresses `len` bytes of UTF-8 JSON (the character's glTF JSON chunk) written by the caller.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gf_rig_open(ptr: *const u8, len: usize) -> *mut gf_geom::rig::Rig {
+    match rig_open(&copy(ptr, len)) {
+        Ok(r) => {
+            clip_error().clear();
+            Box::into_raw(Box::new(r))
+        }
+        Err(msg) => {
+            *clip_error() = msg.into_bytes();
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// # Safety
+/// `h` comes from `gf_rig_open` and is not used after this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gf_rig_close(h: *mut gf_geom::rig::Rig) {
+    if !h.is_null() {
+        drop(unsafe { Box::from_raw(h) });
+    }
+}
+
+/// # Safety
+/// `ptr` addresses `len` bytes of UTF-8 JSON (a gazeforge-anim/1 clip) written by the caller; `rig` is null or
+/// comes from `gf_rig_open`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gf_clip_open_rig(ptr: *const u8, len: usize, rig: *const gf_geom::rig::Rig) -> *mut ClipHandle {
+    match clip_open(&copy(ptr, len), unsafe { rig.as_ref() }) {
+        Ok(h) => {
+            clip_error().clear();
+            Box::into_raw(Box::new(h))
+        }
+        Err(msg) => {
+            *clip_error() = msg.into_bytes();
+            std::ptr::null_mut()
+        }
     }
 }
 
@@ -300,7 +349,7 @@ impl ClipHandle {
 /// `ptr` addresses `len` bytes of UTF-8 JSON (a gazeforge-anim/1 clip) written by the caller.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_clip_open(ptr: *const u8, len: usize) -> *mut ClipHandle {
-    match clip_open(&copy(ptr, len)) {
+    match clip_open(&copy(ptr, len), None) {
         Ok(h) => {
             clip_error().clear();
             Box::into_raw(Box::new(h))
@@ -407,12 +456,21 @@ mod tests {
             {"kind":"value","name":"b","keys":[{"t":0,"v":0},{"t":1,"v":2}]},
             {"kind":"value","name":"a","keys":[{"t":0,"v":5}]},
             {"kind":"bone","bone":"arm","keys":[{"t":0,"q_local":[0,0,0,1]}]}]}"#;
-        let mut h = clip_open(text).unwrap();
+        let mut h = clip_open(text, None).unwrap();
         let layout: serde_json::Value = serde_json::from_slice(&h.layout).unwrap();
         assert_eq!(layout["values"], serde_json::json!(["a", "b"]));
         let s = h.sample(0.5).to_vec();
         assert_eq!(s, vec![0.0, 0.0, 0.0, 1.0, 5.0, 1.0]);
-        assert!(clip_open(b"{}").is_err());
+        assert!(clip_open(b"{}", None).is_err());
+        let reach = br#"{"format":"gazeforge-anim/1","name":"r","fps":30,"length":1,"tracks":[
+            {"kind":"reach","chain_end":"hand","keys":[{"t":0,"target":{"point":[0.3,1.35,0.1]}}]}]}"#;
+        assert!(clip_open(reach, None).is_err());
+        let rig = rig_open(br#"{"nodes":[{"name":"upper","translation":[0,1,0],"children":[1]},{"name":"lower","translation":[0.3,0,0],"children":[2]},
+            {"name":"hand","translation":[0.3,0,0]},{"name":"body","mesh":0,"skin":0}],"skins":[{"joints":[0,1,2]}]}"#).unwrap();
+        let mut r = clip_open(reach, Some(&rig)).unwrap();
+        let layout: serde_json::Value = serde_json::from_slice(&r.layout).unwrap();
+        assert_eq!(layout["rotations"], serde_json::json!(["lower", "upper"]));
+        assert_eq!(r.sample(0.5).len(), 8);
         assert!((gf_ease(3, 0.5, 0.0, 0.0, 1.0, 1.0) - (std::f64::consts::PI / 4.0).sin()).abs() < 1e-15);
         assert!(gf_ease(99, 0.5, 0.0, 0.0, 1.0, 1.0).is_nan());
     }

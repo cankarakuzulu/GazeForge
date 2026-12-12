@@ -15,6 +15,7 @@ const ROW_H: f32 = 14.0;
 const LABEL_W: f32 = 150.0;
 const RULER_H: f32 = 16.0;
 const CURVE: egui::Vec2 = egui::vec2(200.0, 130.0);
+const REACH_TARGETS: [&str; 3] = ["point", "bone", "lock"];
 
 impl World {
     pub fn anim_compiled(&mut self) {
@@ -95,6 +96,34 @@ impl World {
         let names = self.body.posed_bones();
         let label = trf("anim.undo_key_all", &[("t", &format!("{:.3}", self.body.t))]);
         self.anim_key_bones(&names, label);
+    }
+
+    pub fn anim_key_reach(&mut self) -> Result<(), String> {
+        let c = self.body.character.clone().ok_or("no character is loaded")?;
+        let b = &self.body;
+        let node = |n: &str| c.by_name.get(n).copied().ok_or_else(|| format!("the character has no single node named {n}"));
+        let e = node(&b.reach_end)?;
+        let g = c.globals(&b.pose());
+        let p = [g[e][3], g[e][7], g[e][11]];
+        let target = match b.reach_target.as_str() {
+            "lock" => json!({"lock": true}),
+            "bone" => {
+                let m = gf_geom::rig::inv4(&g[node(&b.reach_bone)?]).ok_or_else(|| format!("bone {} has a matrix with no inverse", b.reach_bone))?;
+                let offset: [f64; 3] = std::array::from_fn(|r| m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3]);
+                json!({"bone": b.reach_bone, "offset": offset})
+            }
+            _ => json!({"point": p}),
+        };
+        let value = json!({"target": target, "swivel": b.reach_swivel, "weight": b.reach_weight.clamp(0.0, 1.0)});
+        let mut spec = json!({"kind": "reach", "chain_end": b.reach_end});
+        if b.reach_keep {
+            spec["keep_end"] = json!(true);
+        }
+        let label = trf("anim.undo_key_reach", &[("bone", &b.reach_end), ("t", &format!("{:.3}", b.t))]);
+        match clip_edit::key_at(&b.clip, &spec, b.t, value, "linear", None) {
+            Some(next) => self.anim_edit(next, label, true),
+            None => Ok(()),
+        }
     }
 
     pub fn anim_delete(&mut self) {
@@ -198,6 +227,28 @@ impl World {
             }
             "key_bone" => self.anim_key_bone(),
             "key_all" => self.anim_key_all(),
+            "key_reach" => {
+                let b = &mut self.body;
+                if let Some(v) = text("end") {
+                    b.reach_end = v.into();
+                }
+                if let Some(v) = text("target") {
+                    b.reach_target = v.into();
+                }
+                if let Some(v) = text("bone") {
+                    b.reach_bone = v.into();
+                }
+                if let Some(v) = num("swivel") {
+                    b.reach_swivel = v;
+                }
+                if let Some(v) = num("weight") {
+                    b.reach_weight = v;
+                }
+                if let Some(v) = step["keep_end"].as_bool() {
+                    b.reach_keep = v;
+                }
+                self.anim_key_reach()?;
+            }
             "auto" => self.body.auto = step["on"] != false,
             "pick" => {
                 let p = Pick { id: text("id").ok_or("anim pick needs id")?.to_string(), t: num("t").ok_or("anim pick needs t")? };
@@ -233,11 +284,12 @@ impl World {
             }
             "sample" => {
                 let clip = self.body.compiled.as_ref().ok_or("the clip does not compile")?;
-                let s = clip.sample(num("t").unwrap_or(self.body.t));
+                let rig = self.body.character.as_ref().map(|c| &c.rig);
+                let s = clip.sample(num("t").unwrap_or(self.body.t), rig)?;
                 return Ok(json!({"rotations": s.rotations, "translations": s.translations}));
             }
             "state" => {}
-            other => return Err(format!("unknown anim step {other:?} (load, import, time, key_bone, key_all, auto, pick, ease, move, delete, rename, length, new, save, play, sample, state)")),
+            other => return Err(format!("unknown anim step {other:?} (load, import, time, key_bone, key_all, key_reach, auto, pick, ease, move, delete, rename, length, new, save, play, sample, state)")),
         }
         self.body_pose_poll();
         let picks: Vec<Value> = self.body.picks.iter().map(|p| json!({"id": p.id, "t": p.t})).collect();
@@ -415,6 +467,7 @@ impl Studio<'_> {
                 self.world.anim_delete();
             }
         });
+        self.reach_rows(ui, c);
         self.key_sheet(ui);
         let picks = self.world.body.picks.len();
         ui.label(egui::RichText::new(if picks > 0 { trf("anim.keys_picked", &[("n", &picks)]) } else { tr("anim.no_keys_picked").to_string() }).weak());
@@ -454,6 +507,75 @@ impl Studio<'_> {
         }
         if !self.world.body.clip_error.is_empty() {
             ui.colored_label(egui::Color32::LIGHT_RED, &self.world.body.clip_error);
+        }
+    }
+
+    fn reach_rows(&mut self, ui: &mut egui::Ui, c: &crate::body_pose::Character) {
+        let b = &mut self.world.body;
+        if !c.reach_ends.contains(&b.reach_end) {
+            b.reach_end = c.reach_ends.first().cloned().unwrap_or_default();
+        }
+        if !c.joint_names.contains(&b.reach_bone) {
+            b.reach_bone = if c.joint_names.iter().any(|n| n == "head") { "head".into() } else { c.joint_names.first().cloned().unwrap_or_default() };
+        }
+        let pick = b.picks.first().cloned();
+        if pick != b.reach_shown {
+            if let Some(p) = pick.as_ref().filter(|p| p.id.starts_with("reach/"))
+                && let Some(k) = b.first_pick()
+            {
+                if let Some(t) = b.clip["tracks"].as_array().and_then(|ts| ts.iter().find(|t| clip_edit::track_id(t) == p.id)) {
+                    b.reach_end = t["chain_end"].as_str().unwrap_or_default().to_string();
+                    b.reach_keep = t["keep_end"] == json!(true);
+                }
+                let tg = &k["target"];
+                b.reach_target = if tg.get("lock").is_some() { "lock" } else if tg.get("bone").is_some() { "bone" } else { "point" }.into();
+                if let Some(n) = tg["bone"].as_str() {
+                    b.reach_bone = n.into();
+                }
+                b.reach_swivel = k["swivel"].as_f64().unwrap_or(0.0);
+                b.reach_weight = k["weight"].as_f64().unwrap_or(1.0);
+            }
+            b.reach_shown = pick;
+        }
+        ui.horizontal(|ui| {
+            ui.label(tr("anim.reach_end"));
+            egui::ComboBox::from_id_salt("anim_reach_end").width(130.0).selected_text(b.reach_end.clone()).show_ui(ui, |ui| {
+                for n in &c.reach_ends {
+                    ui.selectable_value(&mut b.reach_end, n.clone(), n);
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr("anim.reach_target"));
+            egui::ComboBox::from_id_salt("anim_reach_target").width(210.0).selected_text(tr(&format!("anim.reach_target.{}", b.reach_target))).show_ui(ui, |ui| {
+                for k in REACH_TARGETS {
+                    ui.selectable_value(&mut b.reach_target, k.to_string(), tr(&format!("anim.reach_target.{k}")));
+                }
+            });
+        });
+        ui.add_enabled_ui(b.reach_target == "bone", |ui| {
+            ui.horizontal(|ui| {
+                ui.label(tr("anim.reach_bone"));
+                egui::ComboBox::from_id_salt("anim_reach_bone").width(130.0).selected_text(b.reach_bone.clone()).show_ui(ui, |ui| {
+                    for n in &c.joint_names {
+                        ui.selectable_value(&mut b.reach_bone, n.clone(), n);
+                    }
+                });
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr("anim.reach_swivel"));
+            ui.add(egui::DragValue::new(&mut b.reach_swivel).speed(0.5).max_decimals(1));
+            ui.label(tr("anim.reach_weight"));
+            ui.add(egui::DragValue::new(&mut b.reach_weight).range(0.0..=1.0).speed(0.01).max_decimals(2));
+        });
+        let mut key = false;
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut b.reach_keep, tr("anim.reach_keep_end")).on_hover_text(tr("anim.reach_keep_end_tip"));
+            key = ui.add_enabled(!b.reach_end.is_empty(), egui::Button::new(tr("anim.key_reach"))).on_hover_text(tr("anim.key_reach_tip")).clicked();
+        });
+        if key && let Err(e) = self.world.anim_key_reach() {
+            self.world.body.message = e;
         }
     }
 

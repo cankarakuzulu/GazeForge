@@ -1,7 +1,10 @@
 import { tr } from "../i18n.js";
 import { EASES, DEFAULT_HANDLES, ClipError, loadClipEngine, emptyClip, keyAt, removeKeys, moveKeys, setEase, setLength, trackId, animationNames, importAnimation } from "../anim_core.js";
+import { inv4 } from "../pose_core.js";
 
 const SPEEDS = [0.25, 0.5, 1, 2];
+const REACH_TARGETS = ["point", "bone", "lock"];
+const REACH_FIRST = ["hand_l", "hand_r", "foot_l", "foot_r"];
 const ROW_H = 16;
 const LABEL_W = 150;
 const KEY_R = 4;
@@ -51,6 +54,20 @@ export function mountTimeline(root, pose, api) {
   const delBtn = el("button", {}, tr("anim.delete_keys"));
   const keyRow = el("div", { class: "row" });
   keyRow.append(keyBone, keyAll, labelled(tr("anim.auto_key"), autoBox, { title: tr("anim.auto_key_tip") }), delBtn);
+  const reachEnd = el("select", { "aria-label": tr("anim.reach_end") });
+  const reachTarget = el("select", { "aria-label": tr("anim.reach_target") });
+  for (const k of REACH_TARGETS) reachTarget.appendChild(el("option", { value: k }, tr(`anim.reach_target.${k}`)));
+  const reachBone = el("select", { "aria-label": tr("anim.reach_bone") });
+  const swivelIn = el("input", { type: "number", step: "1", value: "0", style: "width:4.5em", "aria-label": tr("anim.reach_swivel") });
+  const weightIn = el("input", { type: "number", min: "0", max: "1", step: "0.05", value: "1", style: "width:4.5em", "aria-label": tr("anim.reach_weight") });
+  const keepBox = el("input", { type: "checkbox", "aria-label": tr("anim.reach_keep_end") });
+  const keyReach = el("button", { title: tr("anim.key_reach_tip") }, tr("anim.key_reach"));
+  const reachRow = el("div", { class: "row" });
+  const together = { style: "white-space:nowrap" };
+  reachRow.append(labelled(tr("anim.reach_end"), reachEnd, together), labelled(tr("anim.reach_target"), reachTarget, together), labelled(tr("anim.reach_bone"), reachBone, together));
+  const reachRow2 = el("div", { class: "row" });
+  reachRow2.append(labelled(tr("anim.reach_swivel"), swivelIn, together), labelled(tr("anim.reach_weight"), weightIn, together),
+    labelled(tr("anim.reach_keep_end"), keepBox, { ...together, title: tr("anim.reach_keep_end_tip") }), keyReach);
   const sheet = el("canvas", { width: "560", height: "120", style: "width:100%;height:120px;background:#15171b;border:1px solid #333;cursor:pointer", "aria-label": tr("anim.sheet") });
   const easeSel = el("select", { "aria-label": tr("anim.ease") });
   for (const e of EASES) easeSel.appendChild(el("option", { value: e }, tr(`anim.ease.${e}`)));
@@ -68,15 +85,24 @@ export function mountTimeline(root, pose, api) {
   fileRow.append(newBtn, saveBtn, exportBtn, labelled(tr("anim.load"), clipInput, {}));
   const importRow = el("div", { class: "row" });
   importRow.append(labelled(tr("anim.from_character"), animSel, {}), importBtn);
-  box.append(status, meta, transport, keyRow, sheet, easeInfo, easeRow, fileRow, importRow);
+  box.append(status, meta, transport, keyRow, reachRow, reachRow2, sheet, easeInfo, easeRow, fileRow, importRow);
   root.appendChild(box);
+
+  const bindRig = () => {
+    if (A.rig || !A.engine || !A.gltf) return;
+    try {
+      A.rig = A.engine.rig(A.gltf.doc);
+    } catch (err) {
+      api.toast(message(err));
+    }
+  };
 
   const reopen = () => {
     if (A.handle) A.handle.close();
     A.handle = null;
     if (!A.engine) return;
     try {
-      A.handle = A.engine.open(A.clip);
+      A.handle = A.engine.open(A.clip, A.rig);
     } catch (err) {
       api.toast(message(err));
     }
@@ -96,6 +122,20 @@ export function mountTimeline(root, pose, api) {
     const has = !!pose.rig();
     for (const b of [keyBone, keyAll, playBtn, importBtn]) b.disabled = !has || !A.engine;
     keyBone.disabled = keyBone.disabled || !pose.bone();
+    keyReach.disabled = !has || !A.engine || !reachEnd.value;
+    const rp = A.picks[0];
+    const rk = rp && rp.id.startsWith("reach/") ? firstPick() : null;
+    if (rk) {
+      const t2 = tracks().find((x) => trackId(x) === rp.id);
+      const tg = rk.target || {};
+      reachEnd.value = t2.chain_end;
+      keepBox.checked = t2.keep_end === true;
+      reachTarget.value = tg.lock ? "lock" : tg.bone !== undefined ? "bone" : "point";
+      if (tg.bone !== undefined) reachBone.value = tg.bone;
+      swivelIn.value = String(rk.swivel ?? 0);
+      weightIn.value = String(rk.weight ?? 1);
+    }
+    reachBone.disabled = reachTarget.value !== "bone";
     delBtn.disabled = !A.picks.length;
     easeSel.disabled = !A.picks.length;
     const k = firstPick();
@@ -155,7 +195,7 @@ export function mountTimeline(root, pose, api) {
     tracks().forEach((t2, r) => {
       const y = 18 + r * ROW_H + ROW_H / 2;
       g.fillStyle = "#bbb";
-      g.fillText(`${t2.bone || t2.name || `${t2.mesh}/${t2.target}`} · ${tr(`anim.kind.${t2.kind}`)}`, 4, y + 4, LABEL_W - 8);
+      g.fillText(`${t2.bone || t2.name || t2.chain_end || `${t2.mesh}/${t2.target}`} · ${tr(`anim.kind.${t2.kind}`)}`, 4, y + 4, LABEL_W - 8);
       const id = trackId(t2);
       for (const k of t2.keys) {
         const picked = A.picks.some((p) => p.id === id && p.t === k.t);
@@ -308,6 +348,41 @@ export function mountTimeline(root, pose, api) {
     edit(next, label, true);
   };
 
+  const fillReach = () => {
+    const rig = pose.rig();
+    reachEnd.textContent = "";
+    reachBone.textContent = "";
+    if (!rig) return;
+    const joints = [...rig.byName].filter(([, i]) => i >= 0 && rig.jointSet.has(i)).map(([n]) => n).sort();
+    const ends = joints.filter((n) => rig.chainTo(rig.byName.get(n)));
+    const first = REACH_FIRST.filter((n) => ends.includes(n));
+    for (const n of [...first, ...ends.filter((n) => !first.includes(n))]) reachEnd.appendChild(el("option", { value: n }, n));
+    for (const n of joints) reachBone.appendChild(el("option", { value: n }, n));
+    if (joints.includes("head")) reachBone.value = "head";
+  };
+
+  const keyReachNow = () => {
+    const rig = pose.rig(), G = pose.globals();
+    const end = reachEnd.value, e = rig ? rig.byName.get(end) : undefined;
+    if (!G || e === undefined || e < 0) return;
+    const p = [G[e][3], G[e][7], G[e][11]];
+    let target = { point: p };
+    if (reachTarget.value === "lock") target = { lock: true };
+    else if (reachTarget.value === "bone") {
+      const b = rig.byName.get(reachBone.value);
+      if (b === undefined || b < 0) return;
+      const m = inv4(G[b]);
+      target = { bone: reachBone.value, offset: [0, 1, 2].map((r) => m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3]) };
+    }
+    const num = (inp, d) => (Number.isFinite(Number(inp.value)) && inp.value !== "" ? Number(inp.value) : d);
+    const value = { target, swivel: num(swivelIn, 0), weight: Math.min(1, Math.max(0, num(weightIn, 1))) };
+    const spec = { kind: "reach", chain_end: end, ...(keepBox.checked ? { keep_end: true } : {}) };
+    edit(keyAt(A.clip, spec, A.t, value), tr("anim.undo_key_reach", { bone: end, t: A.t.toFixed(3) }), true);
+  };
+
+  keyReach.addEventListener("click", keyReachNow);
+  reachTarget.addEventListener("change", () => sync());
+
   playBtn.addEventListener("click", () => {
     A.playing = !A.playing;
     A.last = 0;
@@ -361,7 +436,7 @@ export function mountTimeline(root, pose, api) {
     if (!f || !A.engine) return;
     try {
       const clip = JSON.parse(await f.text());
-      A.engine.open(clip).close();
+      A.engine.open(clip, A.rig).close();
       edit(clip, tr("anim.undo_load", { name: f.name }));
     } catch (err) {
       api.toast(message(err));
@@ -371,7 +446,7 @@ export function mountTimeline(root, pose, api) {
     if (!A.gltf || !animSel.value) return;
     try {
       const r = importAnimation(A.gltf, animSel.value, A.sha);
-      A.engine.open(r.clip).close();
+      A.engine.open(r.clip, A.rig).close();
       edit(r.clip, tr("anim.undo_import", { name: animSel.value }));
       if (r.ignored.length) api.toast(tr("anim.ignored_channels", { n: r.ignored.length }));
     } catch (err) {
@@ -384,6 +459,11 @@ export function mountTimeline(root, pose, api) {
     A.sha = sha;
     A.bytes = bytes;
     A.file = file || "";
+    if (A.rig) A.rig.close();
+    A.rig = null;
+    bindRig();
+    fillReach();
+    reopen();
     A.playing = false;
     animSel.textContent = "";
     const names = animationNames(gltf);
@@ -409,6 +489,7 @@ export function mountTimeline(root, pose, api) {
   loadClipEngine().then((engine) => {
     A.engine = engine;
     status.textContent = tr("anim.status_ready");
+    bindRig();
     reopen();
     sync();
   }).catch((err) => {

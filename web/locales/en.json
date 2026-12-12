@@ -1984,5 +1984,19 @@
  "sculpt.undo.load": "Sculpt: load layer",
  "anim.export_glb": "Export with the character (.glb)",
  "anim.export_glb_tip": "Write a copy of the character file with this clip as a glTF animation, for a game engine",
- "anim.error.bake": "The clip did not export: {reason}"
+ "anim.error.bake": "The clip did not export: {reason}",
+ "anim.kind.reach": "Reach",
+ "anim.reach_end": "Reach with",
+ "anim.reach_target": "Target",
+ "anim.reach_target.point": "Point in the scene, where it is now",
+ "anim.reach_target.bone": "Point on a bone, where it is now",
+ "anim.reach_target.lock": "Lock: hold it still",
+ "anim.reach_bone": "Target bone",
+ "anim.reach_swivel": "Swivel (°)",
+ "anim.reach_weight": "Weight",
+ "anim.reach_keep_end": "Keep the end's turn",
+ "anim.reach_keep_end_tip": "The hand or foot keeps the turn the clip gives it; without this, it turns with the bone above it.",
+ "anim.key_reach": "Key reach",
+ "anim.key_reach_tip": "Write a reach key at the current time: the two bones above the end turn so that the end is on the target.",
+ "anim.undo_key_reach": "Key reach {bone} at {t} s"
 }
