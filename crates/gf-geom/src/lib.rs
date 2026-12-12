@@ -3,6 +3,7 @@
 
 pub mod cancel;
 pub mod clip;
+pub mod clip_edit;
 pub mod decimate;
 pub mod eye_seat;
 pub mod eyeball;

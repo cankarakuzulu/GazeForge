@@ -1,5 +1,7 @@
+mod anim_panel;
 mod app;
 mod body_panel;
+mod body_pose;
 mod browse;
 mod cube;
 mod face_grid;
@@ -15,6 +17,7 @@ mod input;
 mod keymap;
 mod measure_panel;
 mod pins;
+mod pose_panel;
 mod preview;
 mod probe;
 mod project;

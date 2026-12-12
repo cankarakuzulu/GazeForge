@@ -62,6 +62,11 @@ fn panel_label(before: &Value, after: &Value) -> String {
     {
         return l;
     }
+    if path[0] == "pose"
+        && let Some(l) = after["pose"]["what"].as_str().filter(|l| !l.is_empty())
+    {
+        return l.to_string();
+    }
     if path[0] == "view" && path.get(1).is_some_and(|p| p == "box") {
         let on = |v: &Value| v["view"]["box"]["on"] == true;
         return tr(match (on(before), on(after)) {
@@ -169,7 +174,21 @@ impl World {
                "view": {"head_hidden": self.state.head_hidden, "eyes": self.state.opts.eyes, "regions": self.state.hidden_regions,
                         "hidden": self.hidden_extras, "overlays": self.hidden_overlays,
                         "box": {"on": self.state.opts.clip_box.on, "lo": self.state.opts.clip_box.lo, "hi": self.state.opts.clip_box.hi}},
-               "notes": self.project.notes, "body": self.session.as_ref().map_or(Value::Null, |s| s.character.body.clone())})
+               "notes": self.project.notes, "body": self.session.as_ref().map_or(Value::Null, |s| s.character.body.clone()),
+               "pose": self.body.snapshot()})
+    }
+
+    pub fn journal_rebase_now(&mut self) {
+        let now = self.panel_snapshot();
+        self.journal.committed = Some(now.clone());
+        self.journal.last = Some(now);
+        self.journal.changed_at = None;
+    }
+
+    pub fn journal_refs(&self, key: &str) -> std::collections::BTreeSet<u64> {
+        let j = &self.journal;
+        let pairs = j.panels_done.iter().chain(&j.panels_undone).flat_map(|(a, b)| [a, b]);
+        pairs.chain(j.committed.iter()).chain(j.last.iter()).filter_map(|v| v[key]["rev"].as_u64()).collect()
     }
 
     fn panel_apply(&mut self, v: &Value) {
@@ -222,6 +241,7 @@ impl World {
             cb.hi = three(&b["hi"], cb.hi);
         }
         self.project.notes = v["notes"].as_str().unwrap_or_default().to_string();
+        self.pose_apply_snapshot(&v["pose"]);
         let body = v["body"].clone();
         if self.session.as_ref().is_some_and(|s| s.character.body != body) {
             if let Some(s) = self.session.as_mut() {

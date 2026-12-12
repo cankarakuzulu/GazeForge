@@ -411,6 +411,8 @@ impl Offscreen {
         let res = match op {
             "skin" => w.skin_script(step, sw, sh)?,
             "sculpt" => w.sculpt_script(step, sw, sh)?,
+            "pose" => w.pose_script(step)?,
+            "anim" => w.anim_script(step)?,
             "journal" => {
                 w.tick();
                 w.journal_flush();

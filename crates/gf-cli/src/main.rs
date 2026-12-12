@@ -96,6 +96,9 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
   anim-bake --clip CLIP.json --character CHARACTER.glb --out OUT.glb [--name NAME]
               sample the clip at its fps and append it to the glb as one glTF animation (LINEAR channels); values,
               events and the clip itself go to the animation's extras.gazeforge_anim
+  anim-edit [--clip CLIP.json] --ops OPS.json --out CLIP.json
+              apply key edits (a JSON list of ops: new, key, remove, move, ease, length, name) to a clip, as the
+              designer and the studio do; the result must be a valid clip
   anim-import --character CHARACTER.glb --animation NAME --out CLIP.json [--fps F] [--frames on|off]
               a glTF animation as a clip: the keys a bake stored, or (--frames on, or a foreign animation) one key
               per sampler time; LINEAR and STEP are read, scale channels are listed in the report and not read
@@ -155,6 +158,7 @@ fn run(args: &[String]) -> Result<Value, String> {
         Some("anim-sample") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::sample_command(&o)),
         Some("anim-bake") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::bake_command(&o)),
         Some("anim-import") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::import_command(&o)),
+        Some("anim-edit") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::edit_command(&o)),
         Some("gates") => match args.get(1).map(String::as_str) {
             Some("shell") => options(&args[2..]).and_then(|o| mesh::gates_shell(&o)),
             Some("game") => options(&args[2..]).and_then(|o| mesh::gates_game(&o)),

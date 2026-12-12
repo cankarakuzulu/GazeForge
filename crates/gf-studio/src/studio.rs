@@ -565,6 +565,7 @@ impl Studio<'_> {
         self.face_rig_panel(ui);
         self.skin_panel(ui);
         self.sculpt_panel(ui);
+        self.pose_panel(ui);
         self.timeline_panel(ui);
         self.measure_panel(ui);
         self.pins_panel(ui);

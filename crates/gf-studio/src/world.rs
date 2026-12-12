@@ -100,6 +100,7 @@ pub struct World {
     pub stitch: Stitch,
     pub body_ui: crate::body_panel::BodyUi,
     pub timeline: Timeline,
+    pub body: crate::pose_panel::BodyPose,
     pub eye_pose: Option<([f64; 9], [f64; 3])>,
     pub project: Project,
     pub face_morphs: Option<String>,
@@ -184,6 +185,7 @@ impl Default for World {
             stitch: Stitch::default(),
             body_ui: Default::default(),
             timeline: Timeline::default(),
+            body: Default::default(),
             eye_pose: None,
             project: Project::default(),
             face_morphs: None,
@@ -311,6 +313,7 @@ impl World {
         self.extra_neutral_poll();
         self.sculpt_poll();
         self.timeline_poll();
+        self.body_pose_poll();
         self.project_poll();
         self.project_autosave("timer");
         if self.preview_dirty {

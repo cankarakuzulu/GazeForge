@@ -92,8 +92,10 @@ export function keyAt(clip, spec, t, value, ease = "linear", handles = null) {
   if (at >= 0) {
     const old = tr.keys[at];
     key.t = old.t;
-    if (old.ease) key.ease = old.ease;
-    if (old.handles) key.handles = old.handles.slice(); else delete key.handles;
+    if (old.ease) {
+      key.ease = old.ease;
+      if (old.handles) key.handles = old.handles.slice(); else delete key.handles;
+    }
     if (sameValue(old[field], key[field]) && old.ease === key.ease) return clip;
     tr.keys[at] = key;
   } else {

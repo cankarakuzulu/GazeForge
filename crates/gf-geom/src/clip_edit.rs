@@ -1,0 +1,292 @@
+use serde_json::{Map, Value, json};
+
+use crate::clip::FORMAT;
+
+pub const DEFAULT_HANDLES: [f64; 4] = [0.42, 0.0, 0.58, 1.0];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pick {
+    pub id: String,
+    pub t: f64,
+}
+
+pub fn track_id(t: &Value) -> String {
+    let s = |k: &str| t[k].as_str().unwrap_or_default().to_string();
+    match t["kind"].as_str().unwrap_or_default() {
+        "bone" => format!("bone/{}", s("bone")),
+        "move" => format!("move/{}", s("bone")),
+        "weight" => format!("weight/{}/{}", s("mesh"), s("target")),
+        kind => format!("{kind}/{}", s("name")),
+    }
+}
+
+pub fn empty_clip(name: &str, fps: f64, length: f64) -> Value {
+    json!({"format": FORMAT, "name": name, "fps": fps, "length": length, "tracks": [], "events": []})
+}
+
+fn field(kind: &str) -> &'static str {
+    match kind {
+        "bone" => "q_local",
+        "move" => "t_local",
+        _ => "v",
+    }
+}
+
+fn fps(clip: &Value) -> f64 {
+    clip["fps"].as_f64().unwrap_or(30.0)
+}
+
+fn tracks(clip: &mut Value) -> &mut Vec<Value> {
+    if !clip["tracks"].is_array() {
+        clip["tracks"] = json!([]);
+    }
+    clip["tracks"].as_array_mut().expect("tracks is an array")
+}
+
+fn keys(track: &mut Value) -> &mut Vec<Value> {
+    if !track["keys"].is_array() {
+        track["keys"] = json!([]);
+    }
+    track["keys"].as_array_mut().expect("keys is an array")
+}
+
+fn time(k: &Value) -> f64 {
+    k["t"].as_f64().unwrap_or(f64::NAN)
+}
+
+fn picked(picks: &[Pick], id: &str, k: &Value) -> bool {
+    picks.iter().any(|p| p.id == id && p.t == time(k))
+}
+
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| same_value(p, q)),
+        (Value::Number(_), Value::Number(_)) => a.as_f64() == b.as_f64(),
+        _ => a == b,
+    }
+}
+
+fn sort_keys(list: &mut [Value]) {
+    list.sort_by(|a, b| time(a).total_cmp(&time(b)));
+}
+
+pub fn key_at(clip: &Value, spec: &Value, t: f64, value: Value, ease: &str, handles: Option<[f64; 4]>) -> Option<Value> {
+    let mut out = clip.clone();
+    let id = track_id(spec);
+    let eps = 0.5 / fps(&out);
+    let list = tracks(&mut out);
+    let at = match list.iter().position(|x| track_id(x) == id) {
+        Some(i) => i,
+        None => {
+            let mut fresh = spec.clone();
+            fresh["keys"] = json!([]);
+            list.push(fresh);
+            list.len() - 1
+        }
+    };
+    let track = &mut list[at];
+    let f = field(track["kind"].as_str().unwrap_or_default());
+    let mut key = Map::new();
+    key.insert("t".into(), json!(t));
+    key.insert(f.into(), value);
+    key.insert("ease".into(), json!(ease));
+    if ease == "cubic" {
+        key.insert("handles".into(), json!(handles.unwrap_or(DEFAULT_HANDLES)));
+    }
+    let ks = keys(track);
+    match ks.iter().position(|k| (time(k) - t).abs() < eps) {
+        Some(i) => {
+            let old = &ks[i];
+            key.insert("t".into(), old["t"].clone());
+            if let Some(e) = old.get("ease").filter(|e| !e.is_null()) {
+                key.insert("ease".into(), e.clone());
+                match old.get("handles") {
+                    Some(h) => key.insert("handles".into(), h.clone()),
+                    None => key.remove("handles"),
+                };
+            }
+            if same_value(&old[f], &key[f]) && old.get("ease") == key.get("ease") {
+                return None;
+            }
+            ks[i] = Value::Object(key);
+        }
+        None => {
+            ks.push(Value::Object(key));
+            sort_keys(ks);
+        }
+    }
+    Some(out)
+}
+
+fn drop_empty(clip: &mut Value) {
+    tracks(clip).retain(|tr| tr["keys"].as_array().is_some_and(|k| !k.is_empty()));
+}
+
+pub fn remove_keys(clip: &Value, picks: &[Pick]) -> Value {
+    let mut out = clip.clone();
+    for tr in tracks(&mut out).iter_mut() {
+        let id = track_id(tr);
+        keys(tr).retain(|k| !picked(picks, &id, k));
+    }
+    drop_empty(&mut out);
+    out
+}
+
+pub fn move_keys(clip: &Value, picks: &[Pick], dt: f64) -> Value {
+    let mut out = clip.clone();
+    let (rate, length) = (fps(&out), out["length"].as_f64().unwrap_or(0.0));
+    let snap = |t: f64| (t * rate).round() / rate;
+    for tr in tracks(&mut out).iter_mut() {
+        let id = track_id(tr);
+        let all = std::mem::take(keys(tr));
+        let (mut moving, mut staying): (Vec<Value>, Vec<Value>) = all.into_iter().partition(|k| picked(picks, &id, k));
+        if moving.is_empty() {
+            *keys(tr) = staying;
+            continue;
+        }
+        for k in &mut moving {
+            k["t"] = json!(snap(time(k) + dt).clamp(0.0, length));
+        }
+        for k in &moving {
+            if let Some(clash) = staying.iter().position(|s| (time(s) - time(k)).abs() < 0.5 / rate) {
+                staying.remove(clash);
+            }
+        }
+        let mut merged: Vec<Value> = staying.into_iter().chain(moving).collect();
+        sort_keys(&mut merged);
+        let mut seen = std::collections::HashSet::new();
+        merged.retain(|k| seen.insert(format!("{:.9}", time(k))));
+        *keys(tr) = merged;
+    }
+    out
+}
+
+pub fn set_ease(clip: &Value, picks: &[Pick], ease: &str, handles: Option<[f64; 4]>) -> Value {
+    let mut out = clip.clone();
+    for tr in tracks(&mut out).iter_mut() {
+        let id = track_id(tr);
+        for k in keys(tr).iter_mut() {
+            if !picked(picks, &id, k) {
+                continue;
+            }
+            k["ease"] = json!(ease);
+            if ease == "cubic" {
+                let h = handles.map(|h| json!(h)).or_else(|| k.get("handles").cloned()).unwrap_or_else(|| json!(DEFAULT_HANDLES));
+                k["handles"] = h;
+            } else if let Some(o) = k.as_object_mut() {
+                o.remove("handles");
+            }
+        }
+    }
+    out
+}
+
+pub fn set_length(clip: &Value, length: f64, rate: f64) -> Value {
+    let mut out = clip.clone();
+    out["length"] = json!(length);
+    out["fps"] = json!(rate);
+    for tr in tracks(&mut out).iter_mut() {
+        keys(tr).retain(|k| time(k) <= length + 1e-9);
+    }
+    drop_empty(&mut out);
+    if let Some(events) = out["events"].as_array_mut() {
+        events.retain(|e| time(e) <= length + 1e-9);
+    } else {
+        out["events"] = json!([]);
+    }
+    out
+}
+
+fn read_picks(op: &Value) -> Result<Vec<Pick>, String> {
+    op["picks"]
+        .as_array()
+        .ok_or("the op has no picks list")?
+        .iter()
+        .map(|p| Ok(Pick { id: p["id"].as_str().ok_or("a pick has no id")?.to_string(), t: p["t"].as_f64().ok_or("a pick has no time t")? }))
+        .collect()
+}
+
+fn read_handles(op: &Value) -> Result<Option<[f64; 4]>, String> {
+    match op.get("handles") {
+        None | Some(Value::Null) => Ok(None),
+        Some(h) => {
+            let a = h.as_array().filter(|a| a.len() == 4).ok_or("handles are not 4 numbers")?;
+            Ok(Some(std::array::from_fn(|k| a[k].as_f64().unwrap_or(f64::NAN))))
+        }
+    }
+}
+
+pub fn apply_op(clip: &Value, op: &Value) -> Result<Value, String> {
+    let num = |k: &str| op[k].as_f64().ok_or_else(|| format!("the {} op has no number {k}", op["op"]));
+    Ok(match op["op"].as_str().unwrap_or_default() {
+        "new" => empty_clip(op["name"].as_str().ok_or("the new op has no name")?, num("fps")?, num("length")?),
+        "key" => key_at(clip, &op["track"], num("t")?, op["value"].clone(), op["ease"].as_str().unwrap_or("linear"), read_handles(op)?).unwrap_or_else(|| clip.clone()),
+        "remove" => remove_keys(clip, &read_picks(op)?),
+        "move" => move_keys(clip, &read_picks(op)?, num("dt")?),
+        "ease" => set_ease(clip, &read_picks(op)?, op["ease"].as_str().ok_or("the ease op has no ease")?, read_handles(op)?),
+        "length" => set_length(clip, num("length")?, num("fps")?),
+        "name" => {
+            let mut out = clip.clone();
+            out["name"] = json!(op["name"].as_str().ok_or("the name op has no name")?);
+            out
+        }
+        other => return Err(format!("unknown clip edit op {other:?} (known: new, key, remove, move, ease, length, name)")),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arm() -> Value {
+        json!({"kind": "bone", "bone": "arm"})
+    }
+
+    fn pick(id: &str, t: f64) -> Vec<Pick> {
+        vec![Pick { id: id.into(), t }]
+    }
+
+    #[test]
+    fn edits_follow_the_designer_rules() {
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let mut c = empty_clip("edit", 30.0, 2.0);
+        c = key_at(&c, &arm(), 0.0, json!([0, 0, 0, 1]), "linear", None).unwrap();
+        c = key_at(&c, &arm(), 1.0, json!([0, h, 0, h]), "sin_out", None).unwrap();
+        c = key_at(&c, &json!({"kind": "value", "name": "stow"}), 0.5, json!(0.25), "cubic", None).unwrap();
+        assert_eq!(c["tracks"].as_array().unwrap().len(), 2);
+        assert!(key_at(&c, &arm(), 1.01, json!([0, h, 0, h]), "sin_out", None).is_none());
+        c = key_at(&c, &arm(), 1.01, json!([h, 0, 0, h]), "linear", None).unwrap();
+        assert_eq!(c["tracks"][0]["keys"][1]["t"], json!(1.0));
+        assert_eq!(c["tracks"][0]["keys"][1]["ease"], "sin_out");
+        c = move_keys(&c, &pick("bone/arm", 1.0), 0.29);
+        assert!((c["tracks"][0]["keys"][1]["t"].as_f64().unwrap() - 1.3).abs() < 1e-12);
+        let t1 = c["tracks"][0]["keys"][1]["t"].as_f64().unwrap();
+        c = move_keys(&c, &pick("bone/arm", t1), -5.0);
+        assert_eq!(c["tracks"][0]["keys"].as_array().unwrap().len(), 1);
+        c = set_ease(&c, &pick("value/stow", 0.5), "elastic_out", None);
+        assert!(c["tracks"][1]["keys"][0].get("handles").is_none());
+        c = key_at(&c, &arm(), 1.9, json!([0, 1, 0, 0]), "bounce_in", None).unwrap();
+        c = set_length(&c, 1.5, 60.0);
+        assert!(c["tracks"][0]["keys"].as_array().unwrap().iter().all(|k| k["t"].as_f64().unwrap() <= 1.5));
+        assert!(crate::clip::Clip::from_json(&c).is_ok());
+        let gone = remove_keys(&c, &pick("value/stow", 0.5));
+        assert_eq!(gone["tracks"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cubic_on_a_key_without_ease_keeps_its_handles() {
+        let mut c = empty_clip("e", 30.0, 1.0);
+        c["tracks"] = json!([{"kind": "value", "name": "x", "keys": [{"t": 0.5, "v": 0.0}]}]);
+        let out = key_at(&c, &json!({"kind": "value", "name": "x"}), 0.5, json!(1.0), "cubic", None).unwrap();
+        assert_eq!(out["tracks"][0]["keys"][0]["handles"], json!(DEFAULT_HANDLES));
+        assert!(crate::clip::Clip::from_json(&out).is_ok());
+    }
+
+    #[test]
+    fn move_snaps_to_the_nearest_frame_not_down() {
+        let mut c = empty_clip("m", 10.0, 2.0);
+        c = key_at(&c, &arm(), 0.0, json!([0, 0, 0, 1]), "linear", None).unwrap();
+        let out = move_keys(&c, &pick("bone/arm", 0.0), 0.29);
+        assert!((out["tracks"][0]["keys"][0]["t"].as_f64().unwrap() - 0.3).abs() < 1e-12);
+    }
+}

@@ -49,6 +49,24 @@ pub fn sample_command(opts: &Options) -> Result<Value, String> {
               "out": opts.get("out")}))
 }
 
+pub fn edit_command(opts: &Options) -> Result<Value, String> {
+    super::only(opts, "anim-edit", &[&["clip", "ops", "out"]])?;
+    let ops_path = opts.get("ops").ok_or("anim-edit needs --ops OPS.json")?;
+    let out = opts.get("out").ok_or("anim-edit needs --out CLIP.json")?;
+    let ops: Value = serde_json::from_str(&std::fs::read_to_string(ops_path).map_err(|e| format!("{ops_path}: {e}"))?).map_err(|e| format!("{ops_path}: {e}"))?;
+    let list = ops.as_array().ok_or("the ops file is not a JSON list")?;
+    let mut doc = match opts.get("clip") {
+        Some(p) => serde_json::from_str(&std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?).map_err(|e| format!("{p}: {e}"))?,
+        None => gf_geom::clip_edit::empty_clip("clip", 30.0, 2.0),
+    };
+    for (i, op) in list.iter().enumerate() {
+        doc = gf_geom::clip_edit::apply_op(&doc, op).map_err(|e| format!("op {i}: {e}"))?;
+    }
+    let clip = Clip::from_json(&doc).map_err(|e| format!("the edited clip is not valid: {e}"))?;
+    std::fs::write(out, serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?).map_err(|e| format!("{out}: {e}"))?;
+    Ok(json!({"ok": true, "command": "anim-edit", "ops": list.len(), "tracks": clip.tracks.len(), "length": clip.length, "fps": clip.fps, "out": out}))
+}
+
 struct MeshNode {
     node: usize,
     names: Vec<String>,
