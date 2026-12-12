@@ -107,6 +107,10 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
   anim-import --character CHARACTER.glb --animation NAME --out CLIP.json [--fps F] [--frames on|off]
               a glTF animation as a clip: the keys a bake stored, or (--frames on, or a foreign animation) one key
               per sampler time; LINEAR and STEP are read, scale channels are listed in the report and not read
+  anim-retarget --clip CLIP.json --from CHARACTER.glb --to CHARACTER.glb --out CLIP.json
+              the clip on another character: each bone keeps its change from the rest pose in world space (bones
+              matched by name, or through the humanoid map when the skeletons differ); moves and reach points are
+              scaled by leg length; tracks the other character cannot take are listed under skipped
   dress-gate --character BUILD.glb --source SOURCE.glb (--posed POSED_BONES.json | --frames FRAMES.glb) [--build-info BUILD_INFO.json]
              [--limit-mm 1] [--neck-band-m 0.06] [--neck-joints neck_01,head] [--out REPORT.json]
               (the source's own body moved as an item and measured to the character per surface)
@@ -164,6 +168,7 @@ fn run(args: &[String]) -> Result<Value, String> {
         Some("anim-sample") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::sample_command(&o)),
         Some("anim-bake") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::bake_command(&o)),
         Some("anim-import") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::import_command(&o)),
+        Some("anim-retarget") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::retarget_command(&o)),
         Some("anim-edit") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::edit_command(&o)),
         Some("gates") => match args.get(1).map(String::as_str) {
             Some("shell") => options(&args[2..]).and_then(|o| mesh::gates_shell(&o)),

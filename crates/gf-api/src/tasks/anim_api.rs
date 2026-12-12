@@ -88,6 +88,27 @@ pub fn bake(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     run(input, anim_clip::bake_command)
 }
 
+pub fn retarget_input() -> Value {
+    obj(
+        json!({"clip": text("path of a gazeforge-anim/1 clip file"),
+               "from": text("path of the character .glb the clip was made on (its sha256 must equal the clip's character.glb_sha256 when the clip has one)"),
+               "to": text("path of the character .glb to move the clip to"),
+               "out": text("path to write the retargeted clip")}),
+        &["clip", "from", "to", "out"],
+    )
+}
+
+pub fn retarget_output() -> Value {
+    shape(json!({"out": {"type": "string"}, "presets": {"description": "the humanoid map found on each skeleton, or null"},
+                 "scale": {"type": "number", "description": "leg length of to / leg length of from"},
+                 "renamed": {"description": "source bone -> target bone where the names differ"},
+                 "skipped": {"type": "array", "description": "tracks the target cannot take, by track id"}}))
+}
+
+pub fn retarget(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
+    run(input, anim_clip::retarget_command)
+}
+
 pub fn file_output() -> Value {
     shape(json!({"out": {"type": "string"}, "report": {"description": "what was written and what was skipped"}}))
 }
