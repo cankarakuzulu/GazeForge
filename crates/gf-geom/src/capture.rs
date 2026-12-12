@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::clip::slerp;
 use crate::clip_retarget::detect;
-use crate::rig::{M4, Pose, Rig, arc, globals, mat_q, qconj, qmul, qnorm};
+use crate::rig::{M4, Pose, Rig, arc, globals, inv4, mat_q, qconj, qmul, qnorm};
 
 pub const TAKE_FORMAT: &str = "gazeforge-take/1";
 
@@ -17,6 +17,14 @@ pub struct Take3 {
     pub frames: Vec<(u64, Vec<Option<V3>>)>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sole {
+    pub foot: usize,
+    pub influences: Vec<(usize, f64)>,
+    pub rest: V3,
+}
+
+#[derive(Clone, Debug)]
 pub struct Options {
     pub min_vis: f64,
     pub twist_from_deg: f64,
@@ -24,12 +32,99 @@ pub struct Options {
     pub smooth_frames: f64,
     pub ground: bool,
     pub name: String,
+    pub soles: Vec<Sole>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { min_vis: 0.5, twist_from_deg: 5.0, twist_full_deg: 20.0, smooth_frames: 0.0, ground: false, name: "capture".into() }
+        Options { min_vis: 0.5, twist_from_deg: 5.0, twist_full_deg: 20.0, smooth_frames: 0.0, ground: false, name: "capture".into(), soles: Vec::new() }
     }
+}
+
+const SOLE_BAND_M: f64 = 0.03;
+
+fn accessor_values(doc: &Value, bin: &[u8], index: u64, width: usize) -> Result<Vec<f64>, String> {
+    let a = &doc["accessors"][index as usize];
+    if a["sparse"].is_object() {
+        return Err(format!("accessor {index} is sparse"));
+    }
+    let count = a["count"].as_u64().ok_or(format!("accessor {index} has no count"))? as usize;
+    let view = &doc["bufferViews"][a["bufferView"].as_u64().ok_or(format!("accessor {index} has no buffer view"))? as usize];
+    let (size, read): (usize, fn(&[u8]) -> f64) = match a["componentType"].as_u64() {
+        Some(5126) => (4, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64),
+        Some(5121) => (1, |b| b[0] as f64),
+        Some(5123) => (2, |b| u16::from_le_bytes([b[0], b[1]]) as f64),
+        other => return Err(format!("accessor {index}: component type {other:?} is not read")),
+    };
+    let scale = match (a["normalized"].as_bool().unwrap_or(false), size) {
+        (true, 1) => 1.0 / 255.0,
+        (true, 2) => 1.0 / 65535.0,
+        _ => 1.0,
+    };
+    let start = view["byteOffset"].as_u64().unwrap_or(0) as usize + a["byteOffset"].as_u64().unwrap_or(0) as usize;
+    let stride = view["byteStride"].as_u64().map_or(size * width, |s| s as usize);
+    let mut out = Vec::with_capacity(count * width);
+    for e in 0..count {
+        for c in 0..width {
+            let at = start + e * stride + c * size;
+            out.push(read(bin.get(at..at + size).ok_or(format!("accessor {index} runs past the binary chunk"))?) * scale);
+        }
+    }
+    Ok(out)
+}
+
+fn apply(m: &M4, p: V3) -> V3 {
+    std::array::from_fn(|i| m[i * 4] * p[0] + m[i * 4 + 1] * p[1] + m[i * 4 + 2] * p[2] + m[i * 4 + 3])
+}
+
+pub fn soles_from_glb(bytes: &[u8], rig: &Rig) -> Result<Vec<Sole>, String> {
+    let (doc, bin) = crate::glb::chunks(bytes)?;
+    let Some((_, map)) = detect(rig) else { return Ok(Vec::new()) };
+    let bone = |p: &str| map.get(p).and_then(|b| rig.names.get(b)).copied();
+    let rest = globals(&rig.nodes, &Pose::new());
+    let mut out = Vec::new();
+    for side in ["Left", "Right"] {
+        let (Some(foot), Some(_)) = (bone(&format!("{side}Foot")), bone(&format!("{side}Toes"))) else { continue };
+        let under = |mut j: usize| loop {
+            if j == foot {
+                break true;
+            }
+            match rig.nodes[j].parent {
+                Some(p) => j = p,
+                None => break false,
+            }
+        };
+        let mut found = Vec::new();
+        for node in doc["nodes"].as_array().into_iter().flatten() {
+            let (Some(mesh), Some(skin)) = (node["mesh"].as_u64(), node["skin"].as_u64()) else { continue };
+            let s = &doc["skins"][skin as usize];
+            let joints: Vec<usize> = s["joints"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(|j| j as usize).collect();
+            let Some(ia) = s["inverseBindMatrices"].as_u64() else { continue };
+            let ibm: Vec<M4> = accessor_values(&doc, bin, ia, 16)?.chunks_exact(16).map(crate::rig::col_to_row).collect();
+            if ibm.len() != joints.len() || joints.iter().any(|&j| j >= rest.len()) {
+                return Err(format!("skin {skin}: the inverse bind matrices do not match the joints"));
+            }
+            let skin_m: Vec<M4> = joints.iter().zip(&ibm).map(|(&j, b)| crate::rig::mul4(&rest[j], b)).collect();
+            for prim in doc["meshes"][mesh as usize]["primitives"].as_array().into_iter().flatten() {
+                let at = &prim["attributes"];
+                let (Some(pa), Some(ja), Some(wa)) = (at["POSITION"].as_u64(), at["JOINTS_0"].as_u64(), at["WEIGHTS_0"].as_u64()) else { continue };
+                let (pos, jv, wv) = (accessor_values(&doc, bin, pa, 3)?, accessor_values(&doc, bin, ja, 4)?, accessor_values(&doc, bin, wa, 4)?);
+                for v in 0..pos.len() / 3 {
+                    let slots: Vec<(usize, f64)> = (0..4).map(|k| (jv[v * 4 + k] as usize, wv[v * 4 + k])).filter(|&(slot, w)| w > 0.0 && slot < joints.len()).collect();
+                    let total: f64 = slots.iter().map(|x| x.1).sum();
+                    if total <= 0.0 || slots.iter().filter(|x| under(joints[x.0])).map(|x| x.1).sum::<f64>() < 0.5 * total {
+                        continue;
+                    }
+                    let p = [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];
+                    let world = slots.iter().fold([0.0; 3], |acc, &(slot, w)| add(acc, apply(&skin_m[slot], p).map(|x| x * w / total)));
+                    found.push(Sole { foot, influences: slots.iter().map(|&(slot, w)| (joints[slot], w / total)).collect(), rest: world });
+                }
+            }
+        }
+        let floor = found.iter().map(|s| s.rest[1]).fold(f64::INFINITY, f64::min);
+        out.extend(found.into_iter().filter(|s| s.rest[1] <= floor + SOLE_BAND_M));
+    }
+    Ok(out)
 }
 
 pub fn smooth(take: &Take3, sigma_frames: f64) -> Take3 {
@@ -80,6 +175,10 @@ pub struct Solved {
 
 fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn add(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
 fn mid(a: V3, b: V3) -> V3 {
@@ -176,10 +275,14 @@ pub fn parse_take(v: &Value, min_vis: f64) -> Result<Take3, String> {
 enum Rule {
     Upper { child: usize, base: &'static str, mid: &'static str, end: &'static str, hinge: V3 },
     Lower { child: usize, from: &'static str, to: &'static str, hinge: V3 },
-    Swing { child: usize, from: &'static str, to: &'static str },
     Last { rest: V3, from: &'static str, to: &'static str, hinge: V3 },
     Frame { rest: (V3, V3), along: (&'static str, &'static str), across: (&'static str, &'static str) },
+    Foot { side: usize, toes: usize, fwd: V3 },
+    Toes { side: usize, fwd: V3 },
 }
+
+pub const FOOT_POINTS: [[&str; 4]; 2] = [["heel_l", "ankle_l", "toe_l", "small_toe_l"], ["heel_r", "ankle_r", "toe_r", "small_toe_r"]];
+const BALL_AT: f64 = 0.73;
 
 pub const FINGERS: [&str; 5] = ["thumb", "index", "middle", "ring", "little"];
 
@@ -206,6 +309,8 @@ struct Bound {
     preset: &'static str,
     body: Body,
     rest_eyes: Option<(V3, V3)>,
+    soles: BTreeMap<usize, Vec<Vec<(usize, f64, V3)>>>,
+    floor: f64,
 }
 
 fn upper_delta(carried: Q, (u_rest, l_rest, hinge): (V3, V3, V3), u: V3, l: V3, opts: &Options) -> Option<Q> {
@@ -237,7 +342,7 @@ fn lower_delta(carried: Q, l_rest: V3, hinge: V3, l: V3) -> Option<Q> {
     swing(qnorm(qmul(hinge_q, carried)), l_rest, l)
 }
 
-fn bind(rig: &Rig) -> Result<Bound, String> {
+fn bind(rig: &Rig, given: &[Sole]) -> Result<Bound, String> {
     let (preset, map) = detect(rig).ok_or("capture solve: the rig has no humanoid map (no preset maps its bones)")?;
     let profile: BTreeMap<&'static str, usize> = map.iter().filter_map(|(p, b)| rig.names.get(b).map(|&i| (*p, i))).collect();
     let g = globals(&rig.nodes, &Pose::new());
@@ -259,6 +364,15 @@ fn bind(rig: &Rig) -> Result<Bound, String> {
     }
     let body = rest_body(&rest_pos, &profile)?;
     let mut rules = BTreeMap::new();
+    let mut soles: BTreeMap<usize, Vec<Vec<(usize, f64, V3)>>> = BTreeMap::new();
+    let mut floor = f64::INFINITY;
+    for sole in given {
+        let Some(local) = sole.influences.iter().map(|&(j, w)| Some((j, w, apply(&inv4(g.get(j)?)?, sole.rest)))).collect::<Option<Vec<_>>>() else {
+            return Err("capture solve: a sole point names a bone the rig does not have, or one without an inverse".into());
+        };
+        floor = floor.min(sole.rest[1]);
+        soles.entry(sole.foot).or_default().push(local);
+    }
     for side in ["Left", "Right"] {
         let pick = |a: &'static str, b: &'static str| if side == "Left" { a } else { b };
         for (upper, lower, end, pts, back) in [
@@ -293,7 +407,11 @@ fn bind(rig: &Rig) -> Result<Bound, String> {
             }
         }
         if let Some(&toes) = profile.get(format!("{side}Toes").as_str()) {
-            rules.insert(need(&format!("{side}Foot"))?, Rule::Swing { child: toes, from: pick("ankle_l", "ankle_r"), to: pick("toe_l", "toe_r") });
+            let foot = need(&format!("{side}Foot"))?;
+            let ahead = sub(rest_pos[toes], rest_pos[foot]);
+            let fwd = norm(sub(ahead, body.up.map(|x| x * dot(ahead, body.up)))).ok_or(format!("capture solve: the rig's {side}Toes sits straight below its foot"))?;
+            rules.insert(foot, Rule::Foot { side: k, toes, fwd });
+            rules.insert(toes, Rule::Toes { side: k, fwd });
         }
     }
     let spine: Vec<usize> = ["Spine", "Chest", "UpperChest"].iter().filter_map(|p| profile.get(p).copied()).collect();
@@ -302,7 +420,7 @@ fn bind(rig: &Rig) -> Result<Bound, String> {
         (Some(l), Some(r), Some(n)) => Some((sub(l, r), sub(n, mid(l, r)))),
         _ => None,
     };
-    Ok(Bound { order, rest_world, rest_pos, profile, rules, spine, preset, body, rest_eyes })
+    Ok(Bound { order, rest_world, rest_pos, profile, rules, spine, preset, body, rest_eyes, soles, floor })
 }
 
 pub(crate) struct Body {
@@ -340,15 +458,41 @@ fn head_delta(pt: &dyn Fn(&str) -> Option<V3>, rest: &Body, rest_eyes: Option<(V
     match2(left_rest, fwd_rest, sub(l, r), sub(nose, mid(l, r)))
 }
 
+fn foot_points(pt: &dyn Fn(&str) -> Option<V3>, side: usize) -> Option<(V3, V3, V3)> {
+    let [heel, ankle, toe, small] = FOOT_POINTS[side];
+    let (h, a, t) = (pt(heel)?, pt(ankle)?, pt(toe)?);
+    let tip = pt(small).map_or(t, |s| mid(t, s));
+    Some((h, sub(a, h), sub(tip, h)))
+}
+
+fn foot_calibration(take: &Take3, index: &BTreeMap<&str, usize>, side: usize) -> Option<(f64, f64)> {
+    let (mut angles, mut lengths) = (Vec::new(), Vec::new());
+    for (_, pts) in &take.frames {
+        let pt = |n: &str| index.get(n).and_then(|&i| pts[i]);
+        if let Some((_, u, t)) = foot_points(&pt, side) {
+            let (un, tn) = (norm(u)?, norm(t)?);
+            angles.push(dot(un, tn).clamp(-1.0, 1.0).acos());
+            lengths.push(dot(t, t).sqrt());
+        }
+    }
+    Some((median(angles)?, median(lengths)?))
+}
+
+fn foot_rest(fwd: V3, up: V3, alpha: f64) -> (V3, V3) {
+    let along = add(fwd.map(|x| x * alpha.cos()), up.map(|x| x * alpha.sin()));
+    (along, cross(along, fwd))
+}
+
 pub fn solve(rig: &Rig, take: &Take3, opts: &Options) -> Result<Solved, String> {
     let smoothed = smooth(take, opts.smooth_frames);
     let take = &smoothed;
-    let b = bind(rig)?;
+    let b = bind(rig, &opts.soles)?;
     let rest = &b.body;
     let index: BTreeMap<&str, usize> = take.names.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
     let mut keys: BTreeMap<usize, Vec<(f64, Q)>> = BTreeMap::new();
     let mut skipped = Vec::new();
     let mut solved_frames = 0usize;
+    let feet = [foot_calibration(take, &index, 0), foot_calibration(take, &index, 1)];
     for (f, pts) in &take.frames {
         let pt = |n: &str| index.get(n).and_then(|&i| pts[i]);
         let (Some(hl), Some(hr), Some(sl), Some(sr)) = (pt("hip_l"), pt("hip_r"), pt("shoulder_l"), pt("shoulder_r")) else {
@@ -388,10 +532,6 @@ pub fn solve(rig: &Rig, take: &Take3, opts: &Options) -> Result<Solved, String> 
                 Some(*d)
             } else {
                 match b.rules.get(&i) {
-                    Some(Rule::Swing { child, from, to }) => match (pt(from), pt(to)) {
-                        (Some(a), Some(c)) => swing(carried, sub(b.rest_pos[*child], b.rest_pos[i]), sub(c, a)),
-                        _ => None,
-                    },
                     Some(Rule::Upper { child, base, mid: m, end, hinge }) => match (pt(base), pt(m), pt(end)) {
                         (Some(a), Some(c), Some(e)) => {
                             let grand = b.rules.get(child).and_then(|r| if let Rule::Lower { child: g, .. } = r { Some(*g) } else { None });
@@ -408,6 +548,26 @@ pub fn solve(rig: &Rig, take: &Take3, opts: &Options) -> Result<Solved, String> 
                     },
                     Some(Rule::Frame { rest: (ra, rc), along, across }) => match (pt(along.0), pt(along.1), pt(across.0), pt(across.1)) {
                         (Some(a), Some(c), Some(x), Some(y)) => match2(*ra, *rc, sub(c, a), sub(x, y)),
+                        _ => None,
+                    },
+                    Some(Rule::Foot { side, toes, fwd }) => match (feet[*side], foot_points(&pt, *side)) {
+                        (Some((alpha, _)), Some((_, u, t))) => {
+                            let (along, lateral) = foot_rest(*fwd, rest.up, alpha);
+                            match2(along, lateral, u, cross(u, t))
+                        }
+                        _ => match (pt(FOOT_POINTS[*side][1]), pt(FOOT_POINTS[*side][2])) {
+                            (Some(a), Some(c)) => swing(carried, sub(b.rest_pos[*toes], b.rest_pos[i]), sub(c, a)),
+                            _ => None,
+                        },
+                    },
+                    Some(Rule::Toes { side, fwd }) => match (feet[*side], foot_points(&pt, *side)) {
+                        (Some((alpha, length)), Some((_, u, t))) => (|| {
+                            let un = norm(u)?;
+                            let toward = norm(cross(norm(cross(u, t))?, un))?;
+                            let sole = add(un.map(|x| x * alpha.cos()), toward.map(|x| x * alpha.sin()));
+                            let ball = sole.map(|x| x * BALL_AT * length);
+                            lower_delta(carried, *fwd, foot_rest(*fwd, rest.up, alpha).1, sub(t, ball))
+                        })(),
                         _ => None,
                     },
                     Some(Rule::Lower { child, from, to, hinge }) => match (pt(from), pt(to)) {
@@ -545,7 +705,10 @@ fn ground(rig: &Rig, b: &Bound, take: &Take3, index: &BTreeMap<&str, usize>, cli
     }
     let n = frames.len();
     let low = |k: usize, foot: usize, toes: Option<usize>| -> f64 {
-        [Some(foot), toes].into_iter().flatten().map(|i| position(&fk[k][i])[1] - b.rest_pos[i][1]).fold(f64::INFINITY, f64::min)
+        match b.soles.get(&foot) {
+            Some(points) => points.iter().map(|inf| inf.iter().map(|&(j, w, p)| w * apply(&fk[k][j], p)[1]).sum::<f64>() - b.floor).fold(f64::INFINITY, f64::min),
+            None => [Some(foot), toes].into_iter().flatten().map(|i| position(&fk[k][i])[1] - b.rest_pos[i][1]).fold(f64::INFINITY, f64::min),
+        }
     };
     struct Plan {
         foot: usize,
@@ -880,6 +1043,105 @@ mod tests {
             let h = r.names["hand_l"];
             assert!(angle(want.1[h], got[h]) < 1e-6, "frame {k} hand_l: {} degrees", angle(want.1[h], got[h]));
         }
+    }
+
+    #[test]
+    fn a_rolled_foot_comes_back_from_heel_and_toe_tips_and_a_foot_without_a_heel_keeps_the_old_rule() {
+        let r = rig();
+        let b = bind(&r, &[]).unwrap();
+        let (foot, ball) = (r.names["foot_l"], r.names["ball_l"]);
+        let side = b.body.left.map(|x| x * 0.02);
+        let fwd = match b.rules[&foot] {
+            Rule::Foot { fwd, .. } => fwd,
+            _ => panic!("foot_l has no foot rule"),
+        };
+        let lateral = cross(fwd, b.body.up);
+        let floor = b.rest_pos[ball][1].min(b.rest_pos[r.names["ball_r"]][1]) - 0.01;
+        let at_floor = |p: V3| [p[0], floor, p[2]];
+        let sole_points = |f: usize, t: usize| {
+            let d = dot(sub(b.rest_pos[t], b.rest_pos[f]), fwd);
+            [(f, at_floor(sub(b.rest_pos[f], fwd.map(|x| x * 0.3 * d)))), (t, at_floor(add(b.rest_pos[t], fwd.map(|x| x * 0.4 * d))))]
+        };
+        let d = dot(sub(b.rest_pos[ball], b.rest_pos[foot]), fwd);
+        let on_ball_line = |p: V3| [p[0], b.rest_pos[ball][1], p[2]];
+        let heel = on_ball_line(sub(b.rest_pos[foot], fwd.map(|x| x * 0.3 * d)));
+        let tip = add(b.rest_pos[ball], fwd.map(|x| x * 1.3 * d * (1.0 / BALL_AT - 1.0)));
+        let soles: Vec<Sole> = [("foot_l", "ball_l"), ("foot_r", "ball_r")].iter()
+            .flat_map(|&(f, t)| sole_points(r.names[f], r.names[t]).map(|(bone, p)| Sole { foot: r.names[f], influences: vec![(bone, 1.0)], rest: p }))
+            .collect();
+        let rest_w = b.rest_world.clone();
+        let rolls = [(0.0, 0.0), (0.0, 0.0), (-35.0, 40.0), (0.0, 0.0), (-20.0, 25.0), (0.0, 0.0), (15.0, -10.0), (0.0, 0.0)];
+        let mut frames: Vec<Vec<V3>> = Vec::new();
+        let mut wants = Vec::new();
+        let mut extra: Vec<[V3; 3]> = Vec::new();
+        for (k, &(pitch, bend)) in rolls.iter().enumerate() {
+            let (rf, rb) = (axis(lateral, pitch), axis(lateral, bend));
+            let local = |i: usize, w: Q| qnorm(qmul(qconj(rest_w[i]), qmul(w, rest_w[i])));
+            let knee = axis(lateral, -60.0);
+            let swing = 3.0 * k as f64;
+            let pose: BTreeMap<&str, Q> = [("thigh_l", local(r.names["thigh_l"], axis(lateral, swing))), ("thigh_r", local(r.names["thigh_r"], axis(lateral, -swing))),
+                                           ("calf_l", local(r.names["calf_l"], knee)), ("calf_r", local(r.names["calf_r"], knee)), ("foot_l", local(foot, rf)), ("ball_l", local(ball, rb))]
+                .into_iter().collect();
+            let (pos, world) = posed(&r, &pose);
+            let at = |bone: usize, p: V3| add(pos[bone], rot(qnorm(qmul(world[bone], qconj(rest_w[bone]))), sub(p, b.rest_pos[bone])));
+            extra.push([at(foot, heel), at(ball, add(tip, side)), at(ball, sub(tip, side))]);
+            frames.push(pos);
+            wants.push(world);
+        }
+        let mut take = take_from(&r, &frames, false);
+        let plain = solve(&r, &take, &Options::default()).unwrap();
+        assert!(plain.keys.contains_key("foot_l") && !plain.keys.contains_key("ball_l"), "{:?}", plain.keys);
+        for (k, want) in wants.iter().enumerate() {
+            let got = world_after(&r, &plain.clip, k as f64 / 30.0);
+            assert!(angle(want[foot], got[foot]) < 1e-6, "no heel, frame {k} foot_l: {} degrees", angle(want[foot], got[foot]));
+        }
+        let toe = take.names.iter().position(|n| n == "toe_l").unwrap();
+        for (k, fr) in take.frames.iter_mut().enumerate() {
+            fr.1[toe] = Some(extra[k][1]);
+            fr.1.push(Some(extra[k][0]));
+            fr.1.push(Some(extra[k][2]));
+        }
+        take.names.push("heel_l".into());
+        take.names.push("small_toe_l".into());
+        let solved = solve(&r, &take, &Options::default()).unwrap();
+        assert!(solved.keys.contains_key("ball_l") && !solved.keys.contains_key("ball_r") && solved.keys.contains_key("foot_r"), "{:?}", solved.keys);
+        for (k, want) in wants.iter().enumerate() {
+            let got = world_after(&r, &solved.clip, k as f64 / 30.0);
+            for (name, i) in [("calf_l", r.names["calf_l"]), ("calf_r", r.names["calf_r"]), ("foot_l", foot), ("ball_l", ball)] {
+                assert!(angle(want[i], got[i]) < 1e-6, "frame {k} {name}: {} degrees", angle(want[i], got[i]));
+            }
+        }
+        let grounded = solve(&r, &take, &Options { ground: true, soles: soles.clone(), ..Options::default() }).unwrap();
+        let contacts = &grounded.ground.as_ref().unwrap()["contacts"];
+        assert_eq!((contacts["foot_l"].clone(), contacts["foot_r"].clone()), (json!([]), json!([])), "the swinging legs must leave no contact: {contacts}");
+        let mut fk_only = grounded.clip.clone();
+        if let Some(t) = fk_only["tracks"].as_array_mut() {
+            t.retain(|t| t["kind"] != "reach");
+        }
+        let c = Clip::from_json(&fk_only).unwrap();
+        let mut lifted = 0usize;
+        for k in 0..rolls.len() {
+            let s = c.sample(k as f64 / 30.0, None).unwrap();
+            let mut p = Pose::new();
+            for (bone, q) in &s.rotations {
+                p.insert(r.names[bone], crate::rig::Override { q: Some(*q), t: s.translations.get(bone).copied() });
+            }
+            for (bone, t) in &s.translations {
+                p.entry(r.names[bone]).or_insert(crate::rig::Override { q: None, t: Some(*t) });
+            }
+            let g = globals(&r.nodes, &p);
+            let rest_g = globals(&r.nodes, &Pose::new());
+            let low = soles.iter().map(|s| {
+                let (j, _) = s.influences[0];
+                apply(&g[j], apply(&inv4(&rest_g[j]).unwrap(), s.rest))[1] - floor
+            }).fold(f64::INFINITY, f64::min);
+            assert!(low.abs() < 1e-9, "frame {k}: the lowest sole point is {low} m from the floor");
+            let joints_low = [foot, ball, r.names["foot_r"], r.names["ball_r"]].iter().map(|&i| position(&g[i])[1] - b.rest_pos[i][1]).fold(f64::INFINITY, f64::min);
+            if joints_low > 1e-3 {
+                lifted += 1;
+            }
+        }
+        assert!(lifted > 0, "no frame lifts the body over the joints' rest heights, so the check does not reach the sole points");
     }
 
     #[test]

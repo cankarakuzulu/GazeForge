@@ -118,7 +118,9 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
               hips and shoulders are skipped;
               --smooth: a centred line fit over frames (Gaussian sigma in frames, 0 = off);
               --ground (on by default): foot contacts hold the foot on the floor (reach tracks), the hips move up and
-              down to put the highest contact foot on the floor within every contact foot's reach, in place;
+              down to put the highest contact foot on the floor within every contact foot's reach, in place; a foot's
+              height is its lowest skinned vertex (feet and shoes), measured from the rest pose's lowest one;
+              with heel_<side> and small_toe_<side> points the foot follows the heel-to-toe line and the toes bend
               --reduce (on by default): keys are removed while each bone stays within --reduce-deg and the hips
               within --reduce-mm of the one-key-per-frame result
   anim-reduce --clip CLIP.json --out CLIP.json [--deg 0.5] [--mm 2]

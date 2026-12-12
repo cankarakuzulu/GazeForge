@@ -45,8 +45,8 @@ pub fn solve_command(opts: &Options) -> Result<Value, String> {
     req.reduce = on_off(opts, "reduce", true)?.then_some(tol);
     let take_bytes = std::fs::read(take_path).map_err(|e| format!("{take_path}: {e}"))?;
     let take = capture_run::read_take(take_path, &take_bytes, &req)?;
-    let (rig, bytes) = read_rig(character)?;
-    let mut r = capture_run::run(&rig, &take, &req, Some(&gf_core::hash::sha256_hex(&bytes))).map_err(|e| e.replace("capture solve: the take", &format!("anim-capture-solve: {take_path}")))?;
+    let bytes = std::fs::read(character).map_err(|e| format!("{character}: {e}"))?;
+    let mut r = capture_run::run(&bytes, &take, &req, Some(&gf_core::hash::sha256_hex(&bytes))).map_err(|e| e.replace("capture solve: the take", &format!("anim-capture-solve: {take_path}")))?;
     std::fs::write(out, serde_json::to_string_pretty(&r["clip"]).map_err(|e| e.to_string())?).map_err(|e| format!("{out}: {e}"))?;
     let o = r.as_object_mut().ok_or("capture solve: the report is not an object")?;
     o.remove("clip");

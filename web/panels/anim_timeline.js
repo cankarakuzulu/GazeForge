@@ -632,7 +632,7 @@ export function mountTimeline(root, pose, api) {
     if (!f) { api.toast(tr("anim.capture_need")); return; }
     try {
       const name = f.name.replace(/\.(json|bvh)$/i, "") || "capture";
-      const r = A.engine.captureSolve(f.name, new Uint8Array(await f.arrayBuffer()), A.gltf.doc, { up_z: captureUpZ.checked, name });
+      const r = A.engine.captureSolve(f.name, new Uint8Array(await f.arrayBuffer()), A.bytes, { up_z: captureUpZ.checked, name });
       A.engine.open(r.clip, A.rig).close();
       edit(r.clip, tr("anim.undo_capture", { name: f.name }));
       const { clip, ...report } = r;

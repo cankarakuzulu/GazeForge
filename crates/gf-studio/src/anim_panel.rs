@@ -319,8 +319,7 @@ impl World {
         let req = gf_geom::capture_run::request_from_json(&json!({"up_z": up_z, "name": stem}))?;
         let failed = |e: String| trf("anim.error.capture", &[("reason", &e)]);
         let take = gf_geom::capture_run::read_take(take_path, &bytes, &req).map_err(failed)?;
-        let rig = gf_geom::rig::Rig::from_doc(&gf_geom::glb::chunks(&c.bytes)?.0);
-        let mut r = gf_geom::capture_run::run(&rig, &take, &req, None).map_err(failed)?;
+        let mut r = gf_geom::capture_run::run(&c.bytes, &take, &req, None).map_err(failed)?;
         self.anim_edit(r["clip"].take(), trf("anim.undo_capture", &[("name", &file)]), false)?;
         if let Some(o) = r.as_object_mut() {
             o.remove("clip");

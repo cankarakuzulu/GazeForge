@@ -1017,7 +1017,8 @@ gazeforge anim-compare --a CLIP.json --b CLIP.json [--character CHARACTER.glb] [
 
 `anim-capture-solve` turns a capture take into a clip (body capture from video, in work). A take
 (`gazeforge-take/1`) holds, per frame, named body points (`nose`, `eye_l`, `ear_l`, `shoulder_l`, `elbow_l`,
-`wrist_l`, `hip_l`, `knee_l`, `ankle_l`, `toe_l` and their `_r` sides, each on the person's own side; optionally 20
+`wrist_l`, `hip_l`, `knee_l`, `ankle_l`, `toe_l` (the big-toe tip) and their `_r` sides, each on the person's own
+side; optionally `heel_l` and `small_toe_l` (the small-toe tip) with their `_r` sides, and optionally 20
 points per hand, `thumb1_l` to `thumb4_l`, `index1_l`, `middle1_l`, `ring1_l`, `little1_l` and so on, 1 the base joint
 and 4 the tip) as `p3: [x, y, z, visibility]`, in `world` space (y up, the person faces +Z) or `camera_cv` space (x right, y down, z away from the
 camera) with an optional camera basis. The hips and the chest follow the hip and shoulder lines and the spine bones
@@ -1025,7 +1026,10 @@ share the turn between them; the head follows the ears (or the eyes) and the nos
 joint points with its twist set by the elbow or knee bend plane, and the forearm or shin turns about that hinge. With
 hand points, the hand follows the wrist-to-middle-knuckle line and the index-to-little knuckle line, and each finger
 is solved like a limb: its base bone takes its twist from the bend plane of its first three points, and the bones
-below turn about a hinge that lies in the palm plane. The solve makes one rotation key per frame; `--reduce` (on by
+below turn about a hinge that lies in the palm plane. Without a heel point the foot and the toes turn as one part
+toward the toe point. With heel points the foot follows the heel-to-ankle line, turned by the take's own flat-foot
+angle (the median angle between that line and the heel-to-toe-tips line), and the toe bone bends from the ball toward
+the big-toe tip, so the heel lifts and the toes bend in a step. The solve makes one rotation key per frame; `--reduce` (on by
 default, below) then removes keys. Before the solve the points are smoothed over frames with a centred line fit
 (`--smooth`, Gaussian weights, sigma 2 frames by default; a straight path stays exact). With `--ground on` (the
 default) a foot is in contact where its lowest point (ankle or toe) is near the lowest foot point of the frame and
@@ -1033,7 +1037,9 @@ it moves slowly against the hips (both measured relative to the body, so a track
 not break a contact). A contact becomes a reach track on the foot (`keep_end`) that holds it on the floor at the
 contact's median place, blended in and out over 3 frames. The hips get a move track: the highest contact foot of the
 solved legs is put on the floor (the lowest foot when no foot is in contact), and the hips never go higher than a
-contact foot can reach. The clip stays in place: the hips go up and down but do not travel. The report lists the
+contact foot can reach. A foot's height is its lowest skinned vertex: the vertices of the feet and shoes that follow
+the foot and toe bones and lie within 3 cm of the sole in the rest pose, measured against the rest pose's lowest one,
+so a shoe's heel or toe cap does not go through the floor when the foot pitches. The clip stays in place: the hips go up and down but do not travel. The report lists the
 contact frames. `anim-compare` also reports `step`,
 how much the error changes from one frame to the next (jitter). Limits: no hips travel; a finger's
 turn about its own axis is set by the hinge rule, not seen in the points; a jump is not seen (the lowest foot is on the floor in every frame); the forearm and shin twist stays at rest; a frame without both hips and both shoulders is skipped.

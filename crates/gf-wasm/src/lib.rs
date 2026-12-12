@@ -467,12 +467,11 @@ pub unsafe extern "C" fn gf_clip_retarget(clip: *const u8, clip_len: usize, from
     }
 }
 
-pub fn capture_solve(name: &[u8], take: &[u8], doc: &[u8], request: &[u8]) -> Result<Vec<u8>, String> {
+pub fn capture_solve(name: &[u8], take: &[u8], glb: &[u8], request: &[u8]) -> Result<Vec<u8>, String> {
     let name = String::from_utf8(name.to_vec()).map_err(|e| e.to_string())?;
-    let doc: serde_json::Value = serde_json::from_slice(doc).map_err(|e| e.to_string())?;
     let req = gf_geom::capture_run::request_from_json(&serde_json::from_slice(request).map_err(|e| e.to_string())?)?;
     let take = gf_geom::capture_run::read_take(&name, take, &req)?;
-    let r = gf_geom::capture_run::run(&gf_geom::rig::Rig::from_doc(&doc), &take, &req, None)?;
+    let r = gf_geom::capture_run::run(glb, &take, &req, None)?;
     serde_json::to_vec(&r).map_err(|e| e.to_string())
 }
 
@@ -480,8 +479,8 @@ pub fn capture_solve(name: &[u8], take: &[u8], doc: &[u8], request: &[u8]) -> Re
 /// Each pointer addresses the byte count of its length argument, as written by the caller. The JSON result stays in
 /// `gf_clip_bake_ptr` until the next bake, retarget or capture solve.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn gf_capture_solve(name: *const u8, name_len: usize, take: *const u8, take_len: usize, doc: *const u8, doc_len: usize, req: *const u8, req_len: usize) -> usize {
-    match capture_solve(&copy(name, name_len), &copy(take, take_len), &copy(doc, doc_len), &copy(req, req_len)) {
+pub unsafe extern "C" fn gf_capture_solve(name: *const u8, name_len: usize, take: *const u8, take_len: usize, glb: *const u8, glb_len: usize, req: *const u8, req_len: usize) -> usize {
+    match capture_solve(&copy(name, name_len), &copy(take, take_len), &copy(glb, glb_len), &copy(req, req_len)) {
         Ok(bytes) => {
             clip_error().clear();
             let n = bytes.len();

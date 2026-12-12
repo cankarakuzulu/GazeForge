@@ -118,7 +118,7 @@ pub fn capture_solve_input() -> Value {
                "name": text("clip name (default capture)"),
                "min_vis": text("points under this visibility are not used (0 to 1, default 0.5)"),
                "smooth": text("smooth the points over frames before the solve: a centred local line fit, Gaussian weights of this many frames (sigma; default 2, 0 = off)"),
-               "ground": text("on (default) or off: find foot contacts, hold each contact foot on the floor with a reach track, and move the hips up and down so the highest contact foot is on the floor and every contact foot is within reach (in place: no travel)"),
+               "ground": text("on (default) or off: find foot contacts, hold each contact foot on the floor with a reach track, and move the hips up and down so the highest contact foot is on the floor and every contact foot is within reach (in place: no travel); the floor is the lowest point of the character's feet and shoes in the rest pose, and a foot's height is its lowest skinned vertex (the foot and toe bones' vertices near the sole), or its joints when the character has no skinned mesh"),
                "reduce": text("on (default) or off: remove keys while every bone stays within reduce_deg and the hips within reduce_mm of the one-key-per-frame result at every frame"),
                "reduce_deg": text("rotation tolerance of the key reduction, degrees (default 0.5)"),
                "reduce_mm": text("translation tolerance of the key reduction, millimetres (default 2)")}),
@@ -130,6 +130,7 @@ pub fn capture_solve_output() -> Value {
     shape(json!({"out": {"type": "string"}, "preset": {"type": "string", "description": "the humanoid map found on the rig"},
                  "solved_frames": {"type": "integer"}, "skipped_frames": {"type": "array", "description": "frames without both hips and both shoulders"},
                  "keys": {"description": "keys written per bone (move/<hips> and reach/<foot> for grounding)"},
+                 "sole_points": {"type": "integer", "description": "skinned vertices of the feet and shoes that the grounding measures (0 with ground off, or when the character has no skinned mesh)"},
                  "ground": {"description": "with ground on: contacts (frame runs per foot), take (leg length found in the take, metres), hips_dy_m (lowest and highest hips move); null with ground off"},
                  "reduced": {"description": "with reduce on: deg, mm, keys_before, keys_after, tracks (keys before and after per track), not_linear (tracks left as they are); null with reduce off"}}))
 }

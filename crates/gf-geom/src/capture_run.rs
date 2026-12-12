@@ -33,11 +33,15 @@ pub fn reduced_report(r: &Reduced, t: &Tolerance) -> Value {
     json!({"deg": t.deg, "mm": t.mm, "keys_before": r.before, "keys_after": r.after, "tracks": r.tracks, "not_linear": r.skipped})
 }
 
-pub fn run(rig: &Rig, take: &Take3, req: &Request, glb_sha256: Option<&str>) -> Result<Value, String> {
+pub fn run(glb: &[u8], take: &Take3, req: &Request, glb_sha256: Option<&str>) -> Result<Value, String> {
     if take.frames.is_empty() {
         return Err("capture solve: the take has no frame with 3D points (p3)".into());
     }
-    let mut solved = capture::solve(rig, take, &req.opts)?;
+    let rig = Rig::from_doc(&crate::glb::chunks(glb)?.0);
+    let soles = if req.opts.ground { capture::soles_from_glb(glb, &rig)? } else { Vec::new() };
+    let sole_points = soles.len();
+    let opts = capture::Options { soles, ..req.opts.clone() };
+    let mut solved = capture::solve(&rig, take, &opts)?;
     let reduced = match &req.reduce {
         Some(t) => {
             let r = clip_reduce::reduce(&solved.clip, t)?;
@@ -52,7 +56,7 @@ pub fn run(rig: &Rig, take: &Take3, req: &Request, glb_sha256: Option<&str>) -> 
     }
     crate::clip::Clip::from_json(&solved.clip)?;
     Ok(json!({"clip": solved.clip, "preset": solved.preset, "smooth_frames": req.opts.smooth_frames, "frames": take.frames.len(), "solved_frames": solved.frames,
-              "skipped_frames": solved.skipped_frames, "keys": solved.keys, "ground": solved.ground, "reduced": reduced}))
+              "skipped_frames": solved.skipped_frames, "keys": solved.keys, "ground": solved.ground, "sole_points": sole_points, "reduced": reduced}))
 }
 
 pub fn request_from_json(v: &Value) -> Result<Request, String> {
