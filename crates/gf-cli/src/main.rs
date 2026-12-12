@@ -121,8 +121,10 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
               --reduce (on by default): keys are removed while each bone stays within --reduce-deg and the hips
               within --reduce-mm of the one-key-per-frame result
   anim-reduce --clip CLIP.json --out CLIP.json [--deg 0.5] [--mm 2]
-  anim-bvh-take --bvh FILE.bvh --out TAKE.json [--up y|z]
               remove keys from linear bone and move tracks while every key time stays within the tolerance
+  anim-bvh-take --bvh FILE.bvh --out TAKE.json [--up y|z]
+              a BVH file's joints as a take for anim-capture-solve (the joint names must fit a humanoid map:
+              game engine, Mixamo with or without its prefix, MakeHuman default, CMU); --up z for files written Z up
   anim-compare --a CLIP.json --b CLIP.json [--character CHARACTER.glb] [--bones A,B] [--out REPORT.json]
               the angle between two clips' bone rotations at every frame of a: median, 95th percentile, maximum
   dress-gate --character BUILD.glb --source SOURCE.glb (--posed POSED_BONES.json | --frames FRAMES.glb) [--build-info BUILD_INFO.json]
