@@ -111,9 +111,10 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
               the clip on another character: each bone keeps its change from the rest pose in world space (bones
               matched by name, or through the humanoid map when the skeletons differ); moves and reach points are
               scaled by leg length; tracks the other character cannot take are listed under skipped
-  anim-capture-solve --take TAKE.json --character CHARACTER.glb --out CLIP.json [--name NAME] [--min-vis 0.5]
+  anim-capture-solve --take TAKE.json --character CHARACTER.glb --out CLIP.json [--name NAME] [--min-vis 0.5] [--smooth 2]
               a capture take (gazeforge-take/1 with 3D points per frame) as a clip: hips, spine, head and limb
-              rotations from the points, one key per frame; frames without hips and shoulders are skipped
+              rotations from the points, one key per frame; frames without hips and shoulders are skipped;
+              --smooth: a centred line fit over frames (Gaussian sigma in frames, 0 = off)
   anim-compare --a CLIP.json --b CLIP.json [--character CHARACTER.glb] [--bones A,B] [--out REPORT.json]
               the angle between two clips' bone rotations at every frame of a: median, 95th percentile, maximum
   dress-gate --character BUILD.glb --source SOURCE.glb (--posed POSED_BONES.json | --frames FRAMES.glb) [--build-info BUILD_INFO.json]

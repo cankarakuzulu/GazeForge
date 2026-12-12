@@ -1008,7 +1008,7 @@ the space the hips move in. Tracks on bones or morph targets the other character
 under `skipped`. A clip that records its character (`character.glb_sha256`) is refused with another `--from` file.
 
 ```
-gazeforge anim-capture-solve --take TAKE.json --character CHARACTER.glb --out CLIP.json [--name NAME] [--min-vis 0.5]
+gazeforge anim-capture-solve --take TAKE.json --character CHARACTER.glb --out CLIP.json [--name NAME] [--min-vis 0.5] [--smooth 2]
 gazeforge anim-compare --a CLIP.json --b CLIP.json [--character CHARACTER.glb] [--bones A,B] [--out REPORT.json]
 ```
 
@@ -1019,7 +1019,9 @@ z, visibility]`, in `world` space (y up, the person faces +Z) or `camera_cv` spa
 camera) with an optional camera basis. The hips and the chest follow the hip and shoulder lines and the spine bones
 share the turn between them; the head follows the ears (or the eyes) and the nose; an upper arm or thigh follows its
 joint points with its twist set by the elbow or knee bend plane, and the forearm or shin turns about that hinge. The
-result has one key per frame, rotations only. Limits: no hips travel, no key reduction, no fingers yet; the forearm
+result has one key per frame, rotations only. Before the solve the points are smoothed over frames with a centred
+line fit (`--smooth`, Gaussian weights, sigma 2 frames by default; a straight path stays exact). `anim-compare` also
+reports `step`, how much the error changes from one frame to the next (jitter). Limits: no hips travel, no key reduction, no fingers yet; the forearm
 and shin twist stays at rest; a frame without both hips and both shoulders is skipped.
 
 `anim-compare` measures two clips against each other: the angle between their bone rotations at every frame of the

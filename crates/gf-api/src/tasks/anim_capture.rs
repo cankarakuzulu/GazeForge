@@ -18,13 +18,16 @@ fn read_rig(path: &str) -> Result<(Rig, Vec<u8>), String> {
 }
 
 pub fn solve_command(opts: &Options) -> Result<Value, String> {
-    super::only(opts, "anim-capture-solve", &[&["take", "character", "out", "name", "min-vis"]])?;
+    super::only(opts, "anim-capture-solve", &[&["take", "character", "out", "name", "min-vis", "smooth"]])?;
     let take_path = opts.get("take").ok_or("anim-capture-solve needs --take TAKE.json (gazeforge-take/1 with 3D points)")?;
     let character = opts.get("character").ok_or("anim-capture-solve needs --character CHARACTER.glb")?;
     let out = opts.get("out").ok_or("anim-capture-solve needs --out CLIP.json")?;
-    let mut o = capture::Options::default();
+    let mut o = capture::Options { smooth_frames: 2.0, ..capture::Options::default() };
     if let Some(v) = opts.get("min-vis") {
         o.min_vis = v.parse::<f64>().ok().filter(|x| (0.0..=1.0).contains(x)).ok_or(format!("anim-capture-solve: --min-vis is a number from 0 to 1 ({v})"))?;
+    }
+    if let Some(v) = opts.get("smooth") {
+        o.smooth_frames = v.parse::<f64>().ok().filter(|x| (0.0..=30.0).contains(x)).ok_or(format!("anim-capture-solve: --smooth is a number of frames from 0 to 30 ({v})"))?;
     }
     if let Some(n) = opts.get("name") {
         o.name = n.clone();
@@ -38,7 +41,7 @@ pub fn solve_command(opts: &Options) -> Result<Value, String> {
     solved.clip["character"] = json!({"glb_sha256": gf_core::hash::sha256_hex(&bytes)});
     gf_geom::clip::Clip::from_json(&solved.clip)?;
     std::fs::write(out, serde_json::to_string_pretty(&solved.clip).map_err(|e| e.to_string())?).map_err(|e| format!("{out}: {e}"))?;
-    Ok(json!({"ok": true, "command": "anim-capture-solve", "take": take_path, "character": character, "out": out, "preset": solved.preset,
+    Ok(json!({"ok": true, "command": "anim-capture-solve", "take": take_path, "character": character, "out": out, "preset": solved.preset, "smooth_frames": o.smooth_frames,
               "frames": take.frames.len(), "solved_frames": solved.frames, "skipped_frames": solved.skipped_frames, "keys": solved.keys}))
 }
 

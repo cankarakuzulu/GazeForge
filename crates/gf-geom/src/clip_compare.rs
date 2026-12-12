@@ -32,6 +32,8 @@ pub fn compare(a: &Clip, b: &Clip, rig: Option<&Rig>, only: Option<&BTreeSet<Str
     };
     let mut local: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut world: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut step: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut last_err: BTreeMap<String, [f64; 4]> = BTreeMap::new();
     let times = a.frame_times();
     for &t in &times {
         let (sa, sb) = (a.sample(t, rig)?, b.sample(t, rig)?);
@@ -40,6 +42,10 @@ pub fn compare(a: &Clip, b: &Clip, rig: Option<&Rig>, only: Option<&BTreeSet<Str
             let qa = sa.rotations.get(*bone).copied().unwrap_or_else(|| rest(bone));
             let qb = sb.rotations.get(*bone).copied().unwrap_or_else(|| rest(bone));
             local.entry((*bone).clone()).or_default().push(angle(qa, qb));
+            let err = qmul(qconj(qnorm(qa)), qnorm(qb));
+            if let Some(prev) = last_err.insert((*bone).clone(), err) {
+                step.entry((*bone).clone()).or_default().push(angle(prev, err));
+            }
         }
         if let Some(r) = rig {
             let pose = |s: &crate::clip::Sample| -> Pose {
@@ -55,8 +61,10 @@ pub fn compare(a: &Clip, b: &Clip, rig: Option<&Rig>, only: Option<&BTreeSet<Str
     }
     let all_local: Vec<f64> = local.values().flatten().copied().collect();
     let all_world: Vec<f64> = world.values().flatten().copied().collect();
-    let bones: BTreeMap<&String, Value> = local.iter().map(|(n, v)| (n, json!({"local": stats(v.clone()), "world": world.get(n).map(|w| stats(w.clone()))}))).collect();
-    Ok(json!({"frames": times.len(), "local": stats(all_local), "world": if rig.is_some() { stats(all_world) } else { Value::Null }, "bones": bones}))
+    let all_step: Vec<f64> = step.values().flatten().copied().collect();
+    let bones: BTreeMap<&String, Value> = local.iter().map(|(n, v)| (n, json!({"local": stats(v.clone()), "world": world.get(n).map(|w| stats(w.clone())),
+                                                                              "step": step.get(n).map(|s| stats(s.clone()))}))).collect();
+    Ok(json!({"frames": times.len(), "local": stats(all_local), "world": if rig.is_some() { stats(all_world) } else { Value::Null }, "step": stats(all_step), "bones": bones}))
 }
 
 #[cfg(test)]
@@ -78,5 +86,7 @@ mod tests {
         assert!((off["bones"]["a"]["local"]["max_deg"].as_f64().unwrap() - 20.0).abs() < 1e-6);
         assert_eq!(off["frames"], 11);
         assert!((off["local"]["median_deg"].as_f64().unwrap() - 10.0).abs() < 1e-6);
+        assert!((off["step"]["median_deg"].as_f64().unwrap() - 2.0).abs() < 1e-6);
+        assert!(same["step"]["max_deg"].as_f64().unwrap() < 1e-9);
     }
 }

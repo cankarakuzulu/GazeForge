@@ -21,13 +21,51 @@ pub struct Options {
     pub min_vis: f64,
     pub twist_from_deg: f64,
     pub twist_full_deg: f64,
+    pub smooth_frames: f64,
     pub name: String,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { min_vis: 0.5, twist_from_deg: 5.0, twist_full_deg: 20.0, name: "capture".into() }
+        Options { min_vis: 0.5, twist_from_deg: 5.0, twist_full_deg: 20.0, smooth_frames: 0.0, name: "capture".into() }
     }
+}
+
+pub fn smooth(take: &Take3, sigma_frames: f64) -> Take3 {
+    if sigma_frames <= 0.0 {
+        return Take3 { fps: take.fps, names: take.names.clone(), frames: take.frames.clone() };
+    }
+    let reach = (3.0 * sigma_frames).ceil() as i64;
+    let frames = take.frames.iter().enumerate().map(|(k, (f, pts))| {
+        let out = pts.iter().enumerate().map(|(i, p)| {
+            p.map(|own| {
+                let (mut sw, mut sd, mut sdd, mut sv, mut sdv) = (0.0, 0.0, 0.0, [0.0; 3], [0.0; 3]);
+                for (g, q) in &take.frames[k.saturating_sub(reach as usize)..(k + reach as usize + 1).min(take.frames.len())] {
+                    let d = *g as i64 - *f as i64;
+                    if d.abs() > reach {
+                        continue;
+                    }
+                    if let Some(v) = q[i] {
+                        let (d, w) = (d as f64, (-0.5 * (d as f64 / sigma_frames).powi(2)).exp());
+                        sw += w;
+                        sd += w * d;
+                        sdd += w * d * d;
+                        for c in 0..3 {
+                            sv[c] += w * v[c];
+                            sdv[c] += w * d * v[c];
+                        }
+                    }
+                }
+                let det = sw * sdd - sd * sd;
+                if det.abs() < 1e-9 * sw.max(1.0) {
+                    return own;
+                }
+                std::array::from_fn(|c| (sdd * sv[c] - sd * sdv[c]) / det)
+            })
+        }).collect();
+        (*f, out)
+    }).collect();
+    Take3 { fps: take.fps, names: take.names.clone(), frames }
 }
 
 pub struct Solved {
@@ -263,6 +301,8 @@ fn head_delta(pt: &dyn Fn(&str) -> Option<V3>, rest: &Body, rest_eyes: Option<(V
 }
 
 pub fn solve(rig: &Rig, take: &Take3, opts: &Options) -> Result<Solved, String> {
+    let smoothed = smooth(take, opts.smooth_frames);
+    let take = &smoothed;
     let b = bind(rig)?;
     let rest = &b.body;
     let index: BTreeMap<&str, usize> = take.names.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
@@ -524,6 +564,22 @@ mod tests {
         let solved = solve(&r, &take, &Options::default()).unwrap();
         assert_eq!(solved.skipped_frames, vec![0]);
         assert_eq!(solved.frames, 0);
+    }
+
+    #[test]
+    fn smoothing_keeps_a_straight_path_and_damps_a_one_frame_spike() {
+        let mut frames: Vec<(u64, Vec<Option<V3>>)> = (0..9).map(|f| (f as u64, vec![Some([f as f64, 0.0, 0.0])])).collect();
+        frames[4].1[0] = Some([4.0, 1.0, 0.0]);
+        frames[6].1[0] = None;
+        let t = Take3 { fps: 30.0, names: vec!["a".into()], frames };
+        let s = smooth(&t, 1.0);
+        let p = |k: usize| s.frames[k].1[0];
+        assert!(p(6).is_none());
+        for k in [0, 1, 5, 7, 8] {
+            assert!((p(k).unwrap()[0] - k as f64).abs() < 1e-9, "frame {k}: {:?}", p(k));
+        }
+        assert!(p(1).unwrap()[1].abs() < 0.05);
+        assert!(p(4).unwrap()[1] < 0.5 && p(4).unwrap()[1] > 0.2, "{:?}", p(4));
     }
 
     #[test]

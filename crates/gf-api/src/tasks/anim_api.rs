@@ -115,7 +115,8 @@ pub fn capture_solve_input() -> Value {
                "character": text("path of the character .glb (a humanoid rig the humanoid map knows)"),
                "out": text("path to write the clip (gazeforge-anim/1, one key per solved frame)"),
                "name": text("clip name (default capture)"),
-               "min_vis": text("points under this visibility are not used (0 to 1, default 0.5)")}),
+               "min_vis": text("points under this visibility are not used (0 to 1, default 0.5)"),
+               "smooth": text("smooth the points over frames before the solve: a centred local line fit, Gaussian weights of this many frames (sigma; default 2, 0 = off)")}),
         &["take", "character", "out"],
     )
 }
@@ -144,6 +145,7 @@ pub fn compare_input() -> Value {
 pub fn compare_output() -> Value {
     shape(json!({"frames": {"type": "integer"}, "local": {"description": "angle between the clips' local rotations over every bone and frame: median_deg, p95_deg, max_deg"},
                  "world": {"description": "the same for world rotations (with character), or null"},
+                 "step": {"description": "how much the local error changes from one frame to the next (jitter): median_deg, p95_deg, max_deg"},
                  "bones": {"description": "per bone: local and world statistics"}}))
 }
 
