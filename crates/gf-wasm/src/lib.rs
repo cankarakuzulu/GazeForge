@@ -441,6 +441,32 @@ pub extern "C" fn gf_clip_bake_ptr() -> *const u8 {
     bake_out().as_ptr()
 }
 
+pub fn clip_retarget(clip_text: &[u8], from_doc: &[u8], to_doc: &[u8]) -> Result<Vec<u8>, String> {
+    let parse = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).map_err(|e| e.to_string());
+    let r = gf_geom::clip_retarget::retarget_docs(&parse(clip_text)?, &parse(from_doc)?, &parse(to_doc)?)?;
+    serde_json::to_vec(&r).map_err(|e| e.to_string())
+}
+
+/// # Safety
+/// Each pointer addresses the byte count of its length argument, as written by the caller. The JSON result stays in
+/// `gf_clip_bake_ptr` until the next bake or retarget.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gf_clip_retarget(clip: *const u8, clip_len: usize, from: *const u8, from_len: usize, to: *const u8, to_len: usize) -> usize {
+    match clip_retarget(&copy(clip, clip_len), &copy(from, from_len), &copy(to, to_len)) {
+        Ok(bytes) => {
+            clip_error().clear();
+            let n = bytes.len();
+            *bake_out() = bytes;
+            n
+        }
+        Err(msg) => {
+            *clip_error() = msg.into_bytes();
+            bake_out().clear();
+            0
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn gf_ease(kind: u32, u: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
     let Some(name) = gf_geom::clip::EASES.get(kind as usize) else { return f64::NAN };

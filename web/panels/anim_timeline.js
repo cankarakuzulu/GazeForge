@@ -1,6 +1,7 @@
 import { tr } from "../i18n.js";
-import { EASES, DEFAULT_HANDLES, ClipError, loadClipEngine, emptyClip, keyAt, removeKeys, moveKeys, setEase, setLength, trackId, eventId, setFace, removeFace, addEvent, animationNames, importAnimation } from "../anim_core.js";
+import { EASES, DEFAULT_HANDLES, ClipError, loadClipEngine, emptyClip, keyAt, removeKeys, moveKeys, setEase, setLength, trackId, eventId, setFace, removeFace, addEvent, animationNames, importAnimation, sha256Hex } from "../anim_core.js";
 import { inv4 } from "../pose_core.js";
+import { parseGlb, PoseError } from "../gltf.js";
 
 const SPEEDS = [0.25, 0.5, 1, 2];
 const REACH_TARGETS = ["point", "bone", "lock"];
@@ -19,7 +20,7 @@ function el(tag, attrs, text) {
 }
 
 function message(err) {
-  return err instanceof ClipError ? tr(err.key, err.vars) : String(err && err.message ? err.message : err);
+  return err instanceof ClipError || err instanceof PoseError ? tr(err.key, err.vars) : String(err && err.message ? err.message : err);
 }
 
 function labelled(text, input, attrs) {
@@ -105,7 +106,12 @@ export function mountTimeline(root, pose, api) {
   fileRow.append(newBtn, saveBtn, exportBtn, labelled(tr("anim.load"), clipInput, {}));
   const importRow = el("div", { class: "row" });
   importRow.append(labelled(tr("anim.from_character"), animSel, {}), importBtn);
-  box.append(status, meta, transport, keyRow, reachRow, reachRow2, weightRow, valueRow, faceRow, sheet, easeInfo, easeRow, fileRow, importRow);
+  const retargetClip = el("input", { type: "file", accept: ".json", "aria-label": tr("anim.retarget_clip") });
+  const retargetFrom = el("input", { type: "file", accept: "model/gltf-binary,.glb", "aria-label": tr("anim.retarget_from") });
+  const retargetBtn = el("button", { title: tr("anim.retarget_tip") }, tr("anim.retarget"));
+  const retargetRow = el("div", { class: "row" });
+  retargetRow.append(labelled(tr("anim.retarget_clip"), retargetClip, {}), labelled(tr("anim.retarget_from"), retargetFrom, {}), retargetBtn);
+  box.append(status, meta, transport, keyRow, reachRow, reachRow2, weightRow, valueRow, faceRow, sheet, easeInfo, easeRow, fileRow, importRow, retargetRow);
   root.appendChild(box);
 
   const bindRig = () => {
@@ -579,6 +585,27 @@ export function mountTimeline(root, pose, api) {
     }
   });
 
+  retargetBtn.addEventListener("click", async () => {
+    const clipFile = retargetClip.files && retargetClip.files[0];
+    const fromFile = retargetFrom.files && retargetFrom.files[0];
+    if (!A.engine || !A.gltf) return;
+    if (!clipFile || !fromFile) { api.toast(tr("anim.retarget_need")); return; }
+    try {
+      const clip = JSON.parse(await clipFile.text());
+      const buffer = await fromFile.arrayBuffer();
+      const made = clip.character && clip.character.glb_sha256;
+      if (made && made !== await sha256Hex(buffer)) throw new ClipError("anim.error.retarget_other", { file: fromFile.name });
+      const r = A.engine.retarget(clip, parseGlb(buffer).doc, A.gltf.doc);
+      A.engine.open(r.clip, A.rig).close();
+      edit(r.clip, tr("anim.undo_retarget", { name: clipFile.name }));
+      A.retarget = { scale: r.scale, skipped: r.skipped, renamed: r.renamed, presets: r.presets };
+      api.toast(r.skipped.length ? tr("anim.retarget_skipped", { n: r.skipped.length, list: r.skipped.slice(0, 6).join(", ") })
+        : tr("anim.retarget_done", { scale: r.scale.toFixed(3) }));
+    } catch (err) {
+      api.toast(message(err));
+    }
+  });
+
   pose.onLoad((gltf, sha, bytes, file) => {
     A.gltf = gltf;
     A.sha = sha;
@@ -610,6 +637,7 @@ export function mountTimeline(root, pose, api) {
     setTime,
     pick: (id, t) => { A.picks = [{ id, t }]; sync(); },
     sampleAt: (t) => (A.handle ? A.handle.sample(t) : null),
+    retarget: () => (A.retarget ? JSON.parse(JSON.stringify(A.retarget)) : null),
   };
 
   loadClipEngine().then((engine) => {

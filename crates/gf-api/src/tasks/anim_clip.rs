@@ -207,20 +207,17 @@ pub fn retarget_command(opts: &Options) -> Result<Value, String> {
     if let Some(made_on) = clip["character"]["glb_sha256"].as_str().filter(|s| *s != from_sha) {
         return Err(format!("anim-retarget: the clip was made on a character with sha256 {made_on}; --from {from_path} has {from_sha}"));
     }
-    let to_doc = gf_geom::glb::chunks(&to_bytes)?.0;
-    let from_rig = gf_geom::rig::Rig::from_doc(&gf_geom::glb::chunks(&from_bytes)?.0);
-    let to_rig = gf_geom::rig::Rig::from_doc(&to_doc);
-    let plan = gf_geom::clip_retarget::plan(&from_rig, &to_rig);
-    let mut r = gf_geom::clip_retarget::retarget(&clip, &from_rig, &to_rig, &plan)?;
-    gf_geom::clip_retarget::keep_morphs(&mut r, &gf_geom::clip_retarget::morph_meshes(&to_doc));
+    let mut r = gf_geom::clip_retarget::retarget_docs(&clip, &gf_geom::glb::chunks(&from_bytes)?.0, &gf_geom::glb::chunks(&to_bytes)?.0)?;
     let to_sha = hash(&to_bytes);
-    r.clip["character"] = json!({"glb_sha256": to_sha});
-    let checked = Clip::from_json(&r.clip)?;
-    std::fs::write(out, serde_json::to_string_pretty(&r.clip).map_err(|e| e.to_string())?).map_err(|e| format!("{out}: {e}"))?;
-    let renamed: BTreeMap<&String, &String> = plan.map.iter().filter(|(a, b)| a != b).collect();
-    Ok(json!({"ok": true, "command": "anim-retarget", "clip": path, "from": from_path, "from_sha256": from_sha, "to": to_path, "to_sha256": to_sha, "out": out,
-              "presets": {"from": plan.presets[0], "to": plan.presets[1]}, "leg_m": {"from": plan.legs[0], "to": plan.legs[1]}, "scale": plan.scale,
-              "bones_mapped": plan.map.len(), "renamed": renamed, "tracks": checked.tracks.len(), "skipped": r.skipped}))
+    r["clip"]["character"] = json!({"glb_sha256": to_sha});
+    let checked = Clip::from_json(&r["clip"])?;
+    std::fs::write(out, serde_json::to_string_pretty(&r["clip"]).map_err(|e| e.to_string())?).map_err(|e| format!("{out}: {e}"))?;
+    let mut report = json!({"ok": true, "command": "anim-retarget", "clip": path, "from": from_path, "from_sha256": from_sha, "to": to_path, "to_sha256": to_sha, "out": out,
+                            "tracks": checked.tracks.len()});
+    for k in ["presets", "leg_m", "scale", "bones_mapped", "renamed", "skipped"] {
+        report[k] = r[k].take();
+    }
+    Ok(report)
 }
 
 pub fn import_command(opts: &Options) -> Result<Value, String> {

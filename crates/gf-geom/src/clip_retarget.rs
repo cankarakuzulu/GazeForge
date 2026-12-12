@@ -179,6 +179,16 @@ pub fn keep_morphs(r: &mut Retargeted, meshes: &BTreeMap<String, BTreeSet<String
     });
 }
 
+pub fn retarget_docs(clip: &Value, from_doc: &Value, to_doc: &Value) -> Result<Value, String> {
+    let (from, to) = (Rig::from_doc(from_doc), Rig::from_doc(to_doc));
+    let plan = plan(&from, &to);
+    let mut r = retarget(clip, &from, &to, &plan)?;
+    keep_morphs(&mut r, &morph_meshes(to_doc));
+    let renamed: BTreeMap<&String, &String> = plan.map.iter().filter(|(a, b)| a != b).collect();
+    Ok(json!({"clip": r.clip, "presets": {"from": plan.presets[0], "to": plan.presets[1]}, "leg_m": {"from": plan.legs[0], "to": plan.legs[1]},
+              "scale": plan.scale, "bones_mapped": plan.map.len(), "renamed": renamed, "skipped": r.skipped}))
+}
+
 pub fn retarget(clip: &Value, from: &Rig, to: &Rig, plan: &Plan) -> Result<Retargeted, String> {
     Clip::from_json(clip)?;
     let frames = Frames { from: rest_globals(from), to: rest_globals(to) };
