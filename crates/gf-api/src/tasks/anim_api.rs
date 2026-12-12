@@ -109,6 +109,48 @@ pub fn retarget(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     run(input, anim_clip::retarget_command)
 }
 
+pub fn capture_solve_input() -> Value {
+    obj(
+        json!({"take": text("path of a gazeforge-take/1 file whose frames carry 3D points (p3: [x, y, z, visibility] per point; space world or camera_cv, optional camera basis)"),
+               "character": text("path of the character .glb (a humanoid rig the humanoid map knows)"),
+               "out": text("path to write the clip (gazeforge-anim/1, one key per solved frame)"),
+               "name": text("clip name (default capture)"),
+               "min_vis": text("points under this visibility are not used (0 to 1, default 0.5)")}),
+        &["take", "character", "out"],
+    )
+}
+
+pub fn capture_solve_output() -> Value {
+    shape(json!({"out": {"type": "string"}, "preset": {"type": "string", "description": "the humanoid map found on the rig"},
+                 "solved_frames": {"type": "integer"}, "skipped_frames": {"type": "array", "description": "frames without both hips and both shoulders"},
+                 "keys": {"description": "keys written per bone"}}))
+}
+
+pub fn capture_solve(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
+    run(input, super::anim_capture::solve_command)
+}
+
+pub fn compare_input() -> Value {
+    obj(
+        json!({"a": text("path of the first clip (its frame times are the ones compared)"),
+               "b": text("path of the second clip"),
+               "character": text("path of the character .glb: adds world-space angles and samples reach tracks"),
+               "bones": text("comma-separated bone names to compare (default every bone either clip turns)"),
+               "out": text("path to write the report")}),
+        &["a", "b"],
+    )
+}
+
+pub fn compare_output() -> Value {
+    shape(json!({"frames": {"type": "integer"}, "local": {"description": "angle between the clips' local rotations over every bone and frame: median_deg, p95_deg, max_deg"},
+                 "world": {"description": "the same for world rotations (with character), or null"},
+                 "bones": {"description": "per bone: local and world statistics"}}))
+}
+
+pub fn compare(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
+    run(input, super::anim_capture::compare_command)
+}
+
 pub fn file_output() -> Value {
     shape(json!({"out": {"type": "string"}, "report": {"description": "what was written and what was skipped"}}))
 }

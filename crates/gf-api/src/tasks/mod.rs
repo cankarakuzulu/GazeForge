@@ -9,6 +9,7 @@ use gf_io::{game_base, obj};
 use serde_json::{Value, json};
 
 pub mod anim_api;
+pub mod anim_capture;
 pub mod anim_clip;
 pub mod api;
 pub mod bake;

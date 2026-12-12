@@ -111,6 +111,11 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
               the clip on another character: each bone keeps its change from the rest pose in world space (bones
               matched by name, or through the humanoid map when the skeletons differ); moves and reach points are
               scaled by leg length; tracks the other character cannot take are listed under skipped
+  anim-capture-solve --take TAKE.json --character CHARACTER.glb --out CLIP.json [--name NAME] [--min-vis 0.5]
+              a capture take (gazeforge-take/1 with 3D points per frame) as a clip: hips, spine, head and limb
+              rotations from the points, one key per frame; frames without hips and shoulders are skipped
+  anim-compare --a CLIP.json --b CLIP.json [--character CHARACTER.glb] [--bones A,B] [--out REPORT.json]
+              the angle between two clips' bone rotations at every frame of a: median, 95th percentile, maximum
   dress-gate --character BUILD.glb --source SOURCE.glb (--posed POSED_BONES.json | --frames FRAMES.glb) [--build-info BUILD_INFO.json]
              [--limit-mm 1] [--neck-band-m 0.06] [--neck-joints neck_01,head] [--out REPORT.json]
               (the source's own body moved as an item and measured to the character per surface)
@@ -169,6 +174,8 @@ fn run(args: &[String]) -> Result<Value, String> {
         Some("anim-bake") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::bake_command(&o)),
         Some("anim-import") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::import_command(&o)),
         Some("anim-retarget") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::retarget_command(&o)),
+        Some("anim-capture-solve") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_capture::solve_command(&o)),
+        Some("anim-compare") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_capture::compare_command(&o)),
         Some("anim-edit") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::edit_command(&o)),
         Some("gates") => match args.get(1).map(String::as_str) {
             Some("shell") => options(&args[2..]).and_then(|o| mesh::gates_shell(&o)),

@@ -1007,6 +1007,24 @@ moves, reach offsets and scene points scale by the ratio of the leg lengths; a s
 the space the hips move in. Tracks on bones or morph targets the other character does not have are dropped and listed
 under `skipped`. A clip that records its character (`character.glb_sha256`) is refused with another `--from` file.
 
+```
+gazeforge anim-capture-solve --take TAKE.json --character CHARACTER.glb --out CLIP.json [--name NAME] [--min-vis 0.5]
+gazeforge anim-compare --a CLIP.json --b CLIP.json [--character CHARACTER.glb] [--bones A,B] [--out REPORT.json]
+```
+
+`anim-capture-solve` turns a capture take into a clip (body capture from video, in work). A take
+(`gazeforge-take/1`) holds, per frame, named body points (`nose`, `eye_l`, `ear_l`, `shoulder_l`, `elbow_l`,
+`wrist_l`, `hip_l`, `knee_l`, `ankle_l`, `toe_l` and their `_r` sides, each on the person's own side) as `p3: [x, y,
+z, visibility]`, in `world` space (y up, the person faces +Z) or `camera_cv` space (x right, y down, z away from the
+camera) with an optional camera basis. The hips and the chest follow the hip and shoulder lines and the spine bones
+share the turn between them; the head follows the ears (or the eyes) and the nose; an upper arm or thigh follows its
+joint points with its twist set by the elbow or knee bend plane, and the forearm or shin turns about that hinge. The
+result has one key per frame, rotations only. Limits: no hips travel, no key reduction, no fingers yet; the forearm
+and shin twist stays at rest; a frame without both hips and both shoulders is skipped.
+
+`anim-compare` measures two clips against each other: the angle between their bone rotations at every frame of the
+first, as median, 95th percentile and maximum per bone and overall (local, and world with `--character`).
+
 In both clients the Body pose panel has an Animation section: a timeline with play, scrub, loop and speed; Key bone
 and Key all (and an auto-key switch); a key sheet where keys are picked, moved, copied and pasted, deleted and given an
 ease, with a curve view; reach, weight, value, event and face-take rows; save, load, import from the character, export a glb with

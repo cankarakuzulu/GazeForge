@@ -1,0 +1,60 @@
+use std::collections::BTreeSet;
+
+use serde_json::{Value, json};
+
+use super::Options;
+use super::anim_clip::read_clip;
+use gf_geom::capture;
+use gf_geom::rig::Rig;
+
+fn read_json(path: &str) -> Result<Value, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))
+}
+
+fn read_rig(path: &str) -> Result<(Rig, Vec<u8>), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    Ok((Rig::from_doc(&gf_geom::glb::chunks(&bytes)?.0), bytes))
+}
+
+pub fn solve_command(opts: &Options) -> Result<Value, String> {
+    super::only(opts, "anim-capture-solve", &[&["take", "character", "out", "name", "min-vis"]])?;
+    let take_path = opts.get("take").ok_or("anim-capture-solve needs --take TAKE.json (gazeforge-take/1 with 3D points)")?;
+    let character = opts.get("character").ok_or("anim-capture-solve needs --character CHARACTER.glb")?;
+    let out = opts.get("out").ok_or("anim-capture-solve needs --out CLIP.json")?;
+    let mut o = capture::Options::default();
+    if let Some(v) = opts.get("min-vis") {
+        o.min_vis = v.parse::<f64>().ok().filter(|x| (0.0..=1.0).contains(x)).ok_or(format!("anim-capture-solve: --min-vis is a number from 0 to 1 ({v})"))?;
+    }
+    if let Some(n) = opts.get("name") {
+        o.name = n.clone();
+    }
+    let take = capture::parse_take(&read_json(take_path)?, o.min_vis)?;
+    if take.frames.is_empty() {
+        return Err(format!("anim-capture-solve: {take_path} has no frame with 3D points (p3)"));
+    }
+    let (rig, bytes) = read_rig(character)?;
+    let mut solved = capture::solve(&rig, &take, &o)?;
+    solved.clip["character"] = json!({"glb_sha256": gf_core::hash::sha256_hex(&bytes)});
+    gf_geom::clip::Clip::from_json(&solved.clip)?;
+    std::fs::write(out, serde_json::to_string_pretty(&solved.clip).map_err(|e| e.to_string())?).map_err(|e| format!("{out}: {e}"))?;
+    Ok(json!({"ok": true, "command": "anim-capture-solve", "take": take_path, "character": character, "out": out, "preset": solved.preset,
+              "frames": take.frames.len(), "solved_frames": solved.frames, "skipped_frames": solved.skipped_frames, "keys": solved.keys}))
+}
+
+pub fn compare_command(opts: &Options) -> Result<Value, String> {
+    super::only(opts, "anim-compare", &[&["a", "b", "character", "bones", "out"]])?;
+    let a = read_clip(opts.get("a").ok_or("anim-compare needs --a CLIP.json")?)?;
+    let b = read_clip(opts.get("b").ok_or("anim-compare needs --b CLIP.json")?)?;
+    let rig = opts.get("character").map(|c| read_rig(c).map(|r| r.0)).transpose()?;
+    let only: Option<BTreeSet<String>> = opts.get("bones").map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect());
+    let mut report = gf_geom::clip_compare::compare(&a, &b, rig.as_ref(), only.as_ref())?;
+    if let Some(out) = opts.get("out") {
+        std::fs::write(out, serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?).map_err(|e| format!("{out}: {e}"))?;
+    }
+    report["ok"] = json!(true);
+    report["command"] = json!("anim-compare");
+    report["a"] = json!(opts.get("a"));
+    report["b"] = json!(opts.get("b"));
+    Ok(report)
+}

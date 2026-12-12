@@ -1,0 +1,542 @@
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+
+use crate::clip::slerp;
+use crate::clip_retarget::detect;
+use crate::rig::{M4, Pose, Rig, arc, globals, mat_q, qconj, qmul, qnorm};
+
+pub const TAKE_FORMAT: &str = "gazeforge-take/1";
+
+type V3 = [f64; 3];
+type Q = [f64; 4];
+
+pub struct Take3 {
+    pub fps: f64,
+    pub names: Vec<String>,
+    pub frames: Vec<(u64, Vec<Option<V3>>)>,
+}
+
+pub struct Options {
+    pub min_vis: f64,
+    pub twist_from_deg: f64,
+    pub twist_full_deg: f64,
+    pub name: String,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { min_vis: 0.5, twist_from_deg: 5.0, twist_full_deg: 20.0, name: "capture".into() }
+    }
+}
+
+pub struct Solved {
+    pub clip: Value,
+    pub frames: usize,
+    pub skipped_frames: Vec<u64>,
+    pub keys: BTreeMap<String, usize>,
+    pub preset: &'static str,
+}
+
+fn sub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn mid(a: V3, b: V3) -> V3 {
+    [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, (a[2] + b[2]) / 2.0]
+}
+
+fn dot(a: V3, b: V3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: V3, b: V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn norm(a: V3) -> Option<V3> {
+    let l = dot(a, a).sqrt();
+    (l > 1e-12).then(|| [a[0] / l, a[1] / l, a[2] / l])
+}
+
+fn rot(q: Q, v: V3) -> V3 {
+    let p = qmul(qmul(q, [v[0], v[1], v[2], 0.0]), qconj(q));
+    [p[0], p[1], p[2]]
+}
+
+fn position(m: &M4) -> V3 {
+    [m[3], m[7], m[11]]
+}
+
+fn frame_q(a: V3, b: V3) -> Option<Q> {
+    let x = norm(a)?;
+    let y = norm(sub(b, x.map(|c| c * dot(b, x))))?;
+    let z = cross(x, y);
+    let m: M4 = [x[0], y[0], z[0], 0.0, x[1], y[1], z[1], 0.0, x[2], y[2], z[2], 0.0, 0.0, 0.0, 0.0, 1.0];
+    Some(mat_q(&m))
+}
+
+fn match2(a_rest: V3, b_rest: V3, a: V3, b: V3) -> Option<Q> {
+    Some(qnorm(qmul(frame_q(a, b)?, qconj(frame_q(a_rest, b_rest)?))))
+}
+
+fn swing(carried: Q, u_rest: V3, u: V3) -> Option<Q> {
+    let from = norm(rot(carried, u_rest))?;
+    Some(qnorm(qmul(arc(from, norm(u)?), carried)))
+}
+
+fn camera_basis(v: &Value) -> Result<[V3; 3], String> {
+    let get = |k: &str| -> Result<V3, String> {
+        let a = v[k].as_array().filter(|a| a.len() == 3).ok_or(format!("take camera: {k} is not 3 numbers"))?;
+        Ok([a[0].as_f64().unwrap_or(f64::NAN), a[1].as_f64().unwrap_or(f64::NAN), a[2].as_f64().unwrap_or(f64::NAN)])
+    };
+    Ok([get("basis_x")?, get("basis_y")?, get("basis_z")?])
+}
+
+pub fn parse_take(v: &Value, min_vis: f64) -> Result<Take3, String> {
+    if v["format"].as_str() != Some(TAKE_FORMAT) {
+        return Err(format!("take: format is not {TAKE_FORMAT}"));
+    }
+    let fps = v["fps"].as_f64().filter(|f| *f > 0.0).ok_or("take: fps is missing or not above 0")?;
+    let names: Vec<String> = v["points"].as_array().ok_or("take: points is not a list")?.iter().map(|n| n.as_str().map(String::from).ok_or("take: a point name is not text")).collect::<Result<_, _>>()?;
+    let space = v["space"].as_str().unwrap_or("world");
+    let basis = match &v["camera"] {
+        Value::Null => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        c => camera_basis(c)?,
+    };
+    let to_world = |p: V3| -> V3 {
+        let g = match space {
+            "camera_cv" => [p[0], -p[1], -p[2]],
+            _ => p,
+        };
+        std::array::from_fn(|k| basis[0][k] * g[0] + basis[1][k] * g[1] + basis[2][k] * g[2])
+    };
+    if !matches!(space, "world" | "camera_cv") {
+        return Err(format!("take: space is world or camera_cv ({space})"));
+    }
+    let mut frames = Vec::new();
+    for (k, fr) in v["frames"].as_array().ok_or("take: frames is not a list")?.iter().enumerate() {
+        let f = fr["f"].as_u64().ok_or(format!("take: frame {k} has no f"))?;
+        let Some(p3) = fr["p3"].as_array() else { continue };
+        if p3.len() != names.len() {
+            return Err(format!("take: frame {f} has {} 3D points for {} names", p3.len(), names.len()));
+        }
+        let pts = p3.iter().map(|p| {
+            let a = p.as_array()?;
+            let n: Vec<f64> = a.iter().map(|x| x.as_f64()).collect::<Option<_>>()?;
+            let vis = n.get(3).copied().unwrap_or(1.0);
+            (n.len() >= 3 && vis >= min_vis && n[..3].iter().all(|x| x.is_finite())).then(|| to_world([n[0], n[1], n[2]]))
+        }).collect();
+        frames.push((f, pts));
+    }
+    Ok(Take3 { fps, names, frames })
+}
+
+#[derive(Clone, Copy)]
+enum Rule {
+    Upper { child: usize, base: &'static str, mid: &'static str, end: &'static str, hinge: V3 },
+    Lower { child: usize, from: &'static str, to: &'static str, hinge: V3 },
+    Swing { child: usize, from: &'static str, to: &'static str },
+}
+
+struct Bound {
+    order: Vec<usize>,
+    rest_world: Vec<Q>,
+    rest_pos: Vec<V3>,
+    profile: BTreeMap<&'static str, usize>,
+    rules: BTreeMap<usize, Rule>,
+    spine: Vec<usize>,
+    preset: &'static str,
+    body: Body,
+    rest_eyes: Option<(V3, V3)>,
+}
+
+fn upper_delta(carried: Q, (u_rest, l_rest, hinge): (V3, V3, V3), u: V3, l: V3, opts: &Options) -> Option<Q> {
+    let s = swing(carried, u_rest, u)?;
+    let (un, ln) = (norm(u)?, norm(l)?);
+    let bend = dot(un, ln).clamp(-1.0, 1.0).acos().to_degrees();
+    let w = ((bend - opts.twist_from_deg) / (opts.twist_full_deg - opts.twist_from_deg)).clamp(0.0, 1.0);
+    if w <= 0.0 {
+        return Some(s);
+    }
+    let l_rest_dot = dot(norm(l_rest)?, hinge);
+    let perp = sub(ln, un.map(|x| x * dot(ln, un)));
+    let (n, m) = (norm(cross(un, ln))?, norm(perp)?);
+    let sin_phi = (l_rest_dot / dot(perp, perp).sqrt()).clamp(-1.0, 1.0);
+    let cos_phi = (1.0 - sin_phi * sin_phi).sqrt();
+    let h = [n[0] * cos_phi + m[0] * sin_phi, n[1] * cos_phi + m[1] * sin_phi, n[2] * cos_phi + m[2] * sin_phi];
+    let twisted = match2(u_rest, hinge, u, h)?;
+    Some(slerp(&s, &twisted, w))
+}
+
+fn lower_delta(carried: Q, l_rest: V3, hinge: V3, l: V3) -> Option<Q> {
+    let axis = norm(rot(carried, hinge))?;
+    let from = rot(carried, l_rest);
+    let project = |v: V3| norm(sub(v, axis.map(|x| x * dot(v, axis))));
+    let (a, b) = (project(from)?, project(l)?);
+    let angle = dot(cross(a, b), axis).atan2(dot(a, b));
+    let h = angle / 2.0;
+    let hinge_q = [axis[0] * h.sin(), axis[1] * h.sin(), axis[2] * h.sin(), h.cos()];
+    swing(qnorm(qmul(hinge_q, carried)), l_rest, l)
+}
+
+fn bind(rig: &Rig) -> Result<Bound, String> {
+    let (preset, map) = detect(rig).ok_or("capture solve: the rig has no humanoid map (no preset maps its bones)")?;
+    let profile: BTreeMap<&'static str, usize> = map.iter().filter_map(|(p, b)| rig.names.get(b).map(|&i| (*p, i))).collect();
+    let g = globals(&rig.nodes, &Pose::new());
+    let rest_world: Vec<Q> = g.iter().map(mat_q).collect();
+    let rest_pos: Vec<V3> = g.iter().map(position).collect();
+    let mut depth = vec![0usize; rig.nodes.len()];
+    for (i, d) in depth.iter_mut().enumerate() {
+        let mut p = rig.nodes[i].parent;
+        while let Some(x) = p {
+            *d += 1;
+            p = rig.nodes[x].parent;
+        }
+    }
+    let mut order: Vec<usize> = (0..rig.nodes.len()).collect();
+    order.sort_by_key(|&i| depth[i]);
+    let need = |p: &str| profile.get(p).copied().ok_or(format!("capture solve: the rig maps no {p}"));
+    for p in ["Hips", "LeftUpperArm", "RightUpperArm", "LeftUpperLeg", "RightUpperLeg"] {
+        need(p)?;
+    }
+    let body = rest_body(&rest_pos, &profile)?;
+    let mut rules = BTreeMap::new();
+    for side in ["Left", "Right"] {
+        let pick = |a: &'static str, b: &'static str| if side == "Left" { a } else { b };
+        for (upper, lower, end, pts, back) in [
+            ("UpperArm", "LowerArm", "Hand", [pick("shoulder_l", "shoulder_r"), pick("elbow_l", "elbow_r"), pick("wrist_l", "wrist_r")], false),
+            ("UpperLeg", "LowerLeg", "Foot", [pick("hip_l", "hip_r"), pick("knee_l", "knee_r"), pick("ankle_l", "ankle_r")], true),
+        ] {
+            let (a, b, c) = (need(&format!("{side}{upper}"))?, need(&format!("{side}{lower}"))?, need(&format!("{side}{end}"))?);
+            let toward = if back { body.forward.map(|x| -x) } else { body.forward };
+            let hinge = norm(cross(sub(rest_pos[b], rest_pos[a]), toward)).ok_or(format!("capture solve: the rig's {side}{upper} points along the body's forward axis"))?;
+            rules.insert(a, Rule::Upper { child: b, base: pts[0], mid: pts[1], end: pts[2], hinge });
+            rules.insert(b, Rule::Lower { child: c, from: pts[1], to: pts[2], hinge });
+        }
+        if let Some(&toes) = profile.get(format!("{side}Toes").as_str()) {
+            rules.insert(need(&format!("{side}Foot"))?, Rule::Swing { child: toes, from: pick("ankle_l", "ankle_r"), to: pick("toe_l", "toe_r") });
+        }
+    }
+    let spine: Vec<usize> = ["Spine", "Chest", "UpperChest"].iter().filter_map(|p| profile.get(p).copied()).collect();
+    let named = |names: &[&str]| names.iter().find_map(|n| rig.names.get(*n)).map(|&i| rest_pos[i]);
+    let rest_eyes = match (named(&["eye_L", "eye_l", "LeftEye"]), named(&["eye_R", "eye_r", "RightEye"]), named(&["nose"])) {
+        (Some(l), Some(r), Some(n)) => Some((sub(l, r), sub(n, mid(l, r)))),
+        _ => None,
+    };
+    Ok(Bound { order, rest_world, rest_pos, profile, rules, spine, preset, body, rest_eyes })
+}
+
+struct Body {
+    left: V3,
+    up: V3,
+    forward: V3,
+    shoulders: V3,
+}
+
+fn rest_body(rest_pos: &[V3], profile: &BTreeMap<&'static str, usize>) -> Result<Body, String> {
+    let p = |n: &str| rest_pos[profile[n]];
+    let left = norm(sub(p("LeftUpperLeg"), p("RightUpperLeg"))).ok_or("capture solve: the rig's hips have no width")?;
+    let up = norm(sub(mid(p("LeftUpperArm"), p("RightUpperArm")), mid(p("LeftUpperLeg"), p("RightUpperLeg")))).ok_or("capture solve: the rig's torso has no height")?;
+    let forward = norm(cross(left, up)).ok_or("capture solve: the rig's hips line up with its torso")?;
+    let shoulders = norm(sub(p("LeftUpperArm"), p("RightUpperArm"))).ok_or("capture solve: the rig's shoulders have no width")?;
+    Ok(Body { left, up, forward, shoulders })
+}
+
+const EAR_NOSE_PITCH_DEG: f64 = 10.0;
+const EYE_NOSE_PITCH_DEG: f64 = 45.0;
+
+fn pitched(rest: &Body, deg: f64) -> V3 {
+    let (s, c) = deg.to_radians().sin_cos();
+    let down = cross(rest.left, rest.forward);
+    [rest.forward[0] * c + down[0] * s, rest.forward[1] * c + down[1] * s, rest.forward[2] * c + down[2] * s]
+}
+
+fn head_delta(pt: &dyn Fn(&str) -> Option<V3>, rest: &Body, rest_eyes: Option<(V3, V3)>) -> Option<Q> {
+    let nose = pt("nose")?;
+    if let (Some(l), Some(r)) = (pt("ear_l"), pt("ear_r")) {
+        return match2(rest.left, pitched(rest, EAR_NOSE_PITCH_DEG), sub(l, r), sub(nose, mid(l, r)));
+    }
+    let (l, r) = (pt("eye_l")?, pt("eye_r")?);
+    let (left_rest, fwd_rest) = rest_eyes.unwrap_or((rest.left, pitched(rest, EYE_NOSE_PITCH_DEG)));
+    match2(left_rest, fwd_rest, sub(l, r), sub(nose, mid(l, r)))
+}
+
+pub fn solve(rig: &Rig, take: &Take3, opts: &Options) -> Result<Solved, String> {
+    let b = bind(rig)?;
+    let rest = &b.body;
+    let index: BTreeMap<&str, usize> = take.names.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
+    let mut keys: BTreeMap<usize, Vec<(f64, Q)>> = BTreeMap::new();
+    let mut skipped = Vec::new();
+    let mut solved_frames = 0usize;
+    for (f, pts) in &take.frames {
+        let pt = |n: &str| index.get(n).and_then(|&i| pts[i]);
+        let (Some(hl), Some(hr), Some(sl), Some(sr)) = (pt("hip_l"), pt("hip_r"), pt("shoulder_l"), pt("shoulder_r")) else {
+            skipped.push(*f);
+            continue;
+        };
+        let up = sub(mid(sl, sr), mid(hl, hr));
+        let (Some(d_hips), Some(d_chest)) = (match2(rest.left, rest.up, sub(hl, hr), up), match2(rest.shoulders, rest.up, sub(sl, sr), up)) else {
+            skipped.push(*f);
+            continue;
+        };
+        solved_frames += 1;
+        let mut direct: BTreeMap<usize, Q> = BTreeMap::new();
+        direct.insert(b.profile["Hips"], d_hips);
+        let n = b.spine.len();
+        for (k, &i) in b.spine.iter().enumerate() {
+            direct.insert(i, slerp(&d_hips, &d_chest, (k + 1) as f64 / n as f64));
+        }
+        if let Some(d_head) = head_delta(&pt, rest, b.rest_eyes) {
+            if let Some(&h) = b.profile.get("Head") {
+                direct.insert(h, d_head);
+            }
+            if let Some(&nk) = b.profile.get("Neck") {
+                direct.insert(nk, slerp(&d_chest, &d_head, 0.5));
+            }
+        }
+        let mut world: Vec<Option<Q>> = vec![None; rig.nodes.len()];
+        let t = *f as f64 / take.fps;
+        for &i in &b.order {
+            let parent = rig.nodes[i].parent;
+            let pw = parent.and_then(|p| world[p]).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            let carried = match parent {
+                Some(p) => qnorm(qmul(pw, qconj(b.rest_world[p]))),
+                None => [0.0, 0.0, 0.0, 1.0],
+            };
+            let delta = if let Some(d) = direct.get(&i) {
+                Some(*d)
+            } else {
+                match b.rules.get(&i) {
+                    Some(Rule::Swing { child, from, to }) => match (pt(from), pt(to)) {
+                        (Some(a), Some(c)) => swing(carried, sub(b.rest_pos[*child], b.rest_pos[i]), sub(c, a)),
+                        _ => None,
+                    },
+                    Some(Rule::Upper { child, base, mid: m, end, hinge }) => match (pt(base), pt(m), pt(end)) {
+                        (Some(a), Some(c), Some(e)) => {
+                            let grand = b.rules.get(child).and_then(|r| if let Rule::Lower { child: g, .. } = r { Some(*g) } else { None });
+                            grand.and_then(|g| {
+                                let rest_dirs = (sub(b.rest_pos[*child], b.rest_pos[i]), sub(b.rest_pos[g], b.rest_pos[*child]), *hinge);
+                                upper_delta(carried, rest_dirs, sub(c, a), sub(e, c), opts)
+                            })
+                        }
+                        _ => None,
+                    },
+                    Some(Rule::Lower { child, from, to, hinge }) => match (pt(from), pt(to)) {
+                        (Some(a), Some(c)) => lower_delta(carried, sub(b.rest_pos[*child], b.rest_pos[i]), *hinge, sub(c, a)),
+                        _ => None,
+                    },
+                    None => None,
+                }
+            };
+            let keyed = delta.is_some();
+            let qw = match delta {
+                Some(d) => qnorm(qmul(d, b.rest_world[i])),
+                None => qnorm(qmul(carried, b.rest_world[i])),
+            };
+            world[i] = Some(qw);
+            if keyed {
+                let local = qnorm(qmul(qconj(pw), qw));
+                keys.entry(i).or_default().push((t, local));
+            }
+        }
+    }
+    let mut tracks = Vec::new();
+    let mut counts = BTreeMap::new();
+    let mut length = 0.0f64;
+    for (i, ks) in &keys {
+        let mut prev: Option<Q> = None;
+        let mut out = Vec::new();
+        for (t, q) in ks {
+            let q = match prev {
+                Some(p) if dot([p[0], p[1], p[2]], [q[0], q[1], q[2]]) + p[3] * q[3] < 0.0 => q.map(|x| -x),
+                _ => *q,
+            };
+            prev = Some(q);
+            length = length.max(*t);
+            out.push(json!({"t": t, "q_local": q, "ease": "linear"}));
+        }
+        counts.insert(rig.nodes[*i].name.clone(), out.len());
+        tracks.push(json!({"kind": "bone", "bone": rig.nodes[*i].name, "keys": out}));
+    }
+    let length = length.max(1.0 / take.fps);
+    let clip = json!({"format": crate::clip::FORMAT, "name": opts.name, "fps": take.fps, "length": length, "tracks": tracks, "events": []});
+    Ok(Solved { clip, frames: solved_frames, skipped_frames: skipped, keys: counts, preset: b.preset })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clip::Clip;
+    use crate::rig::Node;
+
+    fn axis(ax: V3, deg: f64) -> Q {
+        let a = norm(ax).unwrap();
+        let h = deg.to_radians() / 2.0;
+        [a[0] * h.sin(), a[1] * h.sin(), a[2] * h.sin(), h.cos()]
+    }
+
+    const BONES: [(&str, Option<usize>, V3); 22] = [
+        ("Root", None, [0.0, 0.0, 0.0]),
+        ("pelvis", Some(0), [0.0, 0.95, 0.0]),
+        ("spine_01", Some(1), [0.0, 0.1, 0.0]),
+        ("spine_02", Some(2), [0.0, 0.12, 0.0]),
+        ("spine_03", Some(3), [0.0, 0.14, 0.0]),
+        ("neck_01", Some(4), [0.0, 0.16, 0.0]),
+        ("head", Some(5), [0.0, 0.1, 0.02]),
+        ("clavicle_l", Some(4), [0.03, 0.12, 0.02]),
+        ("upperarm_l", Some(7), [0.14, -0.02, -0.02]),
+        ("lowerarm_l", Some(8), [0.2, -0.17, 0.0]),
+        ("hand_l", Some(9), [0.19, -0.16, 0.02]),
+        ("clavicle_r", Some(4), [-0.03, 0.12, 0.02]),
+        ("upperarm_r", Some(11), [-0.14, -0.02, -0.02]),
+        ("lowerarm_r", Some(12), [-0.2, -0.17, 0.0]),
+        ("hand_r", Some(13), [-0.19, -0.16, 0.02]),
+        ("thigh_l", Some(1), [0.09, -0.05, 0.0]),
+        ("calf_l", Some(15), [0.0, -0.43, 0.01]),
+        ("foot_l", Some(16), [0.0, -0.42, -0.03]),
+        ("thigh_r", Some(1), [-0.09, -0.05, 0.0]),
+        ("calf_r", Some(18), [0.0, -0.43, 0.01]),
+        ("foot_r", Some(19), [0.0, -0.42, -0.03]),
+        ("ball_l", Some(17), [0.0, -0.05, 0.13]),
+    ];
+
+    fn rig() -> Rig {
+        let mut nodes: Vec<Node> = BONES.iter().enumerate().map(|(k, &(n, p, t))| {
+            let q = if k == 0 { [0.0, 0.0, 0.0, 1.0] } else { qnorm(axis([(k % 3) as f64 + 0.3, 1.0, (k % 5) as f64 - 2.0], 4.0 * k as f64)) };
+            Node { name: n.into(), parent: p, matrix: None, q, t, s: [1.0; 3] }
+        }).collect();
+        nodes.push(Node { name: "ball_r".into(), parent: Some(20), matrix: None, q: [0.0, 0.0, 0.0, 1.0], t: [0.0, -0.05, 0.13], s: [1.0; 3] });
+        for (name, t) in [("eye_L", [0.032, 0.06, 0.08]), ("eye_R", [-0.032, 0.06, 0.08]), ("nose", [0.0, 0.02, 0.11])] {
+            nodes.push(Node { name: name.into(), parent: Some(6), matrix: None, q: [0.0, 0.0, 0.0, 1.0], t, s: [1.0; 3] });
+        }
+        let rw: Vec<Q> = globals(&nodes, &Pose::new()).iter().map(mat_q).collect();
+        let mut fixed = nodes.clone();
+        for (i, n) in fixed.iter_mut().enumerate() {
+            let pw = n.parent.map(|p| rw[p]).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            let extra = [[0.0, -0.05, 0.13], [0.032, 0.06, 0.08], [-0.032, 0.06, 0.08], [0.0, 0.02, 0.11]];
+            n.t = rot(qconj(pw), BONES.get(i).map(|b| b.2).unwrap_or_else(|| extra[i - BONES.len()]));
+        }
+        let names = fixed.iter().enumerate().map(|(i, n)| (n.name.clone(), i)).collect();
+        Rig { joints: (0..fixed.len()).collect(), nodes: fixed, names }
+    }
+
+    fn posed(r: &Rig, pose: &BTreeMap<&str, Q>) -> (Vec<V3>, Vec<Q>) {
+        let mut p = Pose::new();
+        for (n, q) in pose {
+            let i = r.names[*n];
+            p.insert(i, crate::rig::Override { q: Some(qnorm(qmul(r.nodes[i].q, *q))), t: None });
+        }
+        let g = globals(&r.nodes, &p);
+        (g.iter().map(position).collect(), g.iter().map(mat_q).collect())
+    }
+
+    fn take_from(r: &Rig, frames: &[Vec<V3>], swap: bool) -> Take3 {
+        let pick = |n: &str| -> &str {
+            match n {
+                "hip_l" => "thigh_l", "hip_r" => "thigh_r", "knee_l" => "calf_l", "knee_r" => "calf_r", "ankle_l" => "foot_l", "ankle_r" => "foot_r",
+                "toe_l" => "ball_l", "toe_r" => "ball_r", "shoulder_l" => "upperarm_l", "shoulder_r" => "upperarm_r", "elbow_l" => "lowerarm_l",
+                "elbow_r" => "lowerarm_r", "wrist_l" => "hand_l", "eye_l" => "eye_L", "eye_r" => "eye_R", "nose" => "nose", _ => "hand_r",
+            }
+        };
+        let names: Vec<String> = ["hip_l", "hip_r", "knee_l", "knee_r", "ankle_l", "ankle_r", "toe_l", "toe_r", "shoulder_l", "shoulder_r", "elbow_l", "elbow_r", "wrist_l", "wrist_r",
+                                  "eye_l", "eye_r", "nose"]
+            .iter().map(|s| s.to_string()).collect();
+        let frames = frames.iter().enumerate().map(|(f, pos)| {
+            (f as u64, names.iter().map(|n| {
+                let n = if swap { if n.ends_with("_l") { n.replace("_l", "_r") } else { n.replace("_r", "_l") } } else { n.clone() };
+                Some(pos[r.names[pick(&n)]])
+            }).collect())
+        }).collect();
+        Take3 { fps: 30.0, names, frames }
+    }
+
+    fn angle(a: Q, b: Q) -> f64 {
+        let d = qmul(qconj(a), b);
+        2.0 * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().atan2(d[3].abs()).to_degrees()
+    }
+
+    fn world_after(r: &Rig, clip: &Value, t: f64) -> Vec<Q> {
+        let c = Clip::from_json(clip).unwrap();
+        let s = c.sample(t, None).unwrap();
+        let mut p = Pose::new();
+        for (bone, q) in &s.rotations {
+            p.insert(r.names[bone], crate::rig::Override { q: Some(*q), t: None });
+        }
+        globals(&r.nodes, &p).iter().map(mat_q).collect()
+    }
+
+    fn limb_pose(k: f64) -> BTreeMap<&'static str, Q> {
+        let r = rig();
+        let g = globals(&r.nodes, &Pose::new());
+        let at = |bone: &str| position(&g[r.names[bone]]);
+        let local = |bone: &str, world: V3| rot(qconj(mat_q(&g[r.names[bone]])), norm(world).unwrap());
+        let elbow_l = local("lowerarm_l", cross(sub(at("lowerarm_l"), at("upperarm_l")), [0.0, 0.0, 1.0]));
+        let knee_r = local("calf_r", cross(sub(at("calf_r"), at("thigh_r")), [0.0, 0.0, -1.0]));
+        BTreeMap::from([
+            ("pelvis", axis([0.0, 1.0, 0.0], 30.0 * k)),
+            ("upperarm_l", axis([0.4, -1.0, 0.7], 50.0 * k)),
+            ("lowerarm_l", axis(elbow_l, 35.0 + 40.0 * k)),
+            ("thigh_r", axis([1.0, 0.2, -0.3], -45.0 * k)),
+            ("calf_r", axis(knee_r, 30.0 + 50.0 * k)),
+            ("head", axis([0.3, 1.0, -0.4], 35.0 * k)),
+        ])
+    }
+
+    #[test]
+    fn a_limb_pose_on_hinged_elbows_and_knees_comes_back_from_its_joint_points() {
+        let r = rig();
+        let poses: Vec<BTreeMap<&str, Q>> = (0..4).map(|k| limb_pose(k as f64 / 3.0)).collect();
+        let frames: Vec<Vec<V3>> = poses.iter().map(|p| posed(&r, p).0).collect();
+        let knee_only = posed(&r, &BTreeMap::from([("calf_r", limb_pose(0.0)["calf_r"])])).0;
+        assert!(knee_only[r.names["foot_r"]][2] < posed(&r, &BTreeMap::new()).0[r.names["foot_r"]][2] - 0.05, "the test's knee must bend the foot backward");
+        let solved = solve(&r, &take_from(&r, &frames, false), &Options::default()).unwrap();
+        assert_eq!(solved.preset, "game_engine");
+        assert_eq!(solved.frames, 4);
+        for (k, pose) in poses.iter().enumerate() {
+            let want = posed(&r, pose).1;
+            let got = world_after(&r, &solved.clip, k as f64 / 30.0);
+            for bone in ["pelvis", "upperarm_l", "lowerarm_l", "thigh_r", "calf_r", "head"] {
+                let i = r.names[bone];
+                assert!(angle(want[i], got[i]) < 1e-6, "frame {k} {bone}: {} degrees", angle(want[i], got[i]));
+            }
+        }
+    }
+
+    #[test]
+    fn sides_swapped_in_the_take_give_a_wrong_pose() {
+        let r = rig();
+        let pose = limb_pose(1.0);
+        let frames = vec![posed(&r, &pose).0];
+        let solved = solve(&r, &take_from(&r, &frames, true), &Options::default()).unwrap();
+        let want = posed(&r, &pose).1;
+        let got = world_after(&r, &solved.clip, 0.0);
+        let i = r.names["upperarm_l"];
+        assert!(angle(want[i], got[i]) > 10.0);
+    }
+
+    #[test]
+    fn a_frame_without_hips_or_shoulders_is_skipped() {
+        let r = rig();
+        let frames = vec![posed(&r, &limb_pose(0.5)).0];
+        let mut take = take_from(&r, &frames, false);
+        take.frames[0].1[0] = None;
+        let solved = solve(&r, &take, &Options::default()).unwrap();
+        assert_eq!(solved.skipped_frames, vec![0]);
+        assert_eq!(solved.frames, 0);
+    }
+
+    #[test]
+    fn camera_cv_points_turn_into_world_through_the_camera_basis() {
+        let v = json!({"format": TAKE_FORMAT, "fps": 30, "points": ["a"], "space": "camera_cv",
+                       "camera": {"basis_x": [0.5, 0.0, -0.8660254037844386], "basis_y": [0.0, 1.0, 0.0], "basis_z": [0.8660254037844386, 0.0, 0.5]},
+                       "frames": [{"f": 3, "p3": [[1.0, 2.0, 3.0, 0.9]]}, {"f": 4, "p3": [[1.0, 2.0, 3.0, 0.1]]}]});
+        let t = parse_take(&v, 0.5).unwrap();
+        let p = t.frames[0].1[0].unwrap();
+        let expect = [0.5 * 1.0 + 0.8660254037844386 * -3.0, -2.0, -0.8660254037844386 * 1.0 + 0.5 * -3.0];
+        for k in 0..3 {
+            assert!((p[k] - expect[k]).abs() < 1e-12, "{p:?} {expect:?}");
+        }
+        assert!(t.frames[1].1[0].is_none());
+    }
+}

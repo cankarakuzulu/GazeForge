@@ -2,7 +2,9 @@
 #![allow(clippy::too_many_arguments, clippy::needless_range_loop, clippy::type_complexity, clippy::neg_cmp_op_on_partial_ord, clippy::needless_borrow)]
 
 pub mod cancel;
+pub mod capture;
 pub mod clip;
+pub mod clip_compare;
 pub mod clip_edit;
 pub mod clip_glb;
 pub mod clip_retarget;
