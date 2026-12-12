@@ -71,7 +71,7 @@ async function imageRgba(gltf, imageIndex) {
 }
 
 function mount(root, api) {
-  const S = { rig: null, name: "", degrees: {}, root: null, moves: new Map(), bone: "", drawn: 0, textures: [], pending: false, joints: true, turn: 1, shown: new Set(), rings: true, ringR: 0.08, globals: null, grab: null, ik: null, ikArm: false, keepEnd: true, morph: { weights: new Map(), face: new Map() } };
+  const S = { rig: null, name: "", degrees: {}, root: null, moves: new Map(), bone: "", drawn: 0, textures: [], pending: false, joints: true, turn: 1, shown: new Set(), rings: true, ringR: 0.08, globals: null, grab: null, ik: null, ikArm: false, keepEnd: true, morph: { weights: new Map(), face: new Map() }, sampled: new Set(), sampledMoves: new Set() };
   const status = el("div", { class: "muted" }, tr("pose.status_empty"));
   const glbInput = el("input", { type: "file", accept: ".glb", "aria-label": tr("pose.load_character") });
   const loadRow = el("label", { class: "row" }, `${tr("pose.load_character")} `);
@@ -157,7 +157,10 @@ function mount(root, api) {
   ikBox.append(ikChain, ikPickRow, keepRow, swivelRow, ikStatus);
   root.append(status, loadRow, turnRow, onlyRow, boneRow, hint, sliderBox, tools, ikBox, fileRow, poseRow);
   const hooks = { load: [], edit: [], select: [] };
-  const edited = (bones) => { for (const f of hooks.edit) f(bones.filter(Boolean)); };
+  const edited = (bones) => {
+    for (const b of bones) { S.sampled.delete(b); S.sampledMoves.delete(b); }
+    for (const f of hooks.edit) f(bones.filter(Boolean));
+  };
 
   const current = (bone) => S.degrees[bone] || [0, 0, 0];
   const setAxis = (bone, a, v) => {
@@ -172,6 +175,7 @@ function mount(root, api) {
   };
   const setAll = (degrees) => {
     S.degrees = JSON.parse(JSON.stringify(degrees));
+    S.sampled = new Set();
     syncSliders();
     schedule();
   };
@@ -348,6 +352,10 @@ function mount(root, api) {
       return api.toClient([S.turn * m[3], -S.turn * m[11], m[7]], r.left + r.width / 2, r.top + r.height / 2);
     },
     ik: () => (S.ik ? { miss: S.ik.miss, reachable: S.ik.reachable, swivel: S.ik.swivel } : null),
+    weights: () => (S.rig ? Object.fromEntries(S.rig.meshes.filter((m) => m.targetNames.length).map((m) => {
+      const w = weightsOf(m);
+      return [m.name, Object.fromEntries(m.targetNames.map((n, k) => [n, w[k]]))];
+    })) : null),
     meshWorld: (name) => {
       const k = S.rig ? S.rig.meshes.findIndex((m) => m.name === name) : -1;
       if (k < 0) return null;
@@ -479,6 +487,8 @@ function mount(root, api) {
     S.root = null;
     S.moves = new Map();
     S.morph = { weights: new Map(), face: new Map() };
+    S.sampled = new Set();
+    S.sampledMoves = new Set();
     S.bone = "";
     S.turn = facesBack(rig) ? -1 : 1;
     turnBox.checked = S.turn < 0;
@@ -622,18 +632,30 @@ function mount(root, api) {
     },
     showSample: (s) => {
       S.morph = { weights: s.weights || new Map(), face: s.face || new Map() };
+      const turned = new Set(), moved = new Set();
       for (const [name, q] of s.rotations) {
         const i = restIndex(name);
         if (i < 0) continue;
-        const d = qEulerNear(qmul(qconj(S.rig.rest[i].q), q), current(name));
+        const was = current(name);
+        const d = qEulerNear(qmul(qconj(S.rig.rest[i].q), q), was);
         if (d.every((x) => Math.abs(x) < 1e-9)) delete S.degrees[name]; else S.degrees[name] = d;
+        if (S.sampled.has(name) || d.some((x, k) => Math.abs(x - was[k]) > 1e-9)) turned.add(name);
       }
+      for (const name of S.sampled) if (!turned.has(name)) delete S.degrees[name];
+      S.sampled = turned;
       for (const [name, t] of s.translations) {
         const i = restIndex(name);
         if (i < 0) continue;
         if (!S.moves.size && (!S.root || S.root.name === name)) S.root = { name, t: t.map((x, k) => x - S.rig.rest[i].t[k]) };
         else S.moves.set(name, t.slice());
+        moved.add(name);
       }
+      for (const name of S.sampledMoves) {
+        if (moved.has(name)) continue;
+        if (S.root && S.root.name === name) S.root = null;
+        else S.moves.delete(name);
+      }
+      S.sampledMoves = moved;
       syncSliders();
       schedule();
     },

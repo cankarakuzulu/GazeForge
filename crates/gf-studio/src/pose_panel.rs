@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
@@ -78,6 +78,8 @@ pub struct BodyPose {
     pub value_shown: Option<Pick>,
     pub morph_weights: BTreeMap<(String, String), f64>,
     pub morph_face: BTreeMap<String, f64>,
+    pub sampled: BTreeSet<String>,
+    pub sampled_moves: BTreeSet<String>,
 }
 
 impl Default for BodyPose {
@@ -136,6 +138,8 @@ impl Default for BodyPose {
             value_shown: None,
             morph_weights: BTreeMap::new(),
             morph_face: BTreeMap::new(),
+            sampled: BTreeSet::new(),
+            sampled_moves: BTreeSet::new(),
         }
     }
 }
@@ -294,6 +298,8 @@ impl World {
         b.picks.clear();
         b.morph_weights.clear();
         b.morph_face.clear();
+        b.sampled.clear();
+        b.sampled_moves.clear();
         let meshes = c.morph_meshes();
         if !meshes.contains_key(&b.morph_mesh) {
             b.morph_mesh = meshes.keys().next().cloned().unwrap_or_default();
@@ -376,20 +382,35 @@ impl World {
         let b = &mut self.body;
         b.morph_weights = s.weights.clone();
         b.morph_face = s.face.clone();
+        let mut turned = BTreeSet::new();
         for (name, q) in &s.rotations {
             let Some(&i) = c.by_name.get(name) else { continue };
-            let d = q_euler_near(qmul(qconj(c.nodes[i].q), *q), b.current(name));
+            let was = b.current(name);
+            let d = q_euler_near(qmul(qconj(c.nodes[i].q), *q), was);
             if d.iter().all(|x| x.abs() < 1e-9) {
                 b.degrees.remove(name);
             } else {
                 b.degrees.insert(name.clone(), d);
             }
+            if b.sampled.contains(name) || d.iter().zip(was).any(|(x, y)| (x - y).abs() > 1e-9) {
+                turned.insert(name.clone());
+            }
         }
+        for name in b.sampled.difference(&turned) {
+            b.degrees.remove(name);
+        }
+        b.sampled = turned;
+        let mut moved = BTreeSet::new();
         for (name, t) in &s.translations {
             if c.by_name.contains_key(name) {
                 b.moves.insert(name.clone(), *t);
+                moved.insert(name.clone());
             }
         }
+        for name in b.sampled_moves.difference(&moved) {
+            b.moves.remove(name);
+        }
+        b.sampled_moves = moved;
         b.shown_sample = b.states.get(&b.rev).is_none_or(|s| s.degrees != b.degrees || s.moves != b.moves);
         b.dirty = true;
     }
@@ -459,6 +480,7 @@ impl World {
         let label = trf("pose.undo_bone", &[("bone", &bone)]);
         let bone = bone.to_string();
         self.pose_edit(label, move |b| {
+            b.sampled.remove(&bone);
             if d.iter().all(|x| *x == 0.0) {
                 b.degrees.remove(&bone);
             } else {
@@ -475,11 +497,15 @@ impl World {
                 self.pose_edit(trf("pose.undo_reset_bone", &[("bone", &name)]), move |b| {
                     b.degrees.remove(&name);
                     b.moves.remove(&name);
+                    b.sampled.remove(&name);
+                    b.sampled_moves.remove(&name);
                 });
             }
             None => self.pose_edit(tr("pose.undo_reset_all").to_string(), |b| {
                 b.degrees.clear();
                 b.moves.clear();
+                b.sampled.clear();
+                b.sampled_moves.clear();
             }),
         }
     }
@@ -544,6 +570,8 @@ impl World {
         self.pose_edit(trf("pose.undo_load", &[("name", &name)]), move |b| {
             b.degrees = degrees;
             b.moves = moves;
+            b.sampled.clear();
+            b.sampled_moves.clear();
         });
         self.journal_flush();
         Ok(())
