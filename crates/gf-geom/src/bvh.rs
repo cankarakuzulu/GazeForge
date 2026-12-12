@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::capture::{EAR_NOSE_PITCH_DEG, Take3, pitched, rest_body};
+use crate::capture::{EAR_NOSE_PITCH_DEG, HAND_POINTS, Take3, finger_profiles, pitched, rest_body};
 use crate::clip_retarget::detect;
 use crate::rig::{Node, Pose, Rig, globals, mat_q, qmul, qnorm};
 
@@ -200,6 +200,17 @@ pub fn to_take(b: &Bvh, up_z: bool) -> Result<Imported, String> {
     };
     let mut names: Vec<String> = points.iter().map(|(n, _)| n.to_string()).collect();
     names.extend(["ear_l", "ear_r", "nose"].map(String::from));
+    let mut fingers: Vec<([&str; 4], [usize; 3], V3)> = Vec::new();
+    for (k, side) in ["Left", "Right"].iter().enumerate() {
+        for f in 0..5 {
+            let bones = finger_profiles(side, f).map(|p| profile.get(p.as_str()).copied());
+            if let [Some(a), Some(b), Some(c)] = bones {
+                let past = std::array::from_fn(|i| rest[c][i * 4 + 3] - rest[b][i * 4 + 3]);
+                fingers.push((HAND_POINTS[k][f], [a, b, c], past));
+            }
+        }
+    }
+    names.extend(fingers.iter().flat_map(|(p, _, _)| p.map(String::from)));
     let mut frames = Vec::with_capacity(b.frames.len());
     for (f, row) in b.frames.iter().enumerate() {
         let g = globals(&rig.nodes, &b.pose(row));
@@ -222,6 +233,11 @@ pub fn to_take(b: &Bvh, up_z: bool) -> Result<Imported, String> {
                 pts.push(Some([c[0] + nose[0], c[1] + nose[1], c[2] + nose[2]]));
             }
             None => pts.extend([None, None, None]),
+        }
+        for (_, [a, b, c], past) in &fingers {
+            pts.extend([*a, *b, *c].map(|i| Some(pos(i))));
+            let m = &g[*c];
+            pts.push(Some(fix(std::array::from_fn(|r| m[r * 4] * past[0] + m[r * 4 + 1] * past[1] + m[r * 4 + 2] * past[2] + m[r * 4 + 3]))));
         }
         frames.push((f as u64, pts));
     }

@@ -113,7 +113,7 @@ pub fn capture_solve_input() -> Value {
     obj(
         json!({"take": text("path of a gazeforge-take/1 file whose frames carry 3D points (p3: [x, y, z, visibility] per point; space world or camera_cv, optional camera basis)"),
                "character": text("path of the character .glb (a humanoid rig the humanoid map knows)"),
-               "out": text("path to write the clip (gazeforge-anim/1, one key per solved frame)"),
+               "out": text("path to write the clip (gazeforge-anim/1; one key per solved frame before reduce)"),
                "name": text("clip name (default capture)"),
                "min_vis": text("points under this visibility are not used (0 to 1, default 0.5)"),
                "smooth": text("smooth the points over frames before the solve: a centred local line fit, Gaussian weights of this many frames (sigma; default 2, 0 = off)"),

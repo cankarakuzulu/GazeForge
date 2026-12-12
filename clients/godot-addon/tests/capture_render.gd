@@ -4,6 +4,15 @@ extends SceneTree
 # Renders ANIMATION frame by frame (seek(f / FPS)) from two cameras ("front" on +Z, "side" 60 degrees about Y), 720x1280,
 # to OUT_DIR/<camera>/NNNN.png, and writes OUT_DIR/truth.json: per frame, every skeleton bone's scene position and its
 # pixel in each camera (Camera3D.unproject_position; behind = is_position_behind). Prints CAPTURE REF {json}.
+# A finger's last bone (no children) also gets "<name>_tip": its parent-to-bone rest offset, continued past the bone.
+
+func is_digit(name: String) -> bool:
+	var n := name.to_lower()
+	for d in ["thumb", "index", "middle", "ring", "pinky", "little"]:
+		if n.contains(d):
+			return true
+	return false
+
 
 const W := 720
 const H := 1280
@@ -107,6 +116,13 @@ func run() -> void:
 			var sk := s as Skeleton3D
 			for b in sk.get_bone_count():
 				bones[sk.get_bone_name(b)] = (sk.global_transform * sk.get_bone_global_pose(b)).origin
+			for b in sk.get_bone_count():
+				var parent := sk.get_bone_parent(b)
+				if parent < 0 or not sk.get_bone_children(b).is_empty() or not is_digit(sk.get_bone_name(b)):
+					continue
+				var rest := sk.get_bone_global_rest(b)
+				var past := rest.basis.inverse() * (rest.origin - sk.get_bone_global_rest(parent).origin)
+				bones[sk.get_bone_name(b) + "_tip"] = sk.global_transform * (sk.get_bone_global_pose(b) * past)
 		var entry := {"f": f, "t": f / fps, "bones": {}}
 		for name in bones:
 			var p: Vector3 = bones[name]

@@ -114,7 +114,8 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
   anim-capture-solve --take TAKE.json --character CHARACTER.glb --out CLIP.json [--name NAME] [--min-vis 0.5] [--smooth 2] [--ground on|off]
                      [--reduce on|off] [--reduce-deg 0.5] [--reduce-mm 2]
               a capture take (gazeforge-take/1 with 3D points per frame) as a clip: hips, spine, head and limb
-              rotations from the points, one key per frame; frames without hips and shoulders are skipped;
+              rotations from the points (with hand points also the hands and fingers), one key per frame; frames without
+              hips and shoulders are skipped;
               --smooth: a centred line fit over frames (Gaussian sigma in frames, 0 = off);
               --ground (on by default): foot contacts hold the foot on the floor (reach tracks), the hips move up and
               down to put the highest contact foot on the floor within every contact foot's reach, in place;

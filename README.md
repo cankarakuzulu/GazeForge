@@ -1017,12 +1017,16 @@ gazeforge anim-compare --a CLIP.json --b CLIP.json [--character CHARACTER.glb] [
 
 `anim-capture-solve` turns a capture take into a clip (body capture from video, in work). A take
 (`gazeforge-take/1`) holds, per frame, named body points (`nose`, `eye_l`, `ear_l`, `shoulder_l`, `elbow_l`,
-`wrist_l`, `hip_l`, `knee_l`, `ankle_l`, `toe_l` and their `_r` sides, each on the person's own side) as `p3: [x, y,
-z, visibility]`, in `world` space (y up, the person faces +Z) or `camera_cv` space (x right, y down, z away from the
+`wrist_l`, `hip_l`, `knee_l`, `ankle_l`, `toe_l` and their `_r` sides, each on the person's own side; optionally 20
+points per hand, `thumb1_l` to `thumb4_l`, `index1_l`, `middle1_l`, `ring1_l`, `little1_l` and so on, 1 the base joint
+and 4 the tip) as `p3: [x, y, z, visibility]`, in `world` space (y up, the person faces +Z) or `camera_cv` space (x right, y down, z away from the
 camera) with an optional camera basis. The hips and the chest follow the hip and shoulder lines and the spine bones
 share the turn between them; the head follows the ears (or the eyes) and the nose; an upper arm or thigh follows its
-joint points with its twist set by the elbow or knee bend plane, and the forearm or shin turns about that hinge. The
-result has one rotation key per frame. Before the solve the points are smoothed over frames with a centred line fit
+joint points with its twist set by the elbow or knee bend plane, and the forearm or shin turns about that hinge. With
+hand points, the hand follows the wrist-to-middle-knuckle line and the index-to-little knuckle line, and each finger
+is solved like a limb: its base bone takes its twist from the bend plane of its first three points, and the bones
+below turn about a hinge that lies in the palm plane. The solve makes one rotation key per frame; `--reduce` (on by
+default, below) then removes keys. Before the solve the points are smoothed over frames with a centred line fit
 (`--smooth`, Gaussian weights, sigma 2 frames by default; a straight path stays exact). With `--ground on` (the
 default) a foot is in contact where its lowest point (ankle or toe) is near the lowest foot point of the frame and
 it moves slowly against the hips (both measured relative to the body, so a tracker that shakes the whole body does
@@ -1031,8 +1035,8 @@ contact's median place, blended in and out over 3 frames. The hips get a move tr
 solved legs is put on the floor (the lowest foot when no foot is in contact), and the hips never go higher than a
 contact foot can reach. The clip stays in place: the hips go up and down but do not travel. The report lists the
 contact frames. `anim-compare` also reports `step`,
-how much the error changes from one frame to the next (jitter). Limits: no hips travel, no fingers
-yet; a jump is not seen (the lowest foot is on the floor in every frame); the forearm and shin twist stays at rest; a frame without both hips and both shoulders is skipped.
+how much the error changes from one frame to the next (jitter). Limits: no hips travel; a finger's
+turn about its own axis is set by the hinge rule, not seen in the points; a jump is not seen (the lowest foot is on the floor in every frame); the forearm and shin twist stays at rest; a frame without both hips and both shoulders is skipped.
 
 `anim-reduce` removes keys from a clip: on each bone and move track whose keys are all linear, a key is kept only
 where leaving it out would move the track more than the tolerance (0.5 degrees, 2 mm by default) at one of its key
@@ -1044,7 +1048,8 @@ with `anim-compare --character`).
 take, so `anim-capture-solve` puts the motion on any humanoid rig. The joint names must fit one humanoid map: game
 engine, Mixamo (with or without the `mixamorig:` prefix), MakeHuman default or CMU. Units do not matter (the solve
 measures against the take's own leg length); `--up z` is for files written Z up, as Blender writes them. The ears
-and nose come from the head joint's turn. Fingers are not read yet.
+and nose come from the head joint's turn. Finger joints, where the file has all three of a finger, become the hand
+points; the tip continues the last finger joint's rest offset past it.
 
 `anim-compare` measures two clips against each other: the angle between their bone rotations at every frame of the
 first, as median, 95th percentile and maximum per bone and overall (local, and world with `--character`).

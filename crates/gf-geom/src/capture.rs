@@ -177,6 +177,23 @@ enum Rule {
     Upper { child: usize, base: &'static str, mid: &'static str, end: &'static str, hinge: V3 },
     Lower { child: usize, from: &'static str, to: &'static str, hinge: V3 },
     Swing { child: usize, from: &'static str, to: &'static str },
+    Last { rest: V3, from: &'static str, to: &'static str, hinge: V3 },
+    Frame { rest: (V3, V3), along: (&'static str, &'static str), across: (&'static str, &'static str) },
+}
+
+pub const FINGERS: [&str; 5] = ["thumb", "index", "middle", "ring", "little"];
+
+pub const HAND_POINTS: [[[&str; 4]; 5]; 2] = [
+    [["thumb1_l", "thumb2_l", "thumb3_l", "thumb4_l"], ["index1_l", "index2_l", "index3_l", "index4_l"], ["middle1_l", "middle2_l", "middle3_l", "middle4_l"],
+     ["ring1_l", "ring2_l", "ring3_l", "ring4_l"], ["little1_l", "little2_l", "little3_l", "little4_l"]],
+    [["thumb1_r", "thumb2_r", "thumb3_r", "thumb4_r"], ["index1_r", "index2_r", "index3_r", "index4_r"], ["middle1_r", "middle2_r", "middle3_r", "middle4_r"],
+     ["ring1_r", "ring2_r", "ring3_r", "ring4_r"], ["little1_r", "little2_r", "little3_r", "little4_r"]],
+];
+
+pub fn finger_profiles(side: &str, finger: usize) -> [String; 3] {
+    let f = ["Thumb", "Index", "Middle", "Ring", "Little"][finger];
+    let parts = if finger == 0 { ["Metacarpal", "Proximal", "Distal"] } else { ["Proximal", "Intermediate", "Distal"] };
+    parts.map(|p| format!("{side}{f}{p}"))
 }
 
 struct Bound {
@@ -253,6 +270,27 @@ fn bind(rig: &Rig) -> Result<Bound, String> {
             let hinge = norm(cross(sub(rest_pos[b], rest_pos[a]), toward)).ok_or(format!("capture solve: the rig's {side}{upper} points along the body's forward axis"))?;
             rules.insert(a, Rule::Upper { child: b, base: pts[0], mid: pts[1], end: pts[2], hinge });
             rules.insert(b, Rule::Lower { child: c, from: pts[1], to: pts[2], hinge });
+        }
+        let k = if side == "Left" { 0 } else { 1 };
+        let wrist = pick("wrist_l", "wrist_r");
+        let hand = need(&format!("{side}Hand"))?;
+        let bones: Vec<[Option<usize>; 3]> = (0..5).map(|f| finger_profiles(side, f).map(|p| profile.get(p.as_str()).copied())).collect();
+        'hand: {
+            let (Some(m), Some(ix), Some(lt)) = (bones[2][0], bones[1][0], bones[4][0]) else {
+                break 'hand;
+            };
+            let rest = (sub(rest_pos[m], rest_pos[hand]), sub(rest_pos[ix], rest_pos[lt]));
+            rules.insert(hand, Rule::Frame { rest, along: (wrist, HAND_POINTS[k][2][0]), across: (HAND_POINTS[k][1][0], HAND_POINTS[k][4][0]) });
+            let palm = norm(cross(rest.0, rest.1)).map(|n| if side == "Left" { n } else { n.map(|x| -x) }).ok_or(format!("capture solve: the rig's {side}Hand knuckles line up with its middle finger"))?;
+            for (f, chain) in bones.iter().enumerate() {
+                let p = HAND_POINTS[k][f];
+                let [Some(a), Some(b), Some(c)] = *chain else { continue };
+                let hinge = |i: usize, dir: V3| norm(cross(dir, palm)).ok_or(format!("capture solve: the rig's {} points out of the palm", rig.nodes[i].name));
+                let last = sub(rest_pos[c], rest_pos[b]);
+                rules.insert(a, Rule::Upper { child: b, base: p[0], mid: p[1], end: p[2], hinge: hinge(a, sub(rest_pos[b], rest_pos[a]))? });
+                rules.insert(b, Rule::Lower { child: c, from: p[1], to: p[2], hinge: hinge(b, last)? });
+                rules.insert(c, Rule::Last { rest: last, from: p[2], to: p[3], hinge: hinge(c, last)? });
+            }
         }
         if let Some(&toes) = profile.get(format!("{side}Toes").as_str()) {
             rules.insert(need(&format!("{side}Foot"))?, Rule::Swing { child: toes, from: pick("ankle_l", "ankle_r"), to: pick("toe_l", "toe_r") });
@@ -362,6 +400,14 @@ pub fn solve(rig: &Rig, take: &Take3, opts: &Options) -> Result<Solved, String> 
                                 upper_delta(carried, rest_dirs, sub(c, a), sub(e, c), opts)
                             })
                         }
+                        _ => None,
+                    },
+                    Some(Rule::Last { rest: r, from, to, hinge }) => match (pt(from), pt(to)) {
+                        (Some(a), Some(c)) => lower_delta(carried, *r, *hinge, sub(c, a)),
+                        _ => None,
+                    },
+                    Some(Rule::Frame { rest: (ra, rc), along, across }) => match (pt(along.0), pt(along.1), pt(across.0), pt(across.1)) {
+                        (Some(a), Some(c), Some(x), Some(y)) => match2(*ra, *rc, sub(c, a), sub(x, y)),
                         _ => None,
                     },
                     Some(Rule::Lower { child, from, to, hinge }) => match (pt(from), pt(to)) {
@@ -740,6 +786,99 @@ mod tests {
                 let i = r.names[bone];
                 assert!(angle(want[i], got[i]) < 1e-6, "frame {k} {bone}: {} degrees", angle(want[i], got[i]));
             }
+        }
+    }
+
+    const DIGITS: [(&str, V3, V3); 5] = [
+        ("thumb", [0.02, -0.03, 0.04], [0.3, -0.5, 0.6]),
+        ("index", [0.07, -0.07, 0.03], [0.6, -0.6, 0.05]),
+        ("middle", [0.075, -0.075, 0.0], [0.6, -0.62, 0.0]),
+        ("ring", [0.07, -0.07, -0.02], [0.58, -0.6, -0.05]),
+        ("pinky", [0.06, -0.06, -0.04], [0.55, -0.6, -0.1]),
+    ];
+
+    fn hand_rig() -> Rig {
+        let mut nodes = rig().nodes;
+        let mut add = |name: String, parent: usize, world_offset: V3, k: usize| {
+            let rw: Vec<Q> = globals(&nodes, &Pose::new()).iter().map(mat_q).collect();
+            let q = qnorm(axis([1.0, (k % 4) as f64 - 1.5, 0.5], 7.0 * k as f64));
+            nodes.push(Node { name, parent: Some(parent), matrix: None, q, t: rot(qconj(rw[parent]), world_offset), s: [1.0; 3] });
+            nodes.len() - 1
+        };
+        let hand = 10;
+        for (f, (name, base, dir)) in DIGITS.iter().enumerate() {
+            let d = norm(*dir).unwrap().map(|x| x * 0.03);
+            let mut parent = add(format!("{name}_01_l"), hand, *base, 3 * f + 1);
+            for j in 2..=3 {
+                parent = add(format!("{name}_0{j}_l"), parent, d, 3 * f + j);
+            }
+            add(format!("{name}_tip_l"), parent, d, 3 * f + 4);
+        }
+        let names = nodes.iter().enumerate().map(|(i, n)| (n.name.clone(), i)).collect();
+        Rig { joints: (0..nodes.len()).collect(), nodes, names }
+    }
+
+    fn hand_pose(r: &Rig, curl: f64) -> BTreeMap<String, Q> {
+        let g = globals(&r.nodes, &Pose::new());
+        let at = |b: &str| position(&g[r.names[b]]);
+        let palm = norm(cross(sub(at("middle_01_l"), at("hand_l")), sub(at("index_01_l"), at("pinky_01_l")))).unwrap();
+        let mut pose = BTreeMap::from([("hand_l".to_string(), axis([0.3, 1.0, -0.5], 35.0 * curl))]);
+        for (f, (name, _, _)) in DIGITS.iter().enumerate() {
+            let bend = if *name == "index" { 0.0 } else { curl * (40.0 + 8.0 * f as f64) };
+            for j in 1..=3 {
+                let bone = format!("{name}_0{j}_l");
+                let next = if j < 3 { format!("{name}_0{}_l", j + 1) } else { format!("{name}_tip_l") };
+                let hinge = rot(qconj(mat_q(&g[r.names[bone.as_str()]])), norm(cross(sub(at(&next), at(&bone)), palm)).unwrap());
+                pose.insert(bone, axis(hinge, bend * [1.0, 1.3, 0.8][j - 1]));
+            }
+        }
+        pose
+    }
+
+    #[test]
+    fn a_curled_hand_comes_back_from_its_finger_points_and_a_hand_without_fingers_is_left_alone() {
+        let r = hand_rig();
+        let pose_points = |pose: &BTreeMap<String, Q>| {
+            let p: BTreeMap<&str, Q> = pose.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+            posed(&r, &p)
+        };
+        let poses: Vec<BTreeMap<String, Q>> = (0..4).map(|k| hand_pose(&r, k as f64 / 3.0)).collect();
+        let frames: Vec<Vec<V3>> = poses.iter().map(|p| pose_points(p).0).collect();
+        let mut take = take_from(&r, &frames, false);
+        for (f, (name, _, _)) in DIGITS.iter().enumerate() {
+            for j in 0..4 {
+                let bone = if j < 3 { format!("{name}_0{}_l", j + 1) } else { format!("{name}_tip_l") };
+                take.names.push(HAND_POINTS[0][f][j].to_string());
+                for (k, fr) in take.frames.iter_mut().enumerate() {
+                    fr.1.push(Some(frames[k][r.names[bone.as_str()]]));
+                }
+            }
+        }
+        let solved = solve(&r, &take, &Options::default()).unwrap();
+        assert!(solved.keys.contains_key("thumb_03_l") && !solved.keys.contains_key("hand_r"), "{:?}", solved.keys.keys().collect::<Vec<_>>());
+        for (k, pose) in poses.iter().enumerate() {
+            let want = pose_points(pose);
+            let got = world_after(&r, &solved.clip, k as f64 / 30.0);
+            let mut p = Pose::new();
+            let c = Clip::from_json(&solved.clip).unwrap().sample(k as f64 / 30.0, None).unwrap();
+            for (bone, q) in &c.rotations {
+                p.insert(r.names[bone], crate::rig::Override { q: Some(*q), t: None });
+            }
+            let got_pos: Vec<V3> = globals(&r.nodes, &p).iter().map(position).collect();
+            for (name, _, _) in DIGITS {
+                for j in ["01", "02", "03", "tip"] {
+                    let bone = if j == "tip" { format!("{name}_tip_l") } else { format!("{name}_{j}_l") };
+                    let i = r.names[bone.as_str()];
+                    let d = dot(sub(got_pos[i], want.0[i]), sub(got_pos[i], want.0[i])).sqrt();
+                    assert!(d < 1e-9, "frame {k} {bone}: {d} m");
+                }
+                for j in 1..=3 {
+                    let i = r.names[format!("{name}_0{j}_l").as_str()];
+                    assert!(angle(want.1[i], got[i]) < 1e-6, "frame {k} {name}_0{j}_l: {} degrees", angle(want.1[i], got[i]));
+                }
+            }
+            let h = r.names["hand_l"];
+            assert!(angle(want.1[h], got[h]) < 1e-6, "frame {k} hand_l: {} degrees", angle(want.1[h], got[h]));
         }
     }
 
