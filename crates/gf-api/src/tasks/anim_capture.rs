@@ -92,6 +92,24 @@ pub fn reduce_command(opts: &Options) -> Result<Value, String> {
     Ok(json!({"ok": true, "command": "anim-reduce", "clip": path, "out": out, "reduced": reduced_report(&r, &t)}))
 }
 
+pub fn bvh_take_command(opts: &Options) -> Result<Value, String> {
+    super::only(opts, "anim-bvh-take", &[&["bvh", "out", "up"]])?;
+    let path = opts.get("bvh").ok_or("anim-bvh-take needs --bvh FILE.bvh")?;
+    let out = opts.get("out").ok_or("anim-bvh-take needs --out TAKE.json")?;
+    let up_z = match opts.get("up").map(String::as_str) {
+        None | Some("y") => false,
+        Some("z") => true,
+        Some(v) => return Err(format!("anim-bvh-take: --up is y or z ({v})")),
+    };
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let b = gf_geom::bvh::parse(&text)?;
+    let i = gf_geom::bvh::to_take(&b, up_z)?;
+    let frames: Vec<Value> = i.take.frames.iter().map(|(f, pts)| json!({"f": f, "p3": pts.iter().map(|p| p.map(|q| json!([q[0], q[1], q[2], 1.0])).unwrap_or(Value::Null)).collect::<Vec<_>>()})).collect();
+    let take = json!({"format": capture::TAKE_FORMAT, "fps": i.take.fps, "points": i.take.names, "space": "world", "source": {"bvh": path, "preset": i.preset}, "frames": frames});
+    std::fs::write(out, serde_json::to_string(&take).map_err(|e| e.to_string())?).map_err(|e| format!("{out}: {e}"))?;
+    Ok(json!({"ok": true, "command": "anim-bvh-take", "bvh": path, "out": out, "preset": i.preset, "joints": i.joints, "frames": i.frames, "fps": i.take.fps, "missing": i.missing}))
+}
+
 pub fn compare_command(opts: &Options) -> Result<Value, String> {
     super::only(opts, "anim-compare", &[&["a", "b", "character", "bones", "out"]])?;
     let a = read_clip(opts.get("a").ok_or("anim-compare needs --a CLIP.json")?)?;

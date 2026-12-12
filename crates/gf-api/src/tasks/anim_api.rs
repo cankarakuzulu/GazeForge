@@ -156,6 +156,24 @@ pub fn reduce(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
     run(input, super::anim_capture::reduce_command)
 }
 
+pub fn bvh_take_input() -> Value {
+    obj(
+        json!({"bvh": text("path of the BVH file"),
+               "out": text("path to write the take (gazeforge-take/1, world space)"),
+               "up": text("the file's up axis: y (default, the BVH convention) or z")}),
+        &["bvh", "out"],
+    )
+}
+
+pub fn bvh_take_output() -> Value {
+    shape(json!({"out": {"type": "string"}, "preset": {"type": "string"}, "joints": {"type": "integer"}, "frames": {"type": "integer"}, "fps": {"type": "number"},
+                 "missing": {"description": "humanoid bones the take needs that the file does not have (their points are left empty)"}}))
+}
+
+pub fn bvh_take(_: &Ctx, input: &Value) -> Result<Value, ApiError> {
+    run(input, super::anim_capture::bvh_take_command)
+}
+
 pub fn compare_input() -> Value {
     obj(
         json!({"a": text("path of the first clip (its frame times are the ones compared)"),

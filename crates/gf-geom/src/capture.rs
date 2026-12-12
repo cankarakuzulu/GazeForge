@@ -267,14 +267,14 @@ fn bind(rig: &Rig) -> Result<Bound, String> {
     Ok(Bound { order, rest_world, rest_pos, profile, rules, spine, preset, body, rest_eyes })
 }
 
-struct Body {
-    left: V3,
-    up: V3,
-    forward: V3,
+pub(crate) struct Body {
+    pub(crate) left: V3,
+    pub(crate) up: V3,
+    pub(crate) forward: V3,
     shoulders: V3,
 }
 
-fn rest_body(rest_pos: &[V3], profile: &BTreeMap<&'static str, usize>) -> Result<Body, String> {
+pub(crate) fn rest_body(rest_pos: &[V3], profile: &BTreeMap<&'static str, usize>) -> Result<Body, String> {
     let p = |n: &str| rest_pos[profile[n]];
     let left = norm(sub(p("LeftUpperLeg"), p("RightUpperLeg"))).ok_or("capture solve: the rig's hips have no width")?;
     let up = norm(sub(mid(p("LeftUpperArm"), p("RightUpperArm")), mid(p("LeftUpperLeg"), p("RightUpperLeg")))).ok_or("capture solve: the rig's torso has no height")?;
@@ -283,10 +283,10 @@ fn rest_body(rest_pos: &[V3], profile: &BTreeMap<&'static str, usize>) -> Result
     Ok(Body { left, up, forward, shoulders })
 }
 
-const EAR_NOSE_PITCH_DEG: f64 = 10.0;
+pub(crate) const EAR_NOSE_PITCH_DEG: f64 = 10.0;
 const EYE_NOSE_PITCH_DEG: f64 = 45.0;
 
-fn pitched(rest: &Body, deg: f64) -> V3 {
+pub(crate) fn pitched(rest: &Body, deg: f64) -> V3 {
     let (s, c) = deg.to_radians().sin_cos();
     let down = cross(rest.left, rest.forward);
     [rest.forward[0] * c + down[0] * s, rest.forward[1] * c + down[1] * s, rest.forward[2] * c + down[2] * s]

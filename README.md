@@ -1011,6 +1011,7 @@ under `skipped`. A clip that records its character (`character.glb_sha256`) is r
 gazeforge anim-capture-solve --take TAKE.json --character CHARACTER.glb --out CLIP.json [--name NAME] [--min-vis 0.5] [--smooth 2] [--ground on|off]
                              [--reduce on|off] [--reduce-deg 0.5] [--reduce-mm 2]
 gazeforge anim-reduce --clip CLIP.json --out CLIP.json [--deg 0.5] [--mm 2]
+gazeforge anim-bvh-take --bvh FILE.bvh --out TAKE.json [--up y|z]
 gazeforge anim-compare --a CLIP.json --b CLIP.json [--character CHARACTER.glb] [--bones A,B] [--out REPORT.json]
 ```
 
@@ -1038,6 +1039,12 @@ where leaving it out would move the track more than the tolerance (0.5 degrees, 
 times. The solve reduces its result the same way unless `--reduce off`; the report gives the keys before and after
 per track. The tolerance is per track in local space: down a chain of bones the world error can add up (measure it
 with `anim-compare --character`).
+
+`anim-bvh-take` reads a BVH motion file (from a motion capture library or another tool) and writes its joints as a
+take, so `anim-capture-solve` puts the motion on any humanoid rig. The joint names must fit one humanoid map: game
+engine, Mixamo (with or without the `mixamorig:` prefix), MakeHuman default or CMU. Units do not matter (the solve
+measures against the take's own leg length); `--up z` is for files written Z up, as Blender writes them. The ears
+and nose come from the head joint's turn. Fingers are not read yet.
 
 `anim-compare` measures two clips against each other: the angle between their bone rotations at every frame of the
 first, as median, 95th percentile and maximum per bone and overall (local, and world with `--character`).

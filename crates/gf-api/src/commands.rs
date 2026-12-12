@@ -754,6 +754,15 @@ pub static REGISTRY: &[CommandDef] = &[
         run: anim_api::reduce,
     },
     CommandDef {
+        name: "animation.bvh_take",
+        kind: Kind::Mutation,
+        summary: "Read a BVH motion file and write its joints as a 3D point take (argv anim-bvh-take), for anim-capture-solve onto any humanoid rig.",
+        limits: "The joint names must fit one humanoid map (game engine, Mixamo with or without its prefix, MakeHuman default, CMU). Ears and nose come from the head joint's turn. Fingers are not read.",
+        input: anim_api::bvh_take_input,
+        output: anim_api::bvh_take_output,
+        run: anim_api::bvh_take,
+    },
+    CommandDef {
         name: "animation.compare",
         kind: Kind::Query,
         summary: "Angle between two clips' bone rotations at every frame of the first (argv anim-compare): median, 95th percentile and maximum per bone and overall, local and (with character) world.",

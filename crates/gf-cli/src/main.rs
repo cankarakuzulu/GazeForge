@@ -121,6 +121,7 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
               --reduce (on by default): keys are removed while each bone stays within --reduce-deg and the hips
               within --reduce-mm of the one-key-per-frame result
   anim-reduce --clip CLIP.json --out CLIP.json [--deg 0.5] [--mm 2]
+  anim-bvh-take --bvh FILE.bvh --out TAKE.json [--up y|z]
               remove keys from linear bone and move tracks while every key time stays within the tolerance
   anim-compare --a CLIP.json --b CLIP.json [--character CHARACTER.glb] [--bones A,B] [--out REPORT.json]
               the angle between two clips' bone rotations at every frame of a: median, 95th percentile, maximum
@@ -184,6 +185,7 @@ fn run(args: &[String]) -> Result<Value, String> {
         Some("anim-retarget") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::retarget_command(&o)),
         Some("anim-capture-solve") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_capture::solve_command(&o)),
         Some("anim-compare") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_capture::compare_command(&o)),
+        Some("anim-bvh-take") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_capture::bvh_take_command(&o)),
         Some("anim-reduce") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_capture::reduce_command(&o)),
         Some("anim-edit") => options(&args[1..]).and_then(|o| gf_api::tasks::anim_clip::edit_command(&o)),
         Some("gates") => match args.get(1).map(String::as_str) {
