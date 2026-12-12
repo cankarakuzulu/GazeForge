@@ -417,7 +417,7 @@ pub fn clip_bake(clip_text: &[u8], glb: &[u8], name: &str) -> Result<Vec<u8>, St
 
 /// # Safety
 /// Each pointer addresses the byte count of its length argument, as written by the caller. The result stays in
-/// `gf_clip_bake_ptr` until the next bake.
+/// `gf_clip_bake_ptr` until the next bake, retarget or capture solve.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_clip_bake(clip: *const u8, clip_len: usize, glb: *const u8, glb_len: usize, name: *const u8, name_len: usize) -> usize {
     let name = String::from_utf8_lossy(&copy(name, name_len)).to_string();
@@ -449,7 +449,7 @@ pub fn clip_retarget(clip_text: &[u8], from_doc: &[u8], to_doc: &[u8]) -> Result
 
 /// # Safety
 /// Each pointer addresses the byte count of its length argument, as written by the caller. The JSON result stays in
-/// `gf_clip_bake_ptr` until the next bake or retarget.
+/// `gf_clip_bake_ptr` until the next bake, retarget or capture solve.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_clip_retarget(clip: *const u8, clip_len: usize, from: *const u8, from_len: usize, to: *const u8, to_len: usize) -> usize {
     match clip_retarget(&copy(clip, clip_len), &copy(from, from_len), &copy(to, to_len)) {
