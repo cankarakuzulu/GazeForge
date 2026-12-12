@@ -225,6 +225,65 @@ pub fn move_keys(clip: &Value, picks: &[Pick], dt: f64) -> Value {
     out
 }
 
+pub fn copy_keys(clip: &Value, picks: &[Pick]) -> Value {
+    let mut out_tracks = Vec::new();
+    let mut t0 = f64::INFINITY;
+    for tr in clip["tracks"].as_array().into_iter().flatten().filter(|tr| keyed(tr)) {
+        let id = track_id(tr);
+        let ks: Vec<Value> = tr["keys"].as_array().into_iter().flatten().filter(|k| picked(picks, &id, k)).cloned().collect();
+        if ks.is_empty() {
+            continue;
+        }
+        t0 = ks.iter().map(time).fold(t0, f64::min);
+        let mut header = tr.clone();
+        header["keys"] = json!(ks);
+        out_tracks.push(header);
+    }
+    let evs: Vec<Value> = clip["events"].as_array().into_iter().flatten().filter(|e| picked(picks, &event_id(e), e)).cloned().collect();
+    t0 = evs.iter().map(time).fold(t0, f64::min);
+    json!({"t0": if t0.is_finite() { t0 } else { 0.0 }, "tracks": out_tracks, "events": evs})
+}
+
+pub fn paste_keys(clip: &Value, copied: &Value, at: f64) -> Option<Value> {
+    let mut out = clip.clone();
+    let (rate, length) = (fps(&out), out["length"].as_f64().unwrap_or(0.0));
+    let t0 = copied["t0"].as_f64().unwrap_or(0.0);
+    let place = |t: f64| Some((((at + t - t0) * rate).round() / rate).max(0.0)).filter(|x| *x <= length + 1e-9);
+    for src in copied["tracks"].as_array().into_iter().flatten() {
+        let id = track_id(src);
+        let list = tracks(&mut out);
+        let i = match list.iter().position(|x| track_id(x) == id) {
+            Some(i) => i,
+            None => {
+                let mut fresh = src.clone();
+                fresh["keys"] = json!([]);
+                list.push(fresh);
+                list.len() - 1
+            }
+        };
+        let ks = keys(&mut list[i]);
+        for k in src["keys"].as_array().into_iter().flatten() {
+            let Some(t) = place(time(k)) else { continue };
+            let mut k = k.clone();
+            k["t"] = json!(t);
+            ks.retain(|o| (time(o) - t).abs() >= 0.5 / rate);
+            ks.push(k);
+        }
+        sort_keys(ks);
+    }
+    for e in copied["events"].as_array().into_iter().flatten() {
+        let Some(t) = place(time(e)) else { continue };
+        let name = e["name"].as_str().unwrap_or_default();
+        let evs = events(&mut out);
+        if !evs.iter().any(|x| x["name"].as_str() == Some(name) && (time(x) - t).abs() < 0.5 / rate) {
+            evs.push(json!({"t": t, "name": name}));
+        }
+        sort_keys(evs);
+    }
+    drop_empty(&mut out);
+    (out != *clip).then_some(out)
+}
+
 pub fn set_ease(clip: &Value, picks: &[Pick], ease: &str, handles: Option<[f64; 4]>) -> Value {
     let mut out = clip.clone();
     for tr in tracks(&mut out).iter_mut().filter(|tr| keyed(tr)) {
@@ -324,6 +383,7 @@ pub fn apply_op(clip: &Value, op: &Value) -> Result<Value, String> {
         "key" => key_at(clip, &op["track"], num("t")?, op["value"].clone(), op["ease"].as_str().unwrap_or("linear"), read_handles(op)?).unwrap_or_else(|| clip.clone()),
         "remove" => remove_keys(clip, &read_picks(op)?),
         "move" => move_keys(clip, &read_picks(op)?, num("dt")?),
+        "paste" => paste_keys(clip, &copy_keys(clip, &read_picks(op)?), num("at")?).unwrap_or_else(|| clip.clone()),
         "ease" => set_ease(clip, &read_picks(op)?, op["ease"].as_str().ok_or("the ease op has no ease")?, read_handles(op)?),
         "length" => set_length(clip, num("length")?, num("fps")?),
         "name" => {
@@ -335,7 +395,7 @@ pub fn apply_op(clip: &Value, op: &Value) -> Result<Value, String> {
             .unwrap_or_else(|| clip.clone()),
         "face_remove" => remove_face(clip).unwrap_or_else(|| clip.clone()),
         "event" => add_event(clip, num("t")?, op["name"].as_str().filter(|n| !n.is_empty()).ok_or("the event op has no name")?).unwrap_or_else(|| clip.clone()),
-        other => return Err(format!("unknown clip edit op {other:?} (known: new, key, remove, move, ease, length, name, face, face_remove, event)")),
+        other => return Err(format!("unknown clip edit op {other:?} (known: new, key, remove, move, paste, ease, length, name, face, face_remove, event)")),
     })
 }
 
@@ -403,6 +463,41 @@ mod tests {
         let out = key_at(&c, &json!({"kind": "value", "name": "x"}), 0.5, json!(1.0), "cubic", None).unwrap();
         assert_eq!(out["tracks"][0]["keys"][0]["handles"], json!(DEFAULT_HANDLES));
         assert!(crate::clip::Clip::from_json(&out).is_ok());
+    }
+
+    #[test]
+    fn copied_keys_paste_at_a_time_keeping_their_spacing() {
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let mut c = empty_clip("p", 30.0, 2.0);
+        c = key_at(&c, &arm(), 0.2, json!([0, 0, 0, 1]), "linear", None).unwrap();
+        c = key_at(&c, &arm(), 0.5, json!([0, h, 0, h]), "bounce_out", None).unwrap();
+        c = key_at(&c, &json!({"kind": "value", "name": "stow"}), 0.4, json!(0.25), "cubic", None).unwrap();
+        c = add_event(&c, 0.3, "step").unwrap();
+        let picks = vec![Pick { id: "bone/arm".into(), t: 0.2 }, Pick { id: "bone/arm".into(), t: 0.5 }, Pick { id: "value/stow".into(), t: 0.4 },
+                         Pick { id: "event/step".into(), t: 0.3 }];
+        let copied = copy_keys(&c, &picks);
+        assert_eq!(copied["t0"], json!(0.2));
+        let out = paste_keys(&c, &copied, 1.0).unwrap();
+        let arm_t: Vec<f64> = out["tracks"][0]["keys"].as_array().unwrap().iter().map(time).collect();
+        assert_eq!(arm_t.len(), 4);
+        assert!((arm_t[2] - 1.0).abs() < 1e-12 && (arm_t[3] - 1.3).abs() < 1e-12, "{arm_t:?}");
+        assert_eq!(out["tracks"][0]["keys"][3]["ease"], "bounce_out");
+        assert_eq!(out["tracks"][0]["keys"][3]["q_local"], json!([0, h, 0, h]));
+        assert!((time(&out["tracks"][1]["keys"][1]) - 1.2).abs() < 1e-12);
+        assert_eq!(out["tracks"][1]["keys"][1]["handles"], json!(DEFAULT_HANDLES));
+        assert!(out["events"].as_array().unwrap().iter().any(|e| e["name"] == "step" && (time(e) - 1.1).abs() < 1e-12));
+        assert!(crate::clip::Clip::from_json(&out).is_ok());
+        let over = paste_keys(&c, &copied, 0.5).unwrap();
+        assert_eq!(over["tracks"][0]["keys"].as_array().unwrap().len(), 3, "0.2 stays, 0.5 takes the copied 0.2 key, 0.8 is new");
+        assert_eq!(over["tracks"][0]["keys"][1]["q_local"], json!([0, 0, 0, 1]));
+        assert!(paste_keys(&c, &copied, 0.21).is_none(), "0.21 snaps to the frame at 0.2: the same keys");
+        let tail = paste_keys(&c, &copied, 1.9).unwrap();
+        assert_eq!(tail["tracks"][0]["keys"].as_array().unwrap().len(), 3, "a key past the end is dropped");
+        assert!(paste_keys(&c, &copied, 0.2).is_none(), "pasting on the same keys changes nothing");
+        let other = empty_clip("q", 30.0, 2.0);
+        let fresh = paste_keys(&other, &copied, 0.0).unwrap();
+        assert_eq!(fresh["tracks"].as_array().unwrap().len(), 2);
+        assert_eq!(apply_op(&c, &json!({"op": "paste", "picks": [{"id": "bone/arm", "t": 0.2}], "at": 1.0})).unwrap()["tracks"][0]["keys"].as_array().unwrap().len(), 3);
     }
 
     #[test]

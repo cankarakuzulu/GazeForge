@@ -711,7 +711,7 @@ pub static REGISTRY: &[CommandDef] = &[
     CommandDef {
         name: "animation.edit",
         kind: Kind::Mutation,
-        summary: "Apply the designer timeline's key edits (new, key, remove, move, ease, length, name) to a clip, in order, and write the result (argv anim-edit; the same functions as the designer).",
+        summary: "Apply the designer timeline's key edits (new, key, remove, move, paste, ease, length, name, face, event) to a clip, in order, and write the result (argv anim-edit; the same functions as the designer).",
         limits: "Keys snap to the clip's frames; a key on a frame that has one replaces it. The result is checked as a clip before it is written; a failed op names its index and nothing is written.",
         input: anim_api::edit_input,
         output: anim_api::edit_output,

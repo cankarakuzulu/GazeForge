@@ -102,7 +102,7 @@ const USAGE: &str = "gazeforge <command> [--key value ...]
               sample the clip at its fps and append it to the glb as one glTF animation (LINEAR channels); values,
               events and the clip itself go to the animation's extras.gazeforge_anim
   anim-edit [--clip CLIP.json] --ops OPS.json --out CLIP.json
-              apply key edits (a JSON list of ops: new, key, remove, move, ease, length, name) to a clip, as the
+              apply key edits (a JSON list of ops: new, key, remove, move, paste, ease, length, name, face, event) to a clip, as the
               designer and the studio do; the result must be a valid clip
   anim-import --character CHARACTER.glb --animation NAME --out CLIP.json [--fps F] [--frames on|off]
               a glTF animation as a clip: the keys a bake stored, or (--frames on, or a foreign animation) one key

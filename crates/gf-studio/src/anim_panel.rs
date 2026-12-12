@@ -212,6 +212,27 @@ impl World {
         }
     }
 
+    pub fn anim_copy(&mut self) {
+        if self.body.picks.is_empty() {
+            return;
+        }
+        let copied = clip_edit::copy_keys(&self.body.clip, &self.body.picks);
+        let n = copied["tracks"].as_array().into_iter().flatten().map(|t| t["keys"].as_array().map_or(0, Vec::len)).sum::<usize>()
+            + copied["events"].as_array().map_or(0, Vec::len);
+        self.body.message = trf("anim.copied_keys", &[("n", &n)]);
+        self.body.copied = Some(copied);
+    }
+
+    pub fn anim_paste(&mut self) {
+        let Some(copied) = self.body.copied.clone() else { return };
+        let t = self.body.t;
+        if let Some(next) = clip_edit::paste_keys(&self.body.clip, &copied, t)
+            && let Err(e) = self.anim_edit(next, trf("anim.undo_paste", &[("t", &format!("{t:.3}"))]), false)
+        {
+            self.body.message = e;
+        }
+    }
+
     pub fn anim_set_ease(&mut self, ease: &str, handles: Option<[f64; 4]>, label: String) {
         if self.body.picks.is_empty() {
             return;
@@ -408,6 +429,8 @@ impl World {
             }
             "move" => self.anim_move(num("dt").ok_or("anim move needs dt")?),
             "delete" => self.anim_delete(),
+            "copy" => self.anim_copy(),
+            "paste" => self.anim_paste(),
             "rename" => self.anim_rename(text("name").ok_or("anim rename needs name")?),
             "length" => self.anim_length(num("length").unwrap_or(self.body.length()), num("fps").unwrap_or(self.body.fps())),
             "new" => self.anim_new(),
@@ -608,6 +631,12 @@ impl Studio<'_> {
             ui.checkbox(&mut self.world.body.auto, tr("anim.auto_key")).on_hover_text(tr("anim.auto_key_tip"));
             if ui.add_enabled(!self.world.body.picks.is_empty(), egui::Button::new(tr("anim.delete_keys"))).clicked() {
                 self.world.anim_delete();
+            }
+            if ui.add_enabled(!self.world.body.picks.is_empty(), egui::Button::new(tr("anim.copy_keys"))).on_hover_text(tr("anim.copy_keys_tip")).clicked() {
+                self.world.anim_copy();
+            }
+            if ui.add_enabled(self.world.body.copied.is_some(), egui::Button::new(tr("anim.paste_keys"))).on_hover_text(tr("anim.paste_keys_tip")).clicked() {
+                self.world.anim_paste();
             }
         });
         self.reach_rows(ui, c);

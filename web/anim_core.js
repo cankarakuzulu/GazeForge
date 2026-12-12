@@ -204,6 +204,47 @@ export function moveKeys(clip, picks, dt) {
   return out;
 }
 
+export function copyKeys(clip, picks) {
+  const tracks = [];
+  let t0 = Infinity;
+  for (const tr of clip.tracks.filter(keyed)) {
+    const id = trackId(tr);
+    const keys = tr.keys.filter((k) => isPicked(picks, id, k));
+    if (!keys.length) continue;
+    for (const k of keys) t0 = Math.min(t0, k.t);
+    tracks.push(JSON.parse(JSON.stringify({ ...tr, keys })));
+  }
+  const events = (clip.events || []).filter((e) => isPicked(picks, eventId(e), e)).map((e) => ({ ...e }));
+  for (const e of events) t0 = Math.min(t0, e.t);
+  return { t0: Number.isFinite(t0) ? t0 : 0, tracks, events };
+}
+
+export function pasteKeys(clip, copied, at) {
+  const out = JSON.parse(JSON.stringify(clip));
+  out.events = out.events || [];
+  const place = (t) => { const x = Math.max(0, Math.round((at + t - copied.t0) * out.fps) / out.fps); return x <= out.length + 1e-9 ? x : null; };
+  for (const src of copied.tracks) {
+    const id = trackId(src);
+    let tr = out.tracks.find((x) => trackId(x) === id);
+    if (!tr) { tr = { ...JSON.parse(JSON.stringify(src)), keys: [] }; out.tracks.push(tr); }
+    for (const k of src.keys) {
+      const t = place(k.t);
+      if (t === null) continue;
+      tr.keys = tr.keys.filter((o) => Math.abs(o.t - t) >= 0.5 / out.fps);
+      tr.keys.push({ ...JSON.parse(JSON.stringify(k)), t });
+    }
+    tr.keys.sort((a, b) => a.t - b.t);
+  }
+  for (const e of copied.events) {
+    const t = place(e.t);
+    if (t === null) continue;
+    if (!out.events.some((x) => x.name === e.name && Math.abs(x.t - t) < 0.5 / out.fps)) out.events.push({ t, name: e.name });
+    out.events.sort((a, b) => a.t - b.t);
+  }
+  out.tracks = out.tracks.filter((tr) => !keyed(tr) || tr.keys.length);
+  return JSON.stringify(out) === JSON.stringify(clip.events ? clip : { ...clip, events: [] }) ? null : out;
+}
+
 export function setEase(clip, picks, ease, handles = null) {
   const out = JSON.parse(JSON.stringify(clip));
   for (const tr of out.tracks.filter(keyed)) {

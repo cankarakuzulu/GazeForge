@@ -1,5 +1,5 @@
 import { tr } from "../i18n.js";
-import { EASES, DEFAULT_HANDLES, ClipError, loadClipEngine, emptyClip, keyAt, removeKeys, moveKeys, setEase, setLength, trackId, eventId, setFace, removeFace, addEvent, animationNames, importAnimation, sha256Hex } from "../anim_core.js";
+import { EASES, DEFAULT_HANDLES, ClipError, loadClipEngine, emptyClip, keyAt, removeKeys, moveKeys, copyKeys, pasteKeys, setEase, setLength, trackId, eventId, setFace, removeFace, addEvent, animationNames, importAnimation, sha256Hex } from "../anim_core.js";
 import { inv4 } from "../pose_core.js";
 import { parseGlb, PoseError } from "../gltf.js";
 
@@ -30,7 +30,7 @@ function labelled(text, input, attrs) {
 }
 
 export function mountTimeline(root, pose, api) {
-  const A = { engine: null, clip: emptyClip("clip"), handle: null, t: 0, playing: false, loop: true, speed: 1, picks: [], drag: null, auto: false, gltf: null, sha: "", bytes: null, file: "", last: 0, curveDrag: null };
+  const A = { engine: null, clip: emptyClip("clip"), handle: null, t: 0, playing: false, loop: true, speed: 1, picks: [], drag: null, auto: false, gltf: null, sha: "", bytes: null, file: "", last: 0, curveDrag: null, copied: null };
   const box = el("details", { open: "" });
   box.appendChild(el("summary", {}, tr("anim.title")));
   const status = el("div", { class: "muted" }, tr("anim.status_loading"));
@@ -53,8 +53,10 @@ export function mountTimeline(root, pose, api) {
   const keyAll = el("button", { title: tr("anim.key_all_tip") }, tr("anim.key_all"));
   const autoBox = el("input", { type: "checkbox", "aria-label": tr("anim.auto_key") });
   const delBtn = el("button", {}, tr("anim.delete_keys"));
+  const copyBtn = el("button", { title: tr("anim.copy_keys_tip") }, tr("anim.copy_keys"));
+  const pasteBtn = el("button", { title: tr("anim.paste_keys_tip") }, tr("anim.paste_keys"));
   const keyRow = el("div", { class: "row" });
-  keyRow.append(keyBone, keyAll, labelled(tr("anim.auto_key"), autoBox, { title: tr("anim.auto_key_tip") }), delBtn);
+  keyRow.append(keyBone, keyAll, labelled(tr("anim.auto_key"), autoBox, { title: tr("anim.auto_key_tip") }), delBtn, copyBtn, pasteBtn);
   const reachEnd = el("select", { "aria-label": tr("anim.reach_end") });
   const reachTarget = el("select", { "aria-label": tr("anim.reach_target") });
   for (const k of REACH_TARGETS) reachTarget.appendChild(el("option", { value: k }, tr(`anim.reach_target.${k}`)));
@@ -530,6 +532,17 @@ export function mountTimeline(root, pose, api) {
   keyAll.addEventListener("click", () => keyBones(pose.posedBones(), tr("anim.undo_key_all", { t: A.t.toFixed(3) })));
   autoBox.addEventListener("change", () => { A.auto = autoBox.checked; });
   delBtn.addEventListener("click", () => { if (A.picks.length) edit(removeKeys(A.clip, A.picks), tr("anim.undo_delete", { n: A.picks.length })); });
+  copyBtn.addEventListener("click", () => {
+    if (!A.picks.length) return;
+    A.copied = copyKeys(A.clip, A.picks);
+    const n = A.copied.tracks.reduce((s, t) => s + t.keys.length, 0) + A.copied.events.length;
+    status.textContent = tr("anim.copied_keys", { n });
+  });
+  pasteBtn.addEventListener("click", () => {
+    if (!A.copied) return;
+    const next = pasteKeys(A.clip, A.copied, A.t);
+    if (next) edit(next, tr("anim.undo_paste", { t: A.t.toFixed(3) }));
+  });
   easeSel.addEventListener("change", () => { if (A.picks.length) edit(setEase(A.clip, A.picks, easeSel.value), tr("anim.undo_ease", { ease: tr(`anim.ease.${easeSel.value}`) }), true); });
   nameIn.addEventListener("change", () => {
     const n = nameIn.value.trim();
