@@ -9,6 +9,9 @@ extends SceneTree
 # the hair cards import with a plain material. It also turns on TAA and waits 24 frames per picture (TAA cut the card
 # edge dots from 424 to 124 in the hair tests). Off by default so the capture reference renders stay as they were.
 # GF_FRAME=upper frames the top 44 percent of the first frame's box (head to waist), for hands and faces.
+# GF_FRAME=face frames the head: centred on the bone GF_FACE_BONE (default and fallback: head) of the first frame.
+# The player's speed is 0, so only seek() moves it: before 2026-12-13 it kept playing during the settle frames, and each
+# picture showed a later time than its frame number. GF_RENDER_PLAYING=1 brings that old behaviour back, for a compare.
 
 func is_digit(name: String) -> bool:
 	var n := name.to_lower()
@@ -96,6 +99,8 @@ func run() -> void:
 	env.environment.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	root.add_child(env)
 	player.play(args[1])
+	if OS.get_environment("GF_RENDER_PLAYING") != "1":
+		player.speed_scale = 0.0
 	player.seek(0.0, true)
 	player.advance(0)
 	await process_frame
@@ -114,6 +119,17 @@ func run() -> void:
 	if OS.get_environment("GF_FRAME") == "upper":
 		half = box.size.y * 0.22
 		centre.y = box.end.y - half
+	if OS.get_environment("GF_FRAME") == "face":
+		for s in skeletons:
+			var sk := s as Skeleton3D
+			var face_bone := OS.get_environment("GF_FACE_BONE")
+			var hb := sk.find_bone(face_bone if face_bone != "" else "head")
+			if hb < 0:
+				hb = sk.find_bone("head")
+			if hb >= 0:
+				centre = (sk.global_transform * sk.get_bone_global_pose(hb)).origin + Vector3(0, 0.02, 0.0)
+				half = 0.16
+				break
 	var dist := (half * 1.25) / tan(deg_to_rad(FOV * 0.5))
 	var cams := {}
 	for spec in [["front", 0.0], ["side", 60.0]]:
