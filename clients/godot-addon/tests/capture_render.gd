@@ -9,7 +9,9 @@ extends SceneTree
 # the hair cards import with a plain material. It also turns on TAA and waits 24 frames per picture (TAA cut the card
 # edge dots from 424 to 124 in the hair tests). Off by default so the capture reference renders stay as they were.
 # GF_FRAME=upper frames the top 44 percent of the first frame's box (head to waist), for hands and faces.
+# GF_SIDE_DEG sets the side camera's angle about Y (default 60; 90 is the character's left profile).
 # GF_FRAME=face frames the head: centred on the bone GF_FACE_BONE (default and fallback: head) of the first frame.
+# GF_FACE_HALF sets that frame's half height in metres (default 0.16).
 # The player's speed is 0, so only seek() moves it: before 2026-12-13 it kept playing during the settle frames, and each
 # picture showed a later time than its frame number. GF_RENDER_PLAYING=1 brings that old behaviour back, for a compare.
 
@@ -128,11 +130,12 @@ func run() -> void:
 				hb = sk.find_bone("head")
 			if hb >= 0:
 				centre = (sk.global_transform * sk.get_bone_global_pose(hb)).origin + Vector3(0, 0.02, 0.0)
-				half = 0.16
+				half = float(OS.get_environment("GF_FACE_HALF")) if OS.get_environment("GF_FACE_HALF") != "" else 0.16
 				break
 	var dist := (half * 1.25) / tan(deg_to_rad(FOV * 0.5))
 	var cams := {}
-	for spec in [["front", 0.0], ["side", 60.0]]:
+	var side_deg := float(OS.get_environment("GF_SIDE_DEG")) if OS.get_environment("GF_SIDE_DEG") != "" else 60.0
+	for spec in [["front", 0.0], ["side", side_deg]]:
 		var cam := Camera3D.new()
 		cam.fov = FOV
 		root.add_child(cam)
