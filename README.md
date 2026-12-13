@@ -997,7 +997,9 @@ key, remove, move, paste, ease, length, name, face, face_remove, event). `anim-b
 animation (LINEAR channels; reach and face tracks are baked into bone rotations and morph weights), with the values,
 the events and the clip itself in the animation's `extras.gazeforge_anim`. `anim-import` reads a glTF animation back
 into a clip: the clip a bake stored, or one key per frame. In Godot the baked animation plays in an `AnimationPlayer`
-equal to the designer (joints within 0.01 mm, weights within 1e-4, measured).
+equal to the designer (joints within 0.01 mm, weights within 1e-4, measured). Godot's import drops the values and
+the events; the `gazeforge` addon keeps them on the animation and its `GazeForgeAnimReader` node sends each event and
+gives each value at the play position ([the addon's README](clients/godot-addon/addons/gazeforge/README.md#clip-events-and-value-tracks)).
 
 `anim-retarget` moves a clip made on one character to another. Each bone keeps its world rotation change from its rest
 pose, so two skeletons with different rest rolls give the same motion. Bones match through a humanoid map when the
@@ -1010,7 +1012,7 @@ under `skipped`. A clip that records its character (`character.glb_sha256`) is r
 ```
 gazeforge anim-capture-solve --take TAKE.json|FILE.bvh --character CHARACTER.glb --out CLIP.json [--name NAME] [--min-vis 0.5] [--smooth 2]
                              [--ground on|off] [--reduce on|off] [--reduce-deg 0.5] [--reduce-mm 2] [--up y|z]
-gazeforge anim-reduce --clip CLIP.json --out CLIP.json [--deg 0.5] [--mm 2]
+gazeforge anim-reduce --clip CLIP.json --out CLIP.json [--deg 0.5] [--mm 2] [--glb CHARACTER.glb]
 gazeforge anim-bvh-take --bvh FILE.bvh --out TAKE.json [--up y|z]
 gazeforge anim-compare --a CLIP.json --b CLIP.json [--character CHARACTER.glb] [--bones A,B] [--out REPORT.json]
 ```
@@ -1047,8 +1049,13 @@ turn about its own axis is set by the hinge rule, not seen in the points; a jump
 `anim-reduce` removes keys from a clip: on each bone and move track whose keys are all linear, a key is kept only
 where leaving it out would move the track more than the tolerance (0.5 degrees, 2 mm by default) at one of its key
 times. The solve reduces its result the same way unless `--reduce off`; the report gives the keys before and after
-per track. The tolerance is per track in local space: down a chain of bones the world error can add up (measure it
-with `anim-compare --character`).
+per track. Without a character the tolerance is per track in local space, and down a chain of bones the world error
+can add up. With `--glb CHARACTER.glb` (the solve always has its character) the tolerance also holds at the limb
+ends in world space: at every key time, each end of an animated chain (a hand, a foot, the head) is compared with
+the clip before reduction, and where an end is off by more than the tolerance, the tracks of its chain get a key back
+at the worst time, round after round, until every end is within it. The report gives `space` (`limb_ends` or
+`local`) and, for limb ends, the ends, the largest angle and distance left, the rounds, the keys added and the
+ends still unresolved.
 
 `anim-bvh-take` reads a BVH motion file (from a motion capture library or another tool) and writes its joints as a
 take, so `anim-capture-solve` puts the motion on any humanoid rig. The joint names must fit one humanoid map: game
