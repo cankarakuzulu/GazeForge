@@ -5,6 +5,9 @@ extends SceneTree
 # to OUT_DIR/<camera>/NNNN.png, and writes OUT_DIR/truth.json: per frame, every skeleton bone's scene position and its
 # pixel in each camera (Camera3D.unproject_position; behind = is_position_behind). Prints CAPTURE REF {json}.
 # A finger's last bone (no children) also gets "<name>_tip": its parent-to-bone rest offset, continued past the bone.
+# GF_ADDON_EXT=1 registers the addon's glTF extensions (skin, GAZEFORGE_hair, character) before the load; without it
+# the hair cards import with a plain material. It also turns on TAA and waits 24 frames per picture (TAA cut the card
+# edge dots from 424 to 124 in the hair tests). Off by default so the capture reference renders stay as they were.
 
 func is_digit(name: String) -> bool:
 	var n := name.to_lower()
@@ -14,6 +17,7 @@ func is_digit(name: String) -> bool:
 	return false
 
 
+const Runtime := preload("res://addons/gazeforge/gazeforge_runtime.gd")
 const W := 720
 const H := 1280
 const FOV := 35.0
@@ -44,6 +48,10 @@ func run() -> void:
 	var fps := float(args[2])
 	var count := int(args[3])
 	var out: String = args[4]
+	if OS.get_environment("GF_ADDON_EXT") == "1":
+		var rt := Runtime.new()
+		rt.register()
+		print("CAPTURE addon extensions registered")
 	var doc := GLTFDocument.new()
 	var state := GLTFState.new()
 	if doc.append_from_file(args[0], state) != OK:
@@ -53,6 +61,10 @@ func run() -> void:
 	var scene := doc.generate_scene(state)
 	root.size = Vector2i(W, H)
 	root.msaa_3d = Viewport.MSAA_4X
+	var settle := 1
+	if OS.get_environment("GF_ADDON_EXT") == "1":
+		root.use_taa = true
+		settle = 24
 	root.add_child(scene)
 	var players := []
 	find_all(scene, "AnimationPlayer", players)
@@ -134,7 +146,8 @@ func run() -> void:
 		frames.append(entry)
 		for c in cams:
 			(cams[c] as Camera3D).make_current()
-			await process_frame
+			for _i in settle:
+				await process_frame
 			await RenderingServer.frame_post_draw
 			root.get_texture().get_image().save_png(out.path_join(c).path_join("%04d.png" % f))
 	var cam_info := {}
