@@ -8,6 +8,7 @@ extends SceneTree
 # GF_ADDON_EXT=1 registers the addon's glTF extensions (skin, GAZEFORGE_hair, character) before the load; without it
 # the hair cards import with a plain material. It also turns on TAA and waits 24 frames per picture (TAA cut the card
 # edge dots from 424 to 124 in the hair tests). Off by default so the capture reference renders stay as they were.
+# GF_FRAME=upper frames the top 44 percent of the first frame's box (head to waist), for hands and faces.
 
 func is_digit(name: String) -> bool:
 	var n := name.to_lower()
@@ -109,7 +110,11 @@ func run() -> void:
 		first = false
 	ground.position.y = box.position.y
 	var centre := box.get_center()
-	var dist := (box.size.y * 0.5 * 1.25) / tan(deg_to_rad(FOV * 0.5))
+	var half := box.size.y * 0.5
+	if OS.get_environment("GF_FRAME") == "upper":
+		half = box.size.y * 0.22
+		centre.y = box.end.y - half
+	var dist := (half * 1.25) / tan(deg_to_rad(FOV * 0.5))
 	var cams := {}
 	for spec in [["front", 0.0], ["side", 60.0]]:
 		var cam := Camera3D.new()
