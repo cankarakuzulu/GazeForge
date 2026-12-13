@@ -13,6 +13,8 @@ pub enum Dab {
     Grab { delta_m: [f32; 3] },
     Inflate { amount_mm: f32 },
     Smooth { strength: f32 },
+    Flatten { strength: f32 },
+    Pinch { strength: f32 },
 }
 
 pub struct Surface {
@@ -399,7 +401,24 @@ impl Surface {
         pushed
     }
 
+    fn frame(&self, offsets_mm: &[[f32; 3]], region: &[(u32, f32)]) -> ([f32; 3], [f32; 3]) {
+        let (mut c, mut n, mut sum) = ([0.0f32; 3], [0.0f32; 3], 0.0f32);
+        for &(id, w) in region {
+            let (p, q) = (self.at(offsets_mm, id), self.normal(offsets_mm, id));
+            c = [0, 1, 2].map(|a| c[a] + p[a] * w);
+            n = [0, 1, 2].map(|a| n[a] + q[a] * w);
+            sum += w;
+        }
+        let c = if sum > 0.0 { c.map(|x| x / sum) } else { c };
+        let len = length(n);
+        (c, if len > 0.0 { n.map(|x| x / len) } else { n })
+    }
+
     fn moves(&self, offsets_mm: &[[f32; 3]], region: &[(u32, f32)], dab: &Dab) -> Vec<[f32; 3]> {
+        let (centre, up) = match dab {
+            Dab::Flatten { .. } | Dab::Pinch { .. } => self.frame(offsets_mm, region),
+            _ => ([0.0; 3], [0.0; 3]),
+        };
         region
             .iter()
             .map(|&(id, w)| match *dab {
@@ -418,6 +437,18 @@ impl Surface {
                     let here = self.at(offsets_mm, id);
                     let k = strength.clamp(0.0, 1.0) * w * MM;
                     [0, 1, 2].map(|a| (mean[a] / near.len() as f32 - here[a]) * k)
+                }
+                Dab::Flatten { strength } => {
+                    let p = self.at(offsets_mm, id);
+                    let d: f32 = (0..3).map(|a| (p[a] - centre[a]) * up[a]).sum();
+                    let k = strength.clamp(-1.0, 1.0) * w * MM;
+                    up.map(|x| -x * d * k)
+                }
+                Dab::Pinch { strength } => {
+                    let to = sub(centre, self.at(offsets_mm, id));
+                    let along: f32 = (0..3).map(|a| to[a] * up[a]).sum();
+                    let k = strength.clamp(-1.0, 1.0) * w * MM;
+                    [0, 1, 2].map(|a| (to[a] - up[a] * along) * k)
                 }
             })
             .collect()
@@ -663,6 +694,41 @@ mod tests {
         assert!(spike[centre][2] < 0.05 && spike[centre][2] > -0.05, "{:?}", spike[centre]);
         let normals = s.normals(&vec![[0.0f32; 3]; s.rest.len()]);
         assert!(normals.iter().all(|n| (n[2] - 1.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn flatten_levels_bumps_to_the_mean_plane_and_pinch_pulls_along_the_surface() {
+        let s = plane(6);
+        let centre = vertex(6, 0, 0);
+        let mut bumpy = vec![[0.0f32; 3]; s.rest.len()];
+        for i in -2..=2 {
+            for j in -2..=2 {
+                bumpy[vertex(6, i, j)] = [0.0, 0.0, if (i + j) % 2 == 0 { 0.4 } else { -0.4 }];
+            }
+        }
+        let flat_rest = vec![[0.0f32; 3]; s.rest.len()];
+        let region = s.region(&flat_rest, triangle_at(&s, centre), s.rest[centre], 0.003);
+        let full: Vec<u32> = region.iter().filter(|r| r.1 >= 0.5).map(|r| r.0).collect();
+        assert!(full.len() >= 5, "{}", full.len());
+        let spread = |o: &[[f32; 3]]| full.iter().map(|&id| o[s.members(id)[0] as usize][2]).fold((f32::MAX, f32::MIN), |(lo, hi), z| (lo.min(z), hi.max(z)));
+        let before = spread(&bumpy);
+        let mut flat = bumpy.clone();
+        s.dab(&mut flat, &mut Stroke::default(), &region, None, &Dab::Flatten { strength: 1.0 });
+        let after = spread(&flat);
+        assert!(after.1 - after.0 < 0.6 * (before.1 - before.0), "{before:?} -> {after:?}");
+        let mut rough = bumpy.clone();
+        s.dab(&mut rough, &mut Stroke::default(), &region, None, &Dab::Flatten { strength: -1.0 });
+        let away = spread(&rough);
+        assert!(away.1 - away.0 > before.1 - before.0, "{before:?} -> {away:?}");
+
+        let side = vertex(6, 1, 0);
+        let mut pinched = vec![[0.0f32; 3]; s.rest.len()];
+        s.dab(&mut pinched, &mut Stroke::default(), &region, None, &Dab::Pinch { strength: 0.5 });
+        let dx = s.rest[centre][0] - s.rest[side][0];
+        assert!(pinched[side][0] * dx > 0.0 && pinched[side][2].abs() < 1e-5, "{:?}", pinched[side]);
+        let mut spread_out = vec![[0.0f32; 3]; s.rest.len()];
+        s.dab(&mut spread_out, &mut Stroke::default(), &region, None, &Dab::Pinch { strength: -0.5 });
+        assert!(spread_out[side][0] * dx < 0.0, "{:?}", spread_out[side]);
     }
 
     #[test]

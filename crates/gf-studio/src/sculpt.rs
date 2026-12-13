@@ -18,6 +18,8 @@ use crate::world::{ExtraMaterial, World};
 const MAP_EDGE: usize = 2048;
 const SPACING: f64 = 0.25;
 const INFLATE_STEP: f32 = 0.04;
+const FLATTEN_STEP: f32 = 0.25;
+const PINCH_STEP: f32 = 0.1;
 const SKIN_COLOUR: [f32; 3] = [0.74, 0.60, 0.52];
 const PART_COLOUR: [f32; 3] = [0.70, 0.70, 0.72];
 const CARD_COLOUR: [u8; 3] = [38, 28, 22];
@@ -42,18 +44,22 @@ pub enum Brush {
     Grab,
     Inflate,
     Smooth,
+    Flatten,
+    Pinch,
     Eye,
     Mask,
 }
 
 impl Brush {
-    pub const ALL: [Brush; 5] = [Brush::Grab, Brush::Inflate, Brush::Smooth, Brush::Eye, Brush::Mask];
+    pub const ALL: [Brush; 7] = [Brush::Grab, Brush::Inflate, Brush::Smooth, Brush::Flatten, Brush::Pinch, Brush::Eye, Brush::Mask];
 
     pub fn name(self) -> &'static str {
         match self {
             Brush::Grab => "grab",
             Brush::Inflate => "inflate",
             Brush::Smooth => "smooth",
+            Brush::Flatten => "flatten",
+            Brush::Pinch => "pinch",
             Brush::Eye => "eye",
             Brush::Mask => "mask",
         }
@@ -774,6 +780,8 @@ impl World {
         let sign = if active.invert { -1.0 } else { 1.0 };
         let dab = match active.brush {
             Brush::Inflate => Dab::Inflate { amount_mm: sign * strength * radius_mm * INFLATE_STEP },
+            Brush::Flatten => Dab::Flatten { strength: sign * strength * FLATTEN_STEP },
+            Brush::Pinch => Dab::Pinch { strength: sign * strength * PINCH_STEP },
             _ => Dab::Smooth { strength },
         };
         self.sculpt_apply(active, &region, mirrored.as_deref(), dab);
@@ -917,6 +925,8 @@ impl World {
                 Brush::Grab => tr("sculpt.undo.grab"),
                 Brush::Inflate => tr("sculpt.undo.inflate"),
                 Brush::Smooth => tr("sculpt.undo.smooth"),
+                Brush::Flatten => tr("sculpt.undo.flatten"),
+                Brush::Pinch => tr("sculpt.undo.pinch"),
                 Brush::Eye => tr("sculpt.undo.eye"),
                 Brush::Mask => tr("sculpt.undo.mask"),
             }
@@ -1086,7 +1096,7 @@ impl World {
             "close" => self.sculpt_close(),
             "brush" => {
                 if let Some(k) = text("kind") {
-                    self.sculpt.brush = Brush::parse(&k).ok_or_else(|| format!("no brush {k}; brushes: grab, inflate, smooth, eye, mask"))?;
+                    self.sculpt.brush = Brush::parse(&k).ok_or_else(|| format!("no brush {k}; brushes: grab, inflate, smooth, flatten, pinch, eye, mask"))?;
                 }
                 if let Some(r) = num("radius_mm") {
                     self.sculpt.radius_mm = (r as f32).clamp(0.5, 200.0);
@@ -1180,7 +1190,9 @@ mod tests {
         step.redo(&mut now);
         assert_eq!(now, after);
         assert_eq!(Brush::parse("smooth"), Some(Brush::Smooth));
-        assert_eq!(Brush::parse("pinch"), None);
+        assert_eq!(Brush::parse("pinch"), Some(Brush::Pinch));
+        assert_eq!(Brush::parse("flatten"), Some(Brush::Flatten));
+        assert_eq!(Brush::parse("twist"), None);
         assert_eq!(Brush::parse("mask"), Some(Brush::Mask));
         let r = ramp(&STRETCH_RAMP);
         assert_eq!((r.width, r.height, r.rgba.len()), (256, 4, 4096));
