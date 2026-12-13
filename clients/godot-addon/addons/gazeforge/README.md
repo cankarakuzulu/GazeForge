@@ -78,6 +78,32 @@ degrees on average, 3.9 at the 95th percentile and 7.1 at worst (the same limb o
 to 21 cm from the library's places measured against the hips, because the two figures have different proportions;
 the poses are the same.
 
+## Clip events and value tracks
+
+A clip baked by `gazeforge anim-bake` keeps its events and value tracks in the animation's glTF extras
+(`gazeforge_anim`). Godot's own import drops them; this addon puts them on the `Animation` resource as the meta
+`gazeforge_anim` (`fps`, `length`, `times`, `values` sampled per frame, `events` sorted by time). The extension is registered for the editor import
+and for run-time loads; `tests/anim_reader_test.gd` checks the run-time load.
+
+To use them, add a `GazeForgeAnimReader` node beside the character and set `player_path` to its `AnimationPlayer`
+(without it, the reader takes the first `AnimationPlayer` under its parent):
+
+```gdscript
+@onready var reader: GazeForgeAnimReader = $GazeForgeAnimReader
+
+func _ready() -> void:
+	reader.event.connect(func(name: String, anim: StringName): print(anim, ": ", name))
+
+func _process(_delta: float) -> void:
+	var stow := reader.value("stow")
+```
+
+- `event(name, animation)` is sent once for every event the play position passes in a frame, in play order, also
+  across a loop and when the animation plays backwards. An event at time 0 is sent when an animation starts.
+- `value(name)` is the value track at the play position, linear between frames; `NAN` for an unknown name.
+- The reader polls in `_process`. An `AnimationTree` or a manual `advance` is read the same way if you call `poll()`
+  after it.
+
 ## Loading at run time
 
 With the plugin enabled, the autoload `GazeForge` registers the glTF extensions in the game:
@@ -157,6 +183,7 @@ godot --headless --path . --script res://tests/rest_parity_test.gd -- res://CHAR
 godot --headless --path . --script res://tests/retarget_setup.gd -- res://anim/LIBRARY.glb res://anim/LIBRARY_mapped.glb
 godot --headless --path . --script res://tests/retarget_test.gd -- res://anim/LIBRARY.glb res://anim/LIBRARY_mapped.glb CHARACTER.glb [REPORT.json] [CLIP...]
 godot --headless --path . --script res://tests/bounds_test.gd -- res://anim/LIBRARY_mapped.glb CHARACTER.glb [REPORT.json]
+godot --headless --path . --script res://tests/anim_reader_test.gd -- BAKED.glb
 sh tests/run_gates.sh GODOT WORK LIBRARY.glb CHARACTER.glb [CHARACTER.glb ...]
 ```
 
