@@ -144,14 +144,15 @@ pub fn reduce_input() -> Value {
         json!({"clip": text("path of the clip"),
                "out": text("path to write the reduced clip"),
                "deg": text("rotation tolerance, degrees (default 0.5)"),
-               "mm": text("translation tolerance, millimetres (default 2)")}),
+               "mm": text("translation tolerance, millimetres (default 2)"),
+               "glb": text("the clip's character; with it the tolerance holds at the limb ends in world space")}),
         &["clip", "out"],
     )
 }
 
 pub fn reduce_output() -> Value {
     shape(json!({"out": {"type": "string"},
-                 "reduced": {"description": "deg, mm, keys_before, keys_after, tracks (keys before and after per track), not_linear (bone and move tracks with a non-linear ease, left as they are)"}}))
+                 "reduced": {"description": "deg, mm, space (limb_ends with a glb, else local), keys_before, keys_after, tracks (keys before and after per track), not_linear (bone and move tracks with a non-linear ease, left as they are), limb_ends (ends, max_deg, max_mm, rounds, keys_added, unresolved)"}}))
 }
 
 pub fn reduce(_: &Ctx, input: &Value) -> Result<Value, ApiError> {

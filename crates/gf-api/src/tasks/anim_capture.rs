@@ -79,16 +79,24 @@ fn tolerance(opts: &Options, cmd: &str, deg: &str, mm: &str) -> Result<gf_geom::
 }
 
 pub fn reduce_command(opts: &Options) -> Result<Value, String> {
-    super::only(opts, "anim-reduce", &[&["clip", "out", "deg", "mm"]])?;
+    super::only(opts, "anim-reduce", &[&["clip", "out", "deg", "mm", "glb"]])?;
     let path = opts.get("clip").ok_or("anim-reduce needs --clip CLIP.json")?;
     let out = opts.get("out").ok_or("anim-reduce needs --out CLIP.json")?;
     let clip = read_json(path)?;
     gf_geom::clip::Clip::from_json(&clip)?;
     let t = tolerance(opts, "anim-reduce", "deg", "mm")?;
-    let r = gf_geom::clip_reduce::reduce(&clip, &t)?;
+    let (r, ends) = match opts.get("glb") {
+        Some(g) => {
+            let bytes = std::fs::read(g).map_err(|e| format!("{g}: {e}"))?;
+            let rig = gf_geom::rig::Rig::from_doc(&gf_geom::glb::chunks(&bytes)?.0);
+            let (r, e) = gf_geom::clip_reduce::reduce_limb_ends(&clip, &t, &rig)?;
+            (r, Some(e))
+        }
+        None => (gf_geom::clip_reduce::reduce(&clip, &t)?, None),
+    };
     gf_geom::clip::Clip::from_json(&r.clip)?;
     std::fs::write(out, serde_json::to_string_pretty(&r.clip).map_err(|e| e.to_string())?).map_err(|e| format!("{out}: {e}"))?;
-    Ok(json!({"ok": true, "command": "anim-reduce", "clip": path, "out": out, "reduced": capture_run::reduced_report(&r, &t)}))
+    Ok(json!({"ok": true, "command": "anim-reduce", "clip": path, "out": out, "reduced": capture_run::reduced_report(&r, &t, ends.as_ref())}))
 }
 
 pub fn bvh_take_command(opts: &Options) -> Result<Value, String> {

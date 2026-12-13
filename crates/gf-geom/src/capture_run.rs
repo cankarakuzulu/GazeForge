@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use crate::capture::{self, Options, Take3};
-use crate::clip_reduce::{self, Reduced, Tolerance};
+use crate::clip_reduce::{self, EndCheck, Reduced, Tolerance};
 use crate::rig::Rig;
 
 pub struct Request {
@@ -29,8 +29,12 @@ pub fn read_take(name: &str, bytes: &[u8], req: &Request) -> Result<Take3, Strin
     capture::parse_take(&v, req.opts.min_vis)
 }
 
-pub fn reduced_report(r: &Reduced, t: &Tolerance) -> Value {
-    json!({"deg": t.deg, "mm": t.mm, "keys_before": r.before, "keys_after": r.after, "tracks": r.tracks, "not_linear": r.skipped})
+pub fn reduced_report(r: &Reduced, t: &Tolerance, ends: Option<&EndCheck>) -> Value {
+    let mut v = json!({"deg": t.deg, "mm": t.mm, "space": if ends.is_some() { "limb_ends" } else { "local" }, "keys_before": r.before, "keys_after": r.after, "tracks": r.tracks, "not_linear": r.skipped});
+    if let Some(e) = ends {
+        v["limb_ends"] = json!({"ends": e.ends, "max_deg": e.max_deg, "max_mm": e.max_mm, "rounds": e.rounds, "keys_added": e.keys_added, "unresolved": e.unresolved});
+    }
+    v
 }
 
 pub fn run(glb: &[u8], take: &Take3, req: &Request, glb_sha256: Option<&str>) -> Result<Value, String> {
@@ -44,8 +48,8 @@ pub fn run(glb: &[u8], take: &Take3, req: &Request, glb_sha256: Option<&str>) ->
     let mut solved = capture::solve(&rig, take, &opts)?;
     let reduced = match &req.reduce {
         Some(t) => {
-            let r = clip_reduce::reduce(&solved.clip, t)?;
-            let report = reduced_report(&r, t);
+            let (r, ends) = clip_reduce::reduce_limb_ends(&solved.clip, t, &rig)?;
+            let report = reduced_report(&r, t, Some(&ends));
             solved.clip = r.clip;
             report
         }
