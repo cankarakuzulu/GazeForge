@@ -11,7 +11,7 @@ use crate::viewer;
 impl Studio<'_> {
     pub fn sculpt_panel(&mut self, ui: &mut egui::Ui) {
         let open = self.world.sculpt.open.is_some();
-        egui::CollapsingHeader::new(tr("panel.sculpt")).id_salt("sculpt").default_open(open).show(ui, |ui| {
+        crate::studio::tab_body(ui, |ui| {
             egui::Grid::new("sculpt_source").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
                 ui.label(tr("sculpt.source"));
                 ui.add(egui::TextEdit::singleline(&mut self.world.sculpt.source_name).hint_text(tr("sculpt.source_hint")).desired_width(f32::INFINITY));

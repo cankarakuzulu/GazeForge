@@ -11,7 +11,7 @@ use crate::viewer;
 
 impl Studio<'_> {
     pub fn skin_panel(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new(tr("panel.skin")).id_salt("skin").default_open(false).show(ui, |ui| {
+        crate::studio::tab_body(ui, |ui| {
             if self.world.session.is_none() {
                 ui.label(egui::RichText::new(tr("studio.load_first")).weak());
                 return;

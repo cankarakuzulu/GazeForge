@@ -177,7 +177,7 @@ impl crate::studio::Studio<'_> {
     pub fn stitch_panel(&mut self, ui: &mut eframe::egui::Ui) {
         use eframe::egui;
         let loaded = self.world.session.is_some();
-        egui::CollapsingHeader::new(tr("panel.stitch")).id_salt("stitch").default_open(false).show(ui, |ui| {
+        crate::studio::tab_body(ui, |ui| {
             if !loaded {
                 ui.label(egui::RichText::new(tr("studio.load_first")).weak());
                 return;

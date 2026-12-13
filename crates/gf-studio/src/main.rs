@@ -32,6 +32,7 @@ mod shape;
 mod skin;
 mod skin_panel;
 mod stitch;
+mod stores;
 mod studio;
 mod timeline;
 mod topology;

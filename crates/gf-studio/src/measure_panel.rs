@@ -16,7 +16,7 @@ pub fn box_mm(lo: [f64; 3], hi: [f64; 3]) -> String {
 
 impl crate::studio::Studio<'_> {
     pub fn measure_panel(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new(tr("panel.measurements")).id_salt("measurements").default_open(false).show(ui, |ui| {
+        crate::studio::tab_body(ui, |ui| {
             let Some(s) = &self.world.session else {
                 ui.label(egui::RichText::new(tr("studio.load_first")).weak());
                 return;

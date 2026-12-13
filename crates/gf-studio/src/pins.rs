@@ -117,7 +117,7 @@ impl crate::world::World {
 impl crate::studio::Studio<'_> {
     pub fn pins_panel(&mut self, ui: &mut eframe::egui::Ui) {
         use eframe::egui;
-        egui::CollapsingHeader::new(tr("panel.pins")).id_salt("pins").default_open(false).show(ui, |ui| {
+        crate::studio::tab_body(ui, |ui| {
             if self.world.session.is_none() {
                 ui.label(egui::RichText::new(tr("studio.load_first")).weak());
                 return;

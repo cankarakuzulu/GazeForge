@@ -359,7 +359,7 @@ impl TopologyUi {
 impl Studio<'_> {
     pub fn topology_panel(&mut self, ui: &mut egui::Ui) {
         let loaded = self.world.session.is_some();
-        egui::CollapsingHeader::new(tr("panel.topology")).id_salt("topology").default_open(false).show(ui, |ui| {
+        crate::studio::tab_body(ui, |ui| {
             if !loaded {
                 ui.label(egui::RichText::new(tr("studio.load_first")).weak());
                 return;

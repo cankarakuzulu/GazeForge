@@ -912,7 +912,7 @@ fn slider(ui: &mut egui::Ui, live: &mut BTreeMap<String, f64>, key: String, valu
 
 impl crate::studio::Studio<'_> {
     pub fn body_panel(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new(tr("panel.body")).id_salt("body").default_open(false).show(ui, |ui| {
+        crate::studio::tab_body(ui, |ui| {
             let Some(s) = &self.world.session else {
                 ui.label(egui::RichText::new(tr("studio.load_first")).weak());
                 return;

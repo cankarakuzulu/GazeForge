@@ -2055,5 +2055,10 @@
  "anim.undo_event": "Event {name} at {t} s",
  "anim.undo_face": "Face take {name}",
  "anim.undo_face_start": "Face take start {start} s",
- "anim.undo_face_remove": "Remove the face take"
+ "anim.undo_face_remove": "Remove the face take",
+ "studio.store_choose": "Choose a store",
+ "studio.stores_rescan": "Look again",
+ "studio.stores_rescan_tip": "Search the working folder and the folders in GAZEFORGE_STORES for stores again",
+ "studio.stores_looking": "Looking for stores…",
+ "studio.stores_none": "No store found in the working folder. Pick a folder below, or list folders in GAZEFORGE_STORES."
 }

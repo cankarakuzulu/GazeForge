@@ -62,6 +62,8 @@ pub struct UiState {
     pub goto_text: String,
     pub hover_at: Option<std::time::Instant>,
     pub viewport_rect: Option<egui::Rect>,
+    pub side_tab: &'static str,
+    pub stores: crate::stores::Found,
 }
 
 #[derive(Clone)]
@@ -122,8 +124,18 @@ impl UiState {
             goto_text: String::new(),
             hover_at: None,
             viewport_rect: None,
+            side_tab: "store",
+            stores: {
+                let mut found = crate::stores::Found::default();
+                found.scan();
+                found
+            },
         })
     }
+}
+
+pub fn tab_body<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    body(ui)
 }
 
 pub(crate) fn placed(kind: &str, typed: &str) -> PathBuf {
@@ -522,6 +534,7 @@ impl Studio<'_> {
         } else {
             0.0
         };
+        self.side_tabs(ui);
         egui::ScrollArea::vertical()
             .id_salt("side_panels")
             .max_height((ui.available_height() - reserve).max(SIDE_PANELS_MIN_PX))
@@ -530,57 +543,133 @@ impl Studio<'_> {
         self.side_footer(ui);
     }
 
-    fn side_panels(&mut self, ui: &mut egui::Ui) {
-        let loaded = self.world.session.is_some();
-        egui::CollapsingHeader::new(egui::RichText::new(tr("store.title")).strong()).id_salt("store").default_open(!loaded).show(ui, |ui| {
-            egui::Grid::new("store_fields").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                let json = || Pick::Open(".json".into());
-                for (label, value, hint, pick) in [
-                    ("store", &mut self.s.store, tr("studio.field.store_hint"), Some(Pick::Folder)),
-                    ("spec", &mut self.s.spec, tr("studio.field.spec_hint"), Some(Pick::Open(".gfchar.json".into()))),
-                    ("macro", &mut self.s.macro_file, tr("studio.field.macro_hint"), Some(json())),
-                    ("eyes", &mut self.s.eyes, tr("studio.field.eyes_hint"), Some(json())),
-                    ("game", &mut self.s.game, tr("studio.field.game_hint"), None),
-                ] {
-                    ui.label(tr(&format!("studio.field.{label}")));
-                    match pick {
-                        Some(pick) => {
-                            crate::browse::field(ui, &mut self.s.browse, label, value, hint, pick);
-                        }
-                        None => {
-                            ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(f32::INFINITY));
-                        }
-                    }
-                    ui.end_row();
+    fn side_tabs(&mut self, ui: &mut egui::Ui) {
+        if self.s.stores.poll() && self.s.store.trim().is_empty()
+            && let Some(first) = self.s.stores.stores.first()
+        {
+            self.s.store = first.display().to_string();
+        }
+        if self.s.stores.busy() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        if self.world.project.held.is_some() {
+            self.s.side_tab = "project";
+        }
+        let dirty = self.world.project_dirty();
+        let tabs = [
+            ("store", tr("store.title")),
+            ("project", tr("ui.project")),
+            ("body", tr("panel.body")),
+            ("stitch", tr("panel.stitch")),
+            ("face_rig", tr("panel.rig")),
+            ("skin", tr("panel.skin")),
+            ("sculpt", tr("panel.sculpt")),
+            ("pose", tr("panel.pose")),
+            ("timeline", tr("panel.timeline")),
+            ("measure", tr("panel.measurements")),
+            ("pins", tr("panel.pins")),
+            ("topology", tr("panel.topology")),
+            ("view", tr("studio.view_section")),
+            ("diag", tr("studio.diagnostics")),
+        ];
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            for (id, title) in tabs {
+                let text = if id == "project" && dirty { format!("{title} *") } else { title.to_string() };
+                if ui.selectable_label(self.s.side_tab == id, text).clicked() {
+                    self.s.side_tab = id;
                 }
-            });
-            ui.horizontal(|ui| {
-                let load = ui.add_enabled(self.world.loading.is_none(), egui::Button::new(tr("studio.load"))).on_hover_text(tr("studio.load_tip"));
-                if load.clicked() {
-                    self.ask_load(LoadAsk::Fields);
-                }
-            });
-        });
-        self.project_panel(ui);
-        self.body_panel(ui);
-        self.stitch_panel(ui);
-        self.face_rig_panel(ui);
-        self.skin_panel(ui);
-        self.sculpt_panel(ui);
-        self.pose_panel(ui);
-        self.timeline_panel(ui);
-        self.measure_panel(ui);
-        self.pins_panel(ui);
-        self.topology_panel(ui);
-        self.view_panel(ui);
-        egui::CollapsingHeader::new(tr("studio.diagnostics")).id_salt("diag").default_open(false).show(ui, |ui| {
-            ui.checkbox(&mut self.world.hud.on, tr("action.hud"));
-            ui.label(trf("studio.shape_input", &[("name", &tr_or(&format!("studio.input.{}", self.s.input.name()), self.s.input.name()))]));
-            ui.label(trf("studio.keys_source", &[("source", &self.keymap_source())]));
-            for p in &self.s.keymap.problems {
-                ui.colored_label(egui::Color32::LIGHT_RED, p);
             }
         });
+        ui.separator();
+    }
+
+    fn side_panels(&mut self, ui: &mut egui::Ui) {
+        match self.s.side_tab {
+            "project" => self.project_panel(ui),
+            "body" => self.body_panel(ui),
+            "stitch" => self.stitch_panel(ui),
+            "face_rig" => self.face_rig_panel(ui),
+            "skin" => self.skin_panel(ui),
+            "sculpt" => self.sculpt_panel(ui),
+            "pose" => self.pose_panel(ui),
+            "timeline" => self.timeline_panel(ui),
+            "measure" => self.measure_panel(ui),
+            "pins" => self.pins_panel(ui),
+            "topology" => self.topology_panel(ui),
+            "view" => self.view_panel(ui),
+            "diag" => self.diagnostics_panel(ui),
+            _ => self.store_panel(ui),
+        }
+    }
+
+    fn store_panel(&mut self, ui: &mut egui::Ui) {
+        let mut picked = None;
+        ui.horizontal(|ui| {
+            let current = if self.s.store.trim().is_empty() {
+                tr("studio.store_choose").to_string()
+            } else {
+                crate::stores::label(std::path::Path::new(self.s.store.trim()))
+            };
+            egui::ComboBox::from_id_salt("store_pick").selected_text(current).width((ui.available_width() - 90.0).max(120.0)).show_ui(ui, |ui| {
+                for p in &self.s.stores.stores {
+                    let on = std::path::Path::new(self.s.store.trim()) == p.as_path();
+                    if ui.selectable_label(on, crate::stores::label(p)).clicked() {
+                        picked = Some(p.display().to_string());
+                    }
+                }
+            });
+            let rescan = ui.add_enabled(!self.s.stores.busy(), egui::Button::new(tr("studio.stores_rescan"))).on_hover_text(tr("studio.stores_rescan_tip"));
+            if rescan.clicked() {
+                self.s.stores.scan();
+            }
+        });
+        if self.s.stores.busy() {
+            ui.label(egui::RichText::new(tr("studio.stores_looking")).weak());
+        } else if self.s.stores.scanned && self.s.stores.stores.is_empty() {
+            ui.label(egui::RichText::new(tr("studio.stores_none")).weak());
+        }
+        if let Some(p) = picked {
+            self.s.store = p;
+            self.ask_load(LoadAsk::Fields);
+        }
+        ui.add_space(4.0);
+        egui::Grid::new("store_fields").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+            let json = || Pick::Open(".json".into());
+            for (label, value, hint, pick) in [
+                ("store", &mut self.s.store, tr("studio.field.store_hint"), Some(Pick::Folder)),
+                ("spec", &mut self.s.spec, tr("studio.field.spec_hint"), Some(Pick::Open(".gfchar.json".into()))),
+                ("macro", &mut self.s.macro_file, tr("studio.field.macro_hint"), Some(json())),
+                ("eyes", &mut self.s.eyes, tr("studio.field.eyes_hint"), Some(json())),
+                ("game", &mut self.s.game, tr("studio.field.game_hint"), None),
+            ] {
+                ui.label(tr(&format!("studio.field.{label}")));
+                match pick {
+                    Some(pick) => {
+                        crate::browse::field(ui, &mut self.s.browse, label, value, hint, pick);
+                    }
+                    None => {
+                        ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(f32::INFINITY));
+                    }
+                }
+                ui.end_row();
+            }
+        });
+        ui.horizontal(|ui| {
+            let load = ui.add_enabled(self.world.loading.is_none(), egui::Button::new(tr("studio.load"))).on_hover_text(tr("studio.load_tip"));
+            if load.clicked() {
+                self.ask_load(LoadAsk::Fields);
+            }
+        });
+    }
+
+    fn diagnostics_panel(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.world.hud.on, tr("action.hud"));
+        ui.label(trf("studio.shape_input", &[("name", &tr_or(&format!("studio.input.{}", self.s.input.name()), self.s.input.name()))]));
+        ui.label(trf("studio.keys_source", &[("source", &self.keymap_source())]));
+        for p in &self.s.keymap.problems {
+            ui.colored_label(egui::Color32::LIGHT_RED, p);
+        }
     }
 
     fn side_footer(&mut self, ui: &mut egui::Ui) {

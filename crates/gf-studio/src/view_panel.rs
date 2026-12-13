@@ -161,7 +161,7 @@ impl crate::studio::Studio<'_> {
     }
 
     pub fn view_panel(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new(tr("studio.view_section")).id_salt("view_section").default_open(false).show(ui, |ui| {
+        crate::studio::tab_body(ui, |ui| {
             ui.spacing_mut().slider_width = 90.0;
             self.visibility_ui(ui);
             let current_ref = self.world.ref_source;

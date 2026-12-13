@@ -507,7 +507,8 @@ impl crate::studio::Studio<'_> {
         let dirty = self.world.project_dirty();
         let title = format!("{} {}{}", tr("ui.project"), self.world.project.name.clone().unwrap_or_else(|| tr("designer.untitled").into()), if dirty { " *" } else { "" });
         let held = self.world.project.held.clone();
-        egui::CollapsingHeader::new(title).id_salt("project").default_open(false).open(held.as_ref().map(|_| true)).show(ui, |ui| {
+        ui.label(egui::RichText::new(title).strong());
+        crate::studio::tab_body(ui, |ui| {
             let busy = self.world.project.job.is_some();
             if let Some(h) = &held {
                 let name = h["name"].as_str().unwrap_or_default().to_string();

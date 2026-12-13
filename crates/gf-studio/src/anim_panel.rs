@@ -506,7 +506,7 @@ impl World {
 
 impl Studio<'_> {
     pub fn pose_panel(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new(tr("panel.pose")).id_salt("body_pose").default_open(false).show(ui, |ui| {
+        crate::studio::tab_body(ui, |ui| {
             ui.horizontal(|ui| browse::field(ui, &mut self.s.browse, "pose.character", &mut self.world.body.path, tr("pose.load_character"), FilePick::Open(".glb".into())));
             ui.horizontal(|ui| {
                 let path = self.world.body.path.clone();
